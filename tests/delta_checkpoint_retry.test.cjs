@@ -270,5 +270,19 @@ test('repeated HTTP 500 during checkpoint preserves photos and uses bounded expo
   }finally{h.stop();}
 });
 
+
+test('only an actual checkpoint RPC failure qualifies for the overload cooldown',async()=>{
+  const h=fixture({races:0});
+  try{
+    const plain=vm.runInContext("collaborationProjectFailure('p1','現場','記録の送受信',{status:500,code:'DELTA_NETWORK',retryable:true,message:'temporary'})",h.context);
+    assert.equal(plain.stage,'記録の送受信');
+    assert.equal(plain.checkpointOverloadCount,0);
+    assert.equal(plain.retryAt,h.time.now()+30000);
+    const classified=vm.runInContext("collaborationProjectFailure('p1','現場','記録の送受信',{status:500,code:'DELTA_NETWORK',retryable:true,message:'temporary',pcCheckpointFailure:true})",h.context);
+    assert.equal(classified.stage,'PC保管用記録の確定');
+    assert.equal(classified.checkpointOverloadCount,1);
+  }finally{h.stop();}
+});
+
 (async()=>{let failures=0;for(const {name,fn} of cases){try{await fn();assert.deepEqual(unexpectedNetwork,[],'no real network adapter may be used');console.log('ok - '+name);}catch(error){failures++;console.error('not ok - '+name);console.error(error);}}
   console.log(`${cases.length-failures}/${cases.length} checkpoint retry cases passed`);if(failures)process.exitCode=1;})().catch(error=>{console.error(error);process.exitCode=1;});
