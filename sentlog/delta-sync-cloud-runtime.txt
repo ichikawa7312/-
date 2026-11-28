@@ -1,6 +1,7 @@
 // sentlog-delta-app-v1: the application journal, replica and certified PC view.
 const sentlogDeltaStatuses=new Map();
 const sentlogDeltaCheckpointTimes=new Map();
+const sentlogDeltaCheckpointFailures=new Map();
 const sentlogDeltaRecoveryFields='id,owner_id,project_id,client_key,kind,file_name,storage_path,mime_type,byte_size,sha256,status,metadata';
 const sentlogDeltaRecoverMissing=window.SentlogDeltaMigrationRecovery.createRecovery({
   async listAssets(scope,keys){
@@ -198,9 +199,38 @@ async function collaborationDeltaRound(cp,context){
     // Interactive edits travel as deltas. The compatibility document is for
     // periodic PC pickup and explicit archive/manual confirmation only.
     if(cp.status!=='archived'&&(context.force||Date.now()-(sentlogDeltaCheckpointTimes.get(cp.id)||0)>=60000)){
-      const checkpoint=await sentlogDeltaApp.checkpoint(cp);context.assertCurrent();
-      if(checkpoint){result.revision=checkpoint.revision;sentlogDeltaCheckpointTimes.set(cp.id,Date.now());}
+      const previous=sentlogDeltaCheckpointFailures.get(cp.client_key);
+      // A transient PC-display checkpoint timeout must not block an already
+      // durable delta round or its queued photo/PDF delivery. Keep a visible
+      // warning until the server has issued an exact certified checkpoint.
+      if(context.force||!previous||Date.now()>=previous.retryAt){
+        try{
+          const checkpoint=await sentlogDeltaApp.checkpoint(cp);context.assertCurrent();
+          if(checkpoint){
+            result.revision=checkpoint.revision;
+            sentlogDeltaCheckpointTimes.set(cp.id,Date.now());
+            sentlogDeltaCheckpointFailures.delete(cp.client_key);
+          }
+        }catch(error){
+          context.assertCurrent();
+          const status=Number(error?.httpStatus||error?.status)||0;
+          const transient=error?.retryable===true&&
+            ([408,425,429].includes(status)||(status>=500&&status<600));
+          // Auth/scope/store failures and correctness conflicts must continue
+          // to stop this round. Never turn an unverified delta save into success.
+          if(!transient||!navigator.onLine||session?.user?.id!==context.owner)throw error;
+          const attempts=Math.min((previous?.attempts||0)+1,5);
+          const delay=Math.min(300000,30000*2**Math.min(attempts-1,4));
+          sentlogDeltaCheckpointFailures.set(cp.client_key,{
+            projectId:cp.client_key,projectName:cp.name||'案件',
+            code:String(error?.code||''),status,at:Date.now(),attempts,
+            retryAt:Date.now()+delay,retryable:true,
+            message:(cp.name||'案件')+'：PC保管用の記録は未確認です（再試行待ち）。写真・図面の同期は継続します。'
+          });
+        }
+      }
     }
   }
+  if(sentlogDeltaCheckpointFailures.has(cp.client_key))result.checkpointDeferred=true;
   return result;
 }
