@@ -458,6 +458,8 @@ def fixture_photo(number, round_index, index):
 
 def capture_failure(cloud, report):
     if report.get('status') == 'passed':return
+    # Synthetic browser-only evidence: never exports profile files or user content.
+    report['browserPageErrors'] = [errors[-12:] for errors in cloud.page_errors]
     for index,page in enumerate(cloud.pages):
         if page.is_closed():continue
         try:
@@ -479,6 +481,22 @@ def run(engine, cloud, report):
             context,page,errors=make_page(engine,profiles[number],cloud,device,number)
             stack.callback(context.close);clients.append((context,page,errors))
         pages=[item[1] for item in clients]
+        report['pageLifecycle'] = []
+        def lifecycle(device, event, detail=None):
+            entries=report['pageLifecycle']
+            entries.append(dict(device=device,event=event,phase=report.get('phase','setup'),
+                elapsedSeconds=round(time.time()-report.get('startedAt',time.time()),2),
+                **({'detail':detail} if detail else {})))
+            if len(entries)>100:del entries[:-100]
+        for number,page in enumerate(pages):
+            device=DEVICES[number]
+            def main_navigation(frame, page=page, device=device):
+                if frame == page.main_frame:
+                    lifecycle(device,'main-frame-navigation',urlparse(frame.url).path)
+            page.on('framenavigated',main_navigation)
+            page.on('domcontentloaded',lambda *unused,device=device:lifecycle(device,'domcontentloaded'))
+            page.on('crash',lambda *unused,device=device:lifecycle(device,'renderer-crash'))
+            page.on('close',lambda *unused,device=device:lifecycle(device,'page-close'))
         # This callback runs before the contexts close, including on assertion
         # failure; the outer report writer then records the original exception.
         stack.callback(capture_failure,cloud,report)
@@ -614,18 +632,27 @@ def run(engine, cloud, report):
         delete_trace(a,report,'mark','after-first-delete-click')
         cloud.suspend_notifications=True
         peer=dict(drawing=base.DRAWING,record='survey-a',id='heavy-peer-before-delete',text='削除確認中の別端末からの追記',at=123)
-        b.evaluate(BURST,dict(operations=[peer],geometry=None))
+        # A navigation during this fresh-read race is not an acceptable peer-edit
+        # result. Preserve its lifecycle and original error, without retrying a
+        # potentially committed comment or relaxing history assertions.
+        report['phase']='peer-during-delete-confirmation'
+        try:
+            b.evaluate(BURST,dict(operations=[peer],geometry=None))
+        except Exception:
+            report['peerBurstFailureLifecycle']=report['pageLifecycle'][-30:]
+            raise
+        report['phase']='peer-edit-committed'
         wait(cloud,b,lambda:'heavy-peer-before-delete' in json.dumps(cloud.snapshots[base.CLOUD_PROJECT]['payload']),
              'Peer edit did not reach canonical server state before confirmation')
         expected.add((peer['drawing'],peer['record'],peer['id'],peer['text']))
         delete_trace(a,report,'mark','before-first-confirm-click')
-        a.locator('.sl-collab-dialog').get_by_role('button',name='削除する',exact=True).click()
+        a.locator('.sl-collab-dialog').get_by_role('button',name='最新の共有記録を確認して変更',exact=True).click()
         delete_trace(a,report,'mark','after-first-confirm-click')
         wait(cloud,a,lambda:'もう一度' in a.locator('.sl-collab-dialog [data-status]').inner_text(),
              'Heavy record deletion did not re-confirm new peer history',timeout=20)
         assert a.evaluate("state.shapes.some(r=>r.id==='survey-a')")
         delete_trace(a,report,'mark','before-reconfirm-click')
-        a.locator('.sl-collab-dialog').get_by_role('button',name='削除する',exact=True).click()
+        a.locator('.sl-collab-dialog').get_by_role('button',name='最新の共有記録を確認して変更',exact=True).click()
         delete_trace(a,report,'mark','after-reconfirm-click')
         wait(cloud,a,lambda:not a.evaluate("state.shapes.some(r=>r.id==='survey-a')"),'Confirmed deletion did not finish',timeout=20)
         cloud.suspend_notifications=False
@@ -646,7 +673,7 @@ def run(engine, cloud, report):
         delete_trace(a,report,'mark','before-delete-click')
         a.locator('#deleteBtn').click()
         delete_trace(a,report,'mark','after-delete-click')
-        a.locator('.sl-collab-dialog').get_by_role('button',name='削除する',exact=True).click()
+        a.locator('.sl-collab-dialog').get_by_role('button',name='最新の共有記録を確認して変更',exact=True).click()
         delete_trace(a,report,'mark','after-confirm-click')
         wait(cloud,a,lambda:bool(cloud.held_heads),'Confirmation did not reach delayed fresh-read barrier')
         a.locator('.sl-collab-dialog').get_by_role('button',name='キャンセル',exact=True).click()
