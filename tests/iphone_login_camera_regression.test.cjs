@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync('sentlog/iphone-device-registration-runtime.txt','utf8');
 assert(src.includes('let deviceRegistrationFlight=null;'),'production device patch must be present');
-const registration=src+'\\nthis.verify=ensureDevice;';
+const registration=src+'\nthis.verify=ensureDevice;';
 const camera=require('../sentlog/collaboration-photos.js');
 const photoSrc=fs.readFileSync('sentlog/collaboration-photos.js','utf8');
 assert(photoSrc.includes("originals.getOriginalMeta(entry.storageDrawingId,entry.photoId)"),
