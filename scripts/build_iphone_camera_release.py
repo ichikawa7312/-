@@ -28,23 +28,15 @@ source=source.replace("['phone-runtime.js?v=222','v2.21']", "['phone-runtime.js?
 assert worker.count('sentlog-pwa-v263')==1
 assert label.count('v2.21')>=2
 assert 'v2.21' in pc_text
-cloud_path=ROOT/'sentlog/cloud-sync.js'
-cloud=cloud_path.read_text()
-# Apply the reviewed registration replacement AFTER all SHA-pinned legacy
-# builders, never by changing their original protected input.
-registration=(ROOT/'sentlog/iphone-device-registration-runtime.txt').read_text()
-start=cloud.find('async function ensureDevice(){')
-end=cloud.find('\nfunction openDB()',start)
-assert start>=0 and end>start
-before=cloud[start:end]
-assert before.strip()=='async function ensureDevice(){return collaborationEnsureDevice();}', 'Unexpected built collaboration device shim'
-assert 'let deviceRegistrationFlight=null' in registration
-cloud=cloud[:start]+registration.rstrip()+cloud[end:]
-cloud_path.write_text(cloud)
+cloud=(ROOT/'sentlog/cloud-sync.js').read_text()
 photos=(ROOT/'sentlog/collaboration-photos.js').read_text()
-assert 'let deviceRegistrationFlight=null' in cloud
+# Preserve the existing startup delegate. Only the collaborative registration
+# implementation has been serialized, preventing early legacy photo ACK races.
+assert cloud.count('async function ensureDevice(){return collaborationEnsureDevice();}')==1
+assert 'let collaborationRegistrationFlight=null;' in cloud
 assert "navigator.locks.request('sentlog-device-registration:'+owner,register)" in cloud
-assert 'id=await ensureDevice();collaborationAssertOwner(owner);' in cloud
+assert "id=await rest('/rest/v1/rpc/sentlog_register_device'" in cloud
+assert 'id=await ensureDevice();collaborationAssertOwner(owner);' not in cloud
 assert 'const nextDrawing={...drawing,shapes:drawing.shapes.slice()};' in photos
 assert "originals.getOriginalMeta(entry.storageDrawingId,entry.photoId)" in photos
 index.write_text(source)
