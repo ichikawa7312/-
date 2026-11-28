@@ -97,27 +97,42 @@ function deviceName(){
   const t=deviceType();
   return t==='ipad'?'iPad セントログ':t==='iphone'?'iPhone セントログ':'ブラウザ セントログ';
 }
+// Concurrent first-load workers and browser tabs must not register two devices.
+let deviceRegistrationFlight=null;
 async function ensureDevice(){
   await ensureSession();
-  let id=localStorage.getItem(DEVICE_KEY);
-  if(id){
-    try{
-      const q=await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active');
-      if(Array.isArray(q)&&q[0]?.active){
+  const owner=session?.user?.id;
+  if(!owner)throw Error('ログインを確認できません。端末登録を保留しました。');
+  if(deviceRegistrationFlight?.owner===owner)return deviceRegistrationFlight.promise;
+  const register=async()=>{
+    let id=localStorage.getItem(DEVICE_KEY);
+    if(id){
+      const rows=await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active');
+      if(session?.user?.id!==owner)throw Error('ログインが変更されました。端末登録を保留しました。');
+      if(rows?.[0]?.active===false)throw Error('この端末登録は停止中です。登録端末の設定を確認してください。');
+      if(rows?.[0]?.active===true){
         await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id),{
-          method:'PATCH',headers:{'Prefer':'return=minimal'},
+          method:'PATCH',headers:{Prefer:'return=minimal'},
           body:JSON.stringify({last_seen_at:new Date().toISOString()})
         });
+        if(session?.user?.id!==owner)throw Error('ログインが変更されました。端末登録を保留しました。');
         return id;
       }
-    }catch{}
+    }
+    const response=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',
+      body:JSON.stringify({p_device_name:deviceName(),p_device_type:deviceType()})});
+    id=typeof response==='string'?response.replace(/^"|"$/g,''):response;
+    if(typeof id!=='string'||!id||session?.user?.id!==owner)
+      throw Error('端末登録の結果を確認できません。変更せず停止しました。');
+    localStorage.setItem(DEVICE_KEY,id);return id;
+  };
+  const promise=Promise.resolve().then(()=>typeof navigator.locks?.request==='function'?
+    navigator.locks.request('sentlog-device-registration:'+owner,register):register());
+  deviceRegistrationFlight={owner,promise};
+  try{return await promise;}finally{
+    if(deviceRegistrationFlight?.promise===promise)deviceRegistrationFlight=null;
   }
-  const body={p_device_name:deviceName(),p_device_type:deviceType()};
-  id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',body:JSON.stringify(body)});
-  if(typeof id==='string')id=id.replace(/^"|"$/g,'');
-  localStorage.setItem(DEVICE_KEY,id);return id;
 }
-
 function openDB(){
   if(window.SentlogRecords?.openFilesDatabase)return window.SentlogRecords.openFilesDatabase();
   return new Promise((resolve,reject)=>{
