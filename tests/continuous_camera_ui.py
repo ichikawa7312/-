@@ -324,7 +324,9 @@ def run(page, engine, screenshot_dir=None):
     expect(page.locator('#slCameraShutter')).to_be_enabled()
     assert page.evaluate("""async()=>{
       const rows=await SentlogOriginalPhotos.listMeta('memo-plan-a');
-      return rows.some(r=>r.photoAssociation?.status==='received'&&r.photoAssociation?.originalSaved===true);
+      const staged=rows.filter(r=>r.photoAssociation?.status==='received');
+      return staged.length===1&&
+        (await SentlogOriginalPhotos.getOriginal(staged[0].drawingId,staged[0].photoId))?.size===staged[0].size;
     }"""), 'blocked shared JPEG must retain the full original'
     assert len(saved_photo_ids(page, 'memo-plan-a')) == 3, 'staged original cannot be reported as attached'
     assert not page.evaluate('SentlogCollaborationPhotos.isCommitting()')
@@ -388,7 +390,9 @@ def run(page, engine, screenshot_dir=None):
     expect(page.locator('#sentlogContinuousCamera')).to_be_hidden()
     assert page.evaluate("""async()=>{
       const rows=await SentlogOriginalPhotos.listMeta('memo-plan-a');
-      return rows.some(r=>r.photoAssociation?.status==='received'&&r.photoAssociation?.originalSaved===true);
+      const staged=rows.filter(r=>r.photoAssociation?.status==='received');
+      return staged.length===1&&
+        (await SentlogOriginalPhotos.getOriginal(staged[0].drawingId,staged[0].photoId))?.size===staged[0].size;
     }"""), 'closing the camera must retain the staged original'
     release(page)
     wait_photos(page, 'memo-plan-a', 6)
