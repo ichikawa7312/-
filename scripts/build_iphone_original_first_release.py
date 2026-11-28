@@ -17,7 +17,7 @@ sw=WORKER.read_text(encoding='utf-8')
 phone=PHONE.read_text(encoding='utf-8')
 pc=PC.read_text(encoding='utf-8')
 modules={
-  'continuous-camera':('20261121-camera-landscape','20261129-original-first-223'),
+  'continuous-camera':('20261126-camera-order-return-1','20261129-original-first-223'),
   'collaboration-photos':('20261129-photo-path-222','20261129-original-first-223')
 }
 for name,(prior,new) in modules.items():
@@ -26,8 +26,8 @@ for name,(prior,new) in modules.items():
     if source.count(old_url)!=2 or new_url in source:
         raise RuntimeError('Camera release loader version mismatch for '+name)
     source=source.replace(old_url,new_url)
-assert source.count("['collaboration-photos.js?v=20261129-original-first-223','prepareCapture']")==1
-source=source.replace("['collaboration-photos.js?v=20261129-original-first-223','prepareCapture']",
+assert source.count("['collaboration-photos.js?v=20261129-original-first-223','sentlog-camera-order-return-v1']")==1
+source=source.replace("['collaboration-photos.js?v=20261129-original-first-223','sentlog-camera-order-return-v1']",
                       "['collaboration-photos.js?v=20261129-original-first-223','registerStaged']")
 assert sw.count('sentlog-pwa-v264')==1 and 'sentlog-pwa-v265' not in sw
 assert 'v2.22' in phone and 'v2.22' in pc
@@ -52,7 +52,7 @@ for p in (ROOT/'tests').iterdir():
           (name+'.js?v='+prior,name+'.js?v='+new),
           (name+r'\.js\?v='+prior,name+r'\.js\?v='+new)
         ]: updated=updated.replace(before,after)
-    updated=updated.replace("['collaboration-photos.js?v=20261129-original-first-223','prepareCapture']",
+    updated=updated.replace("['collaboration-photos.js?v=20261129-original-first-223','sentlog-camera-order-return-v1']",
                             "['collaboration-photos.js?v=20261129-original-first-223','registerStaged']")
     updated=updated.replace('v2.22','v2.23')
     if updated!=previous:p.write_text(updated,encoding='utf-8')
