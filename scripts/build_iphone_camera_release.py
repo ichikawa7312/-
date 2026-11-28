@@ -26,7 +26,19 @@ for file,(old,new) in tokens.items():
 assert worker.count('sentlog-pwa-v263')==1
 assert label.count('v2.21')>=2
 assert 'v2.21' in pc_text
-cloud=(ROOT/'sentlog/cloud-sync.js').read_text()
+cloud_path=ROOT/'sentlog/cloud-sync.js'
+cloud=cloud_path.read_text()
+# Apply the reviewed registration replacement AFTER all SHA-pinned legacy
+# builders, never by changing their original protected input.
+registration=(ROOT/'sentlog/iphone-device-registration-runtime.txt').read_text()
+start=cloud.find('async function ensureDevice(){')
+end=cloud.find('\\nfunction openDB()',start)
+assert start>=0 and end>start
+before=cloud[start:end]
+assert before.count('sentlog_register_device')==1 and 'await ensureSession()' in before
+assert 'let deviceRegistrationFlight=null' in registration
+cloud=cloud[:start]+registration.rstrip()+cloud[end:]
+cloud_path.write_text(cloud)
 photos=(ROOT/'sentlog/collaboration-photos.js').read_text()
 assert 'let deviceRegistrationFlight=null' in cloud
 assert "navigator.locks.request('sentlog-device-registration:'+owner,register)" in cloud
