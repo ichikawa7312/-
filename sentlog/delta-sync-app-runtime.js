@@ -329,6 +329,12 @@
       return resume;
       });
     }
+    // Never call a record-sync failure a PC checkpoint failure merely because
+    // it happened while preparing a checkpoint. Tag only the actual RPC.
+    async function publishPcCheckpoint(c,head,requestId){
+      try{return await c.transport.publishCheckpoint(head,requestId);}
+      catch(error){if(error&&typeof error==='object')error.pcCheckpointFailure=true;throw error;}
+    }
     async function checkpoint(cp,{force=false}={}){
       const c=await context(cp);return using(c,async()=>{
       // An archived project's certified snapshot remains readable, but a new
@@ -341,14 +347,14 @@
         // its independently verified current projection for the company PC.
         c.mode=await c.transport.inspect();check(c);
         insist(c.mode.enabled,'DELTA_APP_DOWNGRADE','共有先の差分保存を確認できません');
-        const certificate=await c.transport.publishCheckpoint(c.mode.headSeq,root.crypto.randomUUID());check(c);
+        const certificate=await publishPcCheckpoint(c,c.mode.headSeq,root.crypto.randomUUID());check(c);
         c.checkpoint=copy(certificate);c.lastCheckpointAt=Date.now();return copy(certificate);
       }
       insist(!result.pending&&!result.deferred,'DELTA_APP_PENDING','端末の変更を保存・共有してからPC保管用の記録を作成します');
       const s=await c.replica.snapshotWithStatus();check(c);
       if(c.checkpoint?.headSeq===s.snapshot.cursor&&c.checkpoint.payload&&!force)return copy(c.checkpoint);
       const requestId=c.checkpoint?.headSeq===s.snapshot.cursor&&c.checkpoint.requestId||root.crypto.randomUUID();
-      const certificate=await c.transport.publishCheckpoint(s.snapshot.cursor,requestId);check(c);
+      const certificate=await publishPcCheckpoint(c,s.snapshot.cursor,requestId);check(c);
       const after=await c.replica.snapshotWithStatus();check(c);
       insist(after.snapshotToken===s.snapshotToken,'DELTA_APP_CHANGED','確認中に記録が更新されました。最新の内容で再確認します');
       c.checkpoint=copy(certificate);c.lastCheckpointAt=Date.now();return copy(certificate);
