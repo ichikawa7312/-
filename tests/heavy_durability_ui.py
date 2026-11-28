@@ -361,7 +361,10 @@ def fault_cases(page, restart_page, report, camera_png, save_report):
           pending:await SentlogCollaborationPhotos.listPending(),recordStoreFailed:SentlogRecords.failed})""")
         report['lastNativeAbort'] = failure
         save_report()
-        assert failure['fired'] == failure['aborted'] == (2 if mode == 'original' else 1), failure
+        # In the original-first path, a rejected native original transaction
+        # is not retried behind the user's back. Exactly one aborted write is
+        # recorded, and explicit re-selection after restart remains required.
+        assert failure['fired'] == failure['aborted'] == 1, failure
         assert len(failure['pending']) == 1, failure
         pending = failure['pending'][0]
         photo_id = pending['photoId']
