@@ -27,8 +27,8 @@ const ctx={
   const u=new URL(url),q=u.searchParams,body=options.body&&typeof options.body==='string'?JSON.parse(options.body):null;
   networkCalls.push({pathname:u.pathname,query:u.search,method:options.method||'GET'});
   let data=[];
-  if(u.pathname.endsWith('/sentlog_devices'))data=[{id:'peer',device_type:'ipad',last_seen_at:created}];
-  else if(u.pathname.endsWith('/sentlog_projects'))data=[{id:'project'}];
+  if(u.pathname.endsWith('/sentlog_devices'))data=q.has('id')?[]:[{id:'peer',device_type:'ipad',last_seen_at:created}];
+  else if(u.pathname.endsWith('/sentlog_projects'))data=q.has('id')?[]:[{id:'project'}];
   else if(u.pathname.endsWith('/sentlog_pdf_requests')){
    data=photos.filter(row=>row.device_id==='peer');
    if(q.has('or')){
