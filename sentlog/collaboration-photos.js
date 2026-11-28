@@ -108,9 +108,13 @@
     }
     async function hasSavedOriginal(entry){
       try{
-        const [blob,metadata]=await Promise.all([
-          originals.getOriginal(entry.storageDrawingId,entry.photoId),originals.listMeta()]);
-        const meta=metadata.find(row=>row.drawingId===entry.storageDrawingId&&row.photoId===entry.photoId);
+        // Avoid scanning the entire iPhone photo index on failed saves/retries.
+        // The original association and byte identity remain mandatory.
+        const [blob,meta]=await Promise.all([
+          originals.getOriginal(entry.storageDrawingId,entry.photoId),
+          typeof originals.getOriginalMeta==='function'?
+            originals.getOriginalMeta(entry.storageDrawingId,entry.photoId):
+            originals.listMeta(entry.storageDrawingId).then(rows=>rows.find(row=>row.photoId===entry.photoId))]);
         const saved=fromMeta(meta);
         return blob instanceof Blob&&saved?.operationId===entry.operationId&&
           blob.size===Number(meta.size)&&blob.size===Number(entry.sourceSize)&&
