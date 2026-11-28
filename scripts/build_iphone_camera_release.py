@@ -32,7 +32,7 @@ cloud=cloud_path.read_text()
 # builders, never by changing their original protected input.
 registration=(ROOT/'sentlog/iphone-device-registration-runtime.txt').read_text()
 start=cloud.find('async function ensureDevice(){')
-end=cloud.find('\\nfunction openDB()',start)
+end=cloud.find('\nfunction openDB()',start)
 assert start>=0 and end>start
 before=cloud[start:end]
 assert before.count('sentlog_register_device')==1 and 'await ensureSession()' in before
