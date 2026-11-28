@@ -182,7 +182,7 @@ test('temporary HTTP 500 checkpoint failure does not strand accepted records or 
     assert.equal(h.failures.metadata.size,0,'a committed record round must not be marked unsent');
     assert.equal(h.failures.files.size,0,'file delivery must remain independent of a PC certificate timeout');
     assert.equal(h.photos.length,1,'the first queued photo pass must run despite the checkpoint timeout');
-    assert.equal(h.photos[0].cursor,1,'the file pass must use the locally accepted revision');
+    assert.equal(h.photos[0].cursor,2,'file delivery must use the newest received head, including the concurrent append');
     assert.equal(h.failures.checkpoint.size,1,'the missing PC receipt must stay visible');
     const warning=h.failures.checkpoint.get('p1');
     assert.equal(warning.status,500);
@@ -190,7 +190,8 @@ test('temporary HTTP 500 checkpoint failure does not strand accepted records or 
     assert.match(warning.message,/PC保管用の記録は未確認/);
     assert(h.statuses.some(x=>x.level==='error'),'do not present a missing PC certificate as full sync success');
     assert.equal(h.checkpoints.length,1);
-    assert.equal(h.read().cursor,1);
+    assert.equal(h.read().cursor,2,'the newer server event must be received durably');
+    assert.equal(h.photos[0].recordIds.length,3,'both server-created records and the original must survive');
   }finally{h.stop();}
 });
 
