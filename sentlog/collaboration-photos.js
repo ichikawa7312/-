@@ -30,10 +30,17 @@
     if(index<0)throw error('TARGET_DELETED','追加先の記録が削除されています。写真は保存待ちに残しています。');
     const before=drawing.shapes[index],record=addPhoto(before,photo,entry,model);
     if(JSON.stringify(record)===JSON.stringify(before))return {workspace,drawing,record,changed:false};
-    const nextDrawing=clone(drawing),nextWorkspace=clone(workspace);
+    // Copy only the edited paths. Deep-cloning every record and project on each
+    // photo made large iPhone drawings stall after camera capture.
+    const nextDrawing={...drawing,shapes:drawing.shapes.slice()};
     nextDrawing.shapes[index]=record;
-    const nextProject=nextWorkspace.projects.find(p=>p.id===target.projectId);
-    const nextMeta=nextProject.drawings.find(d=>d.id===target.drawingId);
+    const nextWorkspace={...workspace,projects:workspace.projects.slice()};
+    const projectIndex=nextWorkspace.projects.findIndex(p=>p.id===target.projectId);
+    const nextProject={...project,drawings:project.drawings.slice()};
+    nextWorkspace.projects[projectIndex]=nextProject;
+    const metaIndex=nextProject.drawings.findIndex(d=>d.id===target.drawingId);
+    const nextMeta={...nextProject.drawings[metaIndex]};
+    nextProject.drawings[metaIndex]=nextMeta;
     const stamp=Math.max(Number(now)||0,Number(nextProject.updatedAt||0)+1,Number(nextMeta.updatedAt||0)+1);
     nextMeta.shapeCount=nextDrawing.shapes.length;
     nextMeta.photoCount=nextDrawing.shapes.reduce((n,s)=>n+(s.photos?.length||0),0);
