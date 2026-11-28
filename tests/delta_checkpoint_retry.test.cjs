@@ -37,7 +37,7 @@ for node in ast.parse((root/'scripts/build_delta_sync.py').read_text()).body:
     if not (isinstance(call.func,ast.Name) and call.func.id=='change' and isinstance(call.args[0],ast.Name) and call.args[0].id=='cloud'): continue
     old=ast.literal_eval(call.args[1])
     new=eval(compile(ast.Expression(call.args[2]),'<cloud build substitution>','eval'),{'__builtins__':{},'runtime':runtime})
-    changes.append([old,new])
+    changes.append([old,new,ast.literal_eval(call.args[3]) if len(call.args)>3 else 1])
 print(json.dumps(changes))
 `],{cwd:root,encoding:'utf8'}));
   let result=fs.readFileSync(path.join(root,'sentlog/collaboration-sync-runtime.txt'),'utf8'),applied=0;
@@ -49,12 +49,12 @@ print(json.dumps(changes))
     '新しく作った案件も個別に同期できます。',
     "  if(!(blob instanceof Blob))return {status:'missing'};\n  const revision=expectedDrawingRevision(item.drawingId);"
   ]);
-  for(const [before,after] of changes){
+  for(const [before,after,expectedCount] of changes){
     if(outsideWorker.has(before)){outsideWorker.delete(before);continue;}
-    assert.equal(result.split(before).length-1,1,'production delta worker integration anchor: '+before);
-    result=result.replace(before,after);applied++;
+    assert.equal(result.split(before).length-1,expectedCount,'production delta worker integration anchor: '+before);
+    result=result.split(before).join(after);applied++;
   }
-  assert.equal(applied,8,'all production worker integration substitutions must be exercised');
+  assert.equal(applied,11,'all original and new checkpoint worker integration substitutions must be exercised');
   assert.equal(outsideWorker.size,0,'external integration exclusions must match real builder entries');
   return result;
 }
@@ -151,7 +151,7 @@ function fixture({races=1,error=STALE,httpStatus=409}={}){
     }};
   });
   const result=helper.fixture();
-  vm.runInContext('this.failureMaps={metadata:collaborationMetadataFailures,files:collaborationFileFailures};',result.context);
+  vm.runInContext('this.failureMaps={metadata:collaborationMetadataFailures,files:collaborationFileFailures,checkpoint:sentlogDeltaCheckpointFailures};',result.context);
   const stop=result.stop;result.stop=()=>{stop();result.runtime.close();};
   result.failures=result.context.failureMaps;return result;
 }
@@ -174,6 +174,26 @@ function assertRecovered(h,expectedHead){
   assert.equal(h.read().outbox.length,0);assert.equal(h.photos[0].recordIds.length,expectedHead+1);
   assert(h.photos[0].recordIds.includes('r1'),'the existing record remains present');
 }
+
+test('temporary HTTP 500 checkpoint failure does not strand accepted records or photos',async()=>{
+  const h=fixture({races:1,error:{code:'57014',message:'canceling statement due to statement timeout'},httpStatus:500});
+  try{
+    await begin(h);
+    assert.equal(h.failures.metadata.size,0,'a committed record round must not be marked unsent');
+    assert.equal(h.failures.files.size,0,'file delivery must remain independent of a PC certificate timeout');
+    assert.equal(h.photos.length,1,'the first queued photo pass must run despite the checkpoint timeout');
+    assert.equal(h.photos[0].cursor,2,'file delivery must use the newest received head, including the concurrent append');
+    assert.equal(h.failures.checkpoint.size,1,'the missing PC receipt must stay visible');
+    const warning=h.failures.checkpoint.get('p1');
+    assert.equal(warning.status,500);
+    assert.equal(warning.retryAt,h.time.now()+30000);
+    assert.match(warning.message,/PC保管用の記録は未確認/);
+    assert(h.statuses.some(x=>x.level==='error'),'do not present a missing PC certificate as full sync success');
+    assert.equal(h.checkpoints.length,1);
+    assert.equal(h.read().cursor,2,'the newer server event must be received durably');
+    assert.equal(h.photos[0].recordIds.length,3,'both server-created records and the original must survive');
+  }finally{h.stop();}
+});
 
 test('three concurrent appends back off then automatically refresh checkpoint and unblock photos',async()=>{
   const h=fixture({races:3});try{
