@@ -30,6 +30,15 @@ if 'project-sync-controls-v1' not in source(cloud):
     raise RuntimeError('Build delta application after project synchronization')
 runtime = source('sentlog/delta-sync-cloud-runtime.txt').strip()
 change(cloud, 'async function collaborationMetadataRound(ids,context){', runtime + '\n\nasync function collaborationMetadataRound(ids,context){')
+# A transient checkpoint timeout is not an uncommitted record or photo. Keep
+# the PC/archive warning visible while ordinary per-project transfers proceed.
+change(cloud, '[...collaborationMetadataFailures.values(),...collaborationFileFailures.values()]',
+       '[...collaborationMetadataFailures.values(),...collaborationFileFailures.values(),...sentlogDeltaCheckpointFailures.values()]')
+change(cloud, 'collaborationMetadataFailures.size||collaborationFileFailures.size',
+       'collaborationMetadataFailures.size||collaborationFileFailures.size||sentlogDeltaCheckpointFailures.size',3)
+change(cloud, "if(ids.includes('*'))for(const map of [collaborationMetadataFailures,collaborationFileFailures])",
+       "if(ids.includes('*'))for(const map of [collaborationMetadataFailures,collaborationFileFailures,sentlogDeltaCheckpointFailures])")
+
 change(cloud, 'if(lp){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}',
        "if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}")
 change(cloud, "      stage='記録の受信';const read=await collaborationPullProject(cp,context);context.assertCurrent();changed+=read.changed;",
@@ -75,7 +84,7 @@ change(cloud, "        if(cp.status==='archived'){collaborationFileFailures.dele
           }
           collaborationFileFailures.delete(id);continue;
         }""")
-change(cloud, 'function collaborationSessionChanged(){', 'function collaborationSessionChanged(){\n  sentlogDrawingReview.clear();sentlogDeltaApp.reset();sentlogDeltaStatuses.clear();sentlogDeltaCheckpointTimes.clear();')
+change(cloud, 'function collaborationSessionChanged(){', 'function collaborationSessionChanged(){\n  sentlogDrawingReview.clear();sentlogDeltaApp.reset();sentlogDeltaStatuses.clear();sentlogDeltaCheckpointTimes.clear();sentlogDeltaCheckpointFailures.clear();')
 change(cloud, 'function collaborationWake(){', 'function collaborationWake(){sentlogDeltaApp.wake();')
 change(cloud, '  renderProjectSyncControls();', '  renderProjectSyncControls();\n  window.sentlogDrawingRecoveryReview?.refresh();')
 change(cloud, 'style="width:min(420px,100%);max-height:90dvh;overflow-y:auto;background:#fff;',
