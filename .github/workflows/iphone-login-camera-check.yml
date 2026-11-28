@@ -1,0 +1,31 @@
+name: iPhone login and camera save quick safety
+on:
+  pull_request:
+    paths:
+      - 'sentlog/cloud-sync.js'
+      - 'sentlog/collaboration-sync-runtime.txt'
+      - 'sentlog/collaboration-photos.js'
+      - 'sentlog/continuous-camera.js'
+      - 'sentlog/original-photo-store.js'
+      - 'tests/iphone_login_camera_regression.test.cjs'
+      - 'scripts/build_iphone_camera_release.py'
+      - '.github/workflows/iphone-login-camera-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check source and reproduce registered-device and camera-save races
+        run: |
+          node --check sentlog/cloud-sync.js
+          node --check sentlog/collaboration-photos.js
+          node --check sentlog/continuous-camera.js
+          node tests/iphone_login_camera_regression.test.cjs
+          node tests/continuous_camera.test.cjs
+          node tests/collaboration_photos.test.cjs
