@@ -169,13 +169,9 @@ async function collaborationDeltaRound(cp,context){
     // Interactive edits travel as deltas. The compatibility document is for
     // periodic PC pickup and explicit archive/manual confirmation only.
     if(cp.status!=='archived'&&(context.force||Date.now()-(sentlogDeltaCheckpointTimes.get(cp.id)||0)>=60000)){
-      // Preserve the existing file/record safety gate. Classify only a
-      // checkpoint RPC failure so repeatable HTTP 500/timeouts can back off
-      // without suppressing the error, sending files, or changing the cursor.
-      let checkpoint;
-      try{checkpoint=await sentlogDeltaApp.checkpoint(cp);}
-      catch(error){if(error&&typeof error==='object')error.pcCheckpointFailure=true;throw error;}
-      context.assertCurrent();
+      // Only the publishCheckpoint transport call marks a retryable overload.
+      // The nested record sync inside checkpoint() must never be mislabeled.
+      const checkpoint=await sentlogDeltaApp.checkpoint(cp);context.assertCurrent();
       if(checkpoint){result.revision=checkpoint.revision;sentlogDeltaCheckpointTimes.set(cp.id,Date.now());}
     }
   }
