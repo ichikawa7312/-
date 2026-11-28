@@ -57,7 +57,7 @@ function page(owner='owner-1'){
  assert.equal(result.drawing.shapes[1],unchanged,'large unrelated records must not be cloned');
  assert.equal(result.drawing.shapes.at(-1),drawing.shapes.at(-1),'large stable records must stay shared');
  assert.equal(result.workspace.projects[0],other,'other projects must not be cloned or modified');
- assert.equal(result.workspace.projects[1].drawings[0].photoCount,1);
+ assert.equal(result.workspace.projects[1].drawings[0].photoCount,2,'existing plus new photo must be counted');
  assert.equal(project.drawings[0].photoCount,0,'prior metadata unchanged');
  assert.equal(result.drawing.pageSettings,drawing.pageSettings,'page settings must be preserved');
  assert.equal(result.drawing.collabDeletedRecords,drawing.collabDeletedRecords,'deleted histories must be preserved');
