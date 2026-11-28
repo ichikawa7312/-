@@ -13,16 +13,25 @@
     function snapshot(){return {target:copy(target),entries:entries.map(e=>({...e,file:undefined,intent:undefined})),
       busy:!!flight,closing,closed,error:lastError,
       saved:entries.filter(e=>e.status==='attached'&&!e.removed).length,
+      processing:entries.filter(e=>e.status==='processing').length,
       pending:entries.filter(e=>e.status!=='attached').length,
-      unsaved:!!failed&&!failed.originalSaved&&!failed.exported,
-      canRetry:!!failed};}
+      unsaved:(!!failed&&!failed.originalSaved&&!failed.exported)||
+        entries.some(e=>e.status!=='attached'&&!e.originalSaved&&!e.exported),
+      canRetry:!!failed&&failed.status!=='processing'};}
     function remember(result,work){
-      const entry={...result,intent:work.intent,file:result.originalSaved?null:work.file};
-      const index=entries.findIndex(e=>e.photoId===entry.photoId);
+      const index=entries.findIndex(e=>e.photoId===result.photoId),previous=entries[index];
+      // Completion may outrun the staged-result callback. Never regress a
+      // committed attachment to "processing", even for the same photo ID.
+      if(previous?.status==='attached'&&result.status!=='attached')return previous;
+      const entry={...result,intent:work.intent,file:result.originalSaved?null:work.file,
+        ...(previous?.removed?{removed:true}:{})};
       if(index<0)entries.push(entry);else entries[index]={...entries[index],...entry};
-      failed=result.status==='attached'?null:entry;
-      lastError=result.status==='attached'?'':result.error||'写真は保存待ちです。';
-      return entry;
+      // Another photo may be waiting while this one's background work ends.
+      // Derive retry state from all entries, not the last callback to finish.
+      failed=entries.find(e=>e.status!=='attached'&&!e.originalSaved&&!e.exported)||
+        entries.find(e=>e.status==='pending')||null;
+      lastError=failed?.error||'';
+      notify();return entry;
     }
     function run(task){
       if(flight||closed||closing)return Promise.resolve({status:'busy'});
@@ -40,9 +49,15 @@
           file=await options.takePhoto();
           if(!file||!file.size)throw Error('写真を取得できませんでした。もう一度撮影してください。');
           const work={intent,file,originalSaved:false};failed=work;
-          const results=await options.photos.register([file],intent);
+          const results=typeof options.photos.registerStaged==='function'?
+            await options.photos.registerStaged([file],intent,result=>remember(result,work)):
+            await options.photos.register([file],intent);
           if(!results?.[0])throw Error('写真の保存結果を確認できません。再試行してください。');
-          return remember(results[0],work);
+          const entry=remember(results[0],work);
+          // Original bytes are in IndexedDB; the shared worker rereads them.
+          // Do not retain the full camera File while it makes a JPEG.
+          if(entry.originalSaved)work.file=null;
+          return entry;
         }catch(e){
           if(!file&&intent)options.photos.cancelCapture(intent);
           if(file)failed={intent,file,originalSaved:false};
@@ -60,7 +75,7 @@
     async function close(){
       if(closed)return true;
       closing=true;notify();if(flight)await flight;
-      if(failed&&!failed.originalSaved&&!failed.exported){closing=false;notify();return false;}
+      if(snapshot().unsaved){closing=false;notify();return false;}
       closed=true;closing=false;notify();return true;
     }
     return {capture,retry,close,snapshot,
@@ -179,11 +194,12 @@
     ui.export.hidden=!s.unsaved;ui.export.disabled=s.busy;
     ui.exportDone.hidden=!s.unsaved||!exportConfirmed;
     ui.resume.hidden=(!!track&&!paused)||starting;ui.resume.disabled=s.busy||starting;
-    if(s.closing)status('この端末への保存が終わってから閉じます…');
-    else if(s.busy)status('この端末に保存中…');
+    if(s.closing)status('この端末への原本保存が終わってから閉じます…');
+    else if(s.busy)status('撮影した写真の原本を端末に保存中…');
     else if(s.error)status(s.error+(s.unsaved?' まだ保存できていません。再試行するか写真を書き出してください。':''));
-    else if(s.pending)status(`${s.pending}枚は保存待ちです。原本はこの端末に残しています。`);
-    else if(track&&!paused)status(s.saved?'この端末に保存しました。そのまま次を撮影できます。':'続けて撮影できます。写真は1枚ずつ端末に保存します。');
+    else if(s.processing)status('原本保存済み：'+s.processing+'枚は共有記録へ反映中。そのまま次を撮影できます。');
+    else if(s.pending)status(`${s.pending}枚は記録への反映待ちです。原本はこの端末に残しています。`);
+    else if(track&&!paused)status(s.saved?'記録に保存しました。そのまま次を撮影できます。':'続けて撮影できます。写真原本を1枚ずつ保存します。');
   }
   function install(){
     if(ui)return;

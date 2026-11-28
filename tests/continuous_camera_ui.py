@@ -316,15 +316,19 @@ def run(page, engine, screenshot_dir=None):
     assert page.evaluate('cameraMock.calls') == 1, 'rotation must preserve the already permitted stream'
     page.evaluate('fit=cameraMock.originalFit')
 
-    # An incoming append is accepted during image conversion. A second shutter
-    # press while saving cannot capture a duplicate or overwrite the peer photo.
+    # The shutter unlocks once the full original is durable, despite a
+    # blocked shared-JPEG conversion. This is not yet a saved record.
     page.evaluate(HOLD_CONVERSION)
     shutter(page)
     page.wait_for_function('photoCaptureGate.entered')
-    expect(page.locator('#slCameraShutter')).to_be_disabled()
-    before = page.evaluate('cameraMock.photos')
-    page.locator('#slCameraShutter').evaluate('button=>{button.click();button.click();}')
-    assert page.evaluate('cameraMock.photos') == before
+    expect(page.locator('#slCameraShutter')).to_be_enabled()
+    assert page.evaluate("""async()=>{
+      const rows=await SentlogOriginalPhotos.listMeta('memo-plan-a');
+      const staged=rows.filter(r=>r.photoAssociation?.status==='received');
+      return staged.length===1&&
+        (await SentlogOriginalPhotos.getOriginal(staged[0].drawingId,staged[0].photoId))?.size===staged[0].size;
+    }"""), 'blocked shared JPEG must retain the full original'
+    assert len(saved_photo_ids(page, 'memo-plan-a')) == 3, 'staged original cannot be reported as attached'
     assert not page.evaluate('SentlogCollaborationPhotos.isCommitting()')
     received = page.evaluate("""async()=>{
       const incoming=structuredClone(memoFixture.snapshot()),d=incoming.drawings.find(x=>x.meta.id==='memo-plan-a');
@@ -374,17 +378,24 @@ def run(page, engine, screenshot_dir=None):
     expect(page.locator('#sentlogContinuousCamera')).to_be_visible()
     assert page.locator('[data-camera-photo-id]:visible').count() == 0
 
-    # Done while saving awaits durable attachment before disabling the camera.
+    # Done may close after original save, while record conversion continues.
+    # The original survives and the correct record must attach afterward.
     page.evaluate(HOLD_CONVERSION)
     shutter(page)
     page.wait_for_function('photoCaptureGate.entered')
+    expect(page.locator('#slCameraShutter')).to_be_enabled()
+    assert len(saved_photo_ids(page, 'memo-plan-a')) == 5
     page.locator('#slCameraDone').click()
-    assert page.evaluate('SentlogContinuousCamera.isOpen()'), 'pending save must not be abandoned'
-    assert page.evaluate('cameraMock.tracks[0].readyState') == 'live'
-    release(page)
-    wait_photos(page, 'memo-plan-a', 6)
     page.wait_for_function('!SentlogContinuousCamera.isOpen()')
     expect(page.locator('#sentlogContinuousCamera')).to_be_hidden()
+    assert page.evaluate("""async()=>{
+      const rows=await SentlogOriginalPhotos.listMeta('memo-plan-a');
+      const staged=rows.filter(r=>r.photoAssociation?.status==='received');
+      return staged.length===1&&
+        (await SentlogOriginalPhotos.getOriginal(staged[0].drawingId,staged[0].photoId))?.size===staged[0].size;
+    }"""), 'closing the camera must retain the staged original'
+    release(page)
+    wait_photos(page, 'memo-plan-a', 6)
     assert page.evaluate('cameraMock.tracks[0].readyState') == 'live'
     assert page.evaluate('cameraMock.tracks[0].enabled') is False
     assert page.evaluate('document.getElementById("slCameraVideo").srcObject') is None
@@ -793,8 +804,8 @@ def run_landscape_recovery(page, engine, screenshot_dir=None):
     set_safe_area(page, safe_area)
     assert_camera_layout(page, landscape=True, safe_area=safe_area)
     page.evaluate("""()=>{
-      cameraMock.registerBeforeLayoutCheck=SentlogCollaborationPhotos.register;
-      SentlogCollaborationPhotos.register=async()=>{
+      cameraMock.registerBeforeLayoutCheck=SentlogCollaborationPhotos.registerStaged;
+      SentlogCollaborationPhotos.registerStaged=async()=>{
         throw Error('この端末の空き容量を確認してください。写真の保存が完了していません。');
       };
     }""")
@@ -827,7 +838,7 @@ def run_landscape_recovery(page, engine, screenshot_dir=None):
             screenshot_dir.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(screenshot_dir / f'sentlog-continuous-camera-{engine}-landscape-recovery.png'))
 
-        page.evaluate('SentlogCollaborationPhotos.register=cameraMock.registerBeforeLayoutCheck')
+        page.evaluate('SentlogCollaborationPhotos.registerStaged=cameraMock.registerBeforeLayoutCheck')
         page.locator('#slCameraRetry').click()
         wait_photos(page, drawing_id, len(before)+1)
         camera_count(page, 1)
@@ -843,7 +854,7 @@ def run_landscape_recovery(page, engine, screenshot_dir=None):
         page.wait_for_function('!SentlogContinuousCamera.isOpen()')
         assert page.evaluate('SentlogCollaborationPhotos.listPending()') == []
     finally:
-        page.evaluate('SentlogCollaborationPhotos.register=cameraMock.registerBeforeLayoutCheck')
+        page.evaluate('SentlogCollaborationPhotos.registerStaged=cameraMock.registerBeforeLayoutCheck')
         set_safe_area(page)
         page.set_viewport_size({'width': 390, 'height': 844})
     print('PASS '+engine+': small landscape failure message, export, protected Done and retry remain reachable and preserve exact original bytes')

@@ -1,0 +1,27 @@
+name: iPhone original-first multi-photo safety
+on:
+  pull_request:
+    paths:
+      - 'sentlog/continuous-camera.js'
+      - 'sentlog/collaboration-photos.js'
+      - 'scripts/build_iphone_original_first_release.py'
+      - 'tests/iphone_multi_photo_staged.test.cjs'
+      - '.github/workflows/iphone-original-first-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run real photo journal and camera controller against stalled image processing
+        run: |
+          node --check sentlog/collaboration-photos.js
+          node --check sentlog/continuous-camera.js
+          node tests/iphone_multi_photo_staged.test.cjs
+          node tests/continuous_camera.test.cjs
+          node tests/collaboration_photos.test.cjs

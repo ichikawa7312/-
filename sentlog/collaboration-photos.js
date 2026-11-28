@@ -219,7 +219,7 @@
       queue=task.catch(()=>{});flights.set(entry.photoId,task);
       task.finally(()=>flights.delete(entry.photoId));return task;
     }
-    async function registerFiles(fileList,intent){
+    async function registerFiles(fileList,intent,{stageFirst=false,onSettled=null}={}){
       const incoming=Array.from(fileList||[]);if(!incoming.length)return [];
       if(!intent?.operationId)throw error('INTENT_REQUIRED','撮影操作が指定されていません');
       let op=journal.operations[intent.operationId];
@@ -269,14 +269,29 @@
         try{staged.push(await stage(entry,incoming[i]));}
         catch(e){remember({...entry,status:'pending',lastError:e.message||String(e),errorCode:'ORIGINAL_SAVE_FAILED'});staged.push(journal.entries[photoId]);}
       }
-      return Promise.all(staged.map(enqueue));
+      if(!stageFirst)return Promise.all(staged.map(enqueue));
+      // The original and capture intent have both committed to IndexedDB
+      // before this return.  The heavier JPEG/sha256/record path continues
+      // on the existing single-decode queue; it must never be called "saved".
+      return staged.map(entry=>{
+        if(!entry?.originalSaved)return {status:'pending',photoId:entry.photoId,originalSaved:false,
+          error:entry.lastError||'写真原本の保存を確認できません'};
+        const settled=result=>{try{onSettled?.(result);}catch(e){options.onJournalError?.(e);}};
+        // Every success/failure is still captured durably by process().
+        void enqueue(entry).then(settled,error=>settled({status:'pending',
+          photoId:entry.photoId,originalSaved:true,error:error?.message||String(error)}));
+        return {status:'processing',photoId:entry.photoId,originalSaved:true};
+      });
     }
-    async function register(fileList,intent){
+    async function register(fileList,intent,settings={}){
       const id=intent?.operationId;
       if(id)registrations.set(id,(registrations.get(id)||0)+1);
-      try{return await registerFiles(fileList,intent);}
+      try{return await registerFiles(fileList,intent,settings);}
       finally{if(id){const remaining=registrations.get(id)-1;
         if(remaining)registrations.set(id,remaining);else registrations.delete(id);}}
+    }
+    async function registerStaged(fileList,intent,onSettled){
+      return register(fileList,intent,{stageFirst:true,onSettled});
     }
     async function retryPending(photoId){
       const entries=(await refreshEntries()).filter(e=>!photoId||e.photoId===photoId);
@@ -301,7 +316,7 @@
       if(!entry||entry.originalSaved)throw error('ORIGINAL_PRESENT','原本が保存済みの写真は置き換えません');
       files.set(photoId,file);return enqueue(entry);
     }
-    return {prepare,consume,cancel,cancelCapture,register,retryPending,listPending:refreshEntries,pendingSnapshot,reassign,supplyOriginal,
+    return {prepare,consume,cancel,cancelCapture,register,registerStaged,retryPending,listPending:refreshEntries,pendingSnapshot,reassign,supplyOriginal,
       get pendingCount(){return Object.keys(journal.entries).length;}};
   }
 
@@ -433,6 +448,20 @@
       `${count}枚保存しました（原本はこの端末・共有は軽量版）`);
     originals.refreshUI?.();queueRender();return results;
   }
+  async function registerStaged(files,intent,onSettled){
+    if(!files?.length)return [];
+    status('写真原本をこの端末へ保存中…');
+    const results=await service.registerStaged(files,intent,result=>{
+      try{onSettled?.(result);}finally{
+        status(result.status==='attached'?'写真を記録へ追加しました。':
+          '写真原本は保持されています。記録への反映を確認してください。');
+        originals.refreshUI?.();queueRender();
+      }
+    });
+    status(results.some(r=>!r.originalSaved)?'写真原本の保存を確認できません。再試行してください。':
+      '写真原本を保存しました。共有記録への反映は継続中です。');
+    originals.refreshUI?.();queueRender();return results;
+  }
   // Existing programmatic callers explicitly mean their current record at
   // call time. Native-input changes always supply a prepared (possibly
   // targetUnknown) intent and never take this deliberate-call fallback.
@@ -517,7 +546,7 @@
     }catch(e){status('保存待ちの写真を確認できません：'+(e.message||e));}
     finally{rendering=false;}
   }
-  root.SentlogCollaborationPhotos={...pure,prepareInput,prepareCapture,cancelCapture:intent=>service.cancelCapture(intent),captureTarget,register,
+  root.SentlogCollaborationPhotos={...pure,prepareInput,prepareCapture,cancelCapture:intent=>service.cancelCapture(intent),captureTarget,register,registerStaged,
     retryPending:photoId=>service.retryPending(photoId),listPending:()=>service.listPending(),pendingSnapshot:()=>service.pendingSnapshot(),
     reassign:(photoId,target)=>service.reassign(photoId,target),refresh,afterIncoming:queueDiscovery,
     isCommitting:()=>committing>0,get ready(){return !!root.SentlogRecords?.ready;}};

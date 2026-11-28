@@ -305,12 +305,18 @@ def run(playwright, engine, root, report, report_path=None):
                     page.locator('#slCameraShutter').evaluate('button=>{for(let i=0;i<21;i++)button.click();}')
                     if ending:
                         page.wait_for_function('heavyResources.pendingHold.entered')
+                        # The original is already durable; slow shared-JPEG
+                        # generation must not trap the user in camera mode.
+                        expect(page.locator('#slCameraShutter')).to_be_enabled()
+                        assert saved_photo_ids(page, 'memo-plan-a') == before, (
+                            'a staged original is not a verified record attachment', number)
                         page.locator('#slCameraDone').click()
-                        expect(page.locator('#sentlogContinuousCamera')).to_be_visible()
-                        expect(page.locator('#slCameraDone')).to_be_disabled()
-                        assert page.evaluate('SentlogContinuousCamera.isOpen()'), 'Done discarded a save still in flight'
-                        page.evaluate('heavyResources.release()')
                         page.wait_for_function('!SentlogContinuousCamera.isOpen()')
+                        assert saved_photo_ids(page, 'memo-plan-a') == before, (
+                            'closing before conversion cannot claim a record was saved', number)
+                        page.evaluate('heavyResources.release()')
+                        page.wait_for_function('count=>JSON.parse(SentlogRecords.getItem(drawingStorageKey("memo-plan-a"))).shapes.find(s=>s.id==="survey-a").photos.length===count',
+                                               arg=len(before)+1)
                         reveal_first_photo(page)
                         page.wait_for_function('heavyResources.close.ready!==null')
                         closes.append(page.evaluate('heavyResources.closeResult()'))

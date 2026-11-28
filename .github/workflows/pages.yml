@@ -340,6 +340,8 @@ jobs:
           node tests/delta_original_photo_rescue.test.cjs
           python3 scripts/build_iphone_camera_release.py
           node tests/iphone_login_camera_regression.test.cjs
+          python3 scripts/build_iphone_original_first_release.py
+          node tests/iphone_multi_photo_staged.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
