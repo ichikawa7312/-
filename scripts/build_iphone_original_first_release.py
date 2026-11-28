@@ -29,6 +29,9 @@ for name,(prior,new) in modules.items():
 assert source.count("['collaboration-photos.js?v=20261129-original-first-223','sentlog-camera-order-return-v1']")==1
 source=source.replace("['collaboration-photos.js?v=20261129-original-first-223','sentlog-camera-order-return-v1']",
                       "['collaboration-photos.js?v=20261129-original-first-223','registerStaged']")
+assert source.count("['phone-runtime.js?v=222','v2.22']")==1
+source=source.replace("['phone-runtime.js?v=222','v2.22']",
+                      "['phone-runtime.js?v=222','v2.23']")
 assert sw.count('sentlog-pwa-v264')==1 and 'sentlog-pwa-v265' not in sw
 assert 'v2.22' in phone and 'v2.22' in pc
 cam=(ROOT/'sentlog/continuous-camera.js').read_text(encoding='utf-8')
