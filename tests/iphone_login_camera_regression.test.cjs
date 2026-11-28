@@ -2,11 +2,9 @@
 // Disposable model and fake authenticated REST: no live user/device writes.
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const src=fs.readFileSync('sentlog/cloud-sync.js','utf8');
-const start=src.indexOf('let deviceRegistrationFlight=null;');
-const end=src.indexOf('\nfunction openDB()',start);
-assert(start>=0&&end>start,'production single-flight registration must be present');
-const registration=src.slice(start,end)+'\nthis.verify=ensureDevice;';
+const src=fs.readFileSync('sentlog/iphone-device-registration-runtime.txt','utf8');
+assert(src.includes('let deviceRegistrationFlight=null;'),'production device patch must be present');
+const registration=src+'\\nthis.verify=ensureDevice;';
 const camera=require('../sentlog/collaboration-photos.js');
 const photoSrc=fs.readFileSync('sentlog/collaboration-photos.js','utf8');
 assert(photoSrc.includes("originals.getOriginalMeta(entry.storageDrawingId,entry.photoId)"),
