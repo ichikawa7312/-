@@ -111,28 +111,46 @@ function collaborationAssertOwner(owner){
   if(!owner||owner!==session?.user?.id)throw Object.assign(Error('ログインが変更されました。新しいログインで再確認してください。'),{code:'COLLAB_ACCOUNT_CHANGED'});
 }
 function collaborationAvailable(){return !!session?.user?.id&&navigator.onLine&&!document.hidden&&!window.sentlogImporting&&!mergeBusy;}
+// The legacy shell delegates to this same function. Keep that call order
+// unchanged; only duplicate entry into the registration RPC is serialized.
+let collaborationRegistrationFlight=null;
 async function collaborationEnsureDevice(){
   await ensureSession();const owner=session?.user?.id;collaborationAssertOwner(owner);
-  let id=localStorage.getItem(DEVICE_KEY);
-  if(collaborationDeviceCache?.owner===owner&&collaborationDeviceCache.id===id&&Date.now()<collaborationDeviceCache.until)return id;
-  let row=id?(await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active,device_name'))?.[0]:null;
-  collaborationAssertOwner(owner);
-  if(row&&row.active!==true)throw Error('この端末登録は停止中です。「設定 → 登録端末」で再開してください。');
-  if(!row){
-    id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',body:JSON.stringify({p_device_name:deviceName(),p_device_type:deviceType()})});
-    collaborationAssertOwner(owner);if(typeof id==='string')id=id.replace(/^"|"$/g,'');
-    if(typeof id!=='string'||!id)throw Error('端末登録の結果を確認できません。');
-    localStorage.setItem(DEVICE_KEY,id);
-    row=(await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active,device_name'))?.[0];collaborationAssertOwner(owner);
-    if(!row||row.active!==true)throw Error('有効な端末登録を確認できません。');
+  if(collaborationRegistrationFlight?.owner===owner)return collaborationRegistrationFlight.promise;
+  const register=async()=>{
+    collaborationAssertOwner(owner);
+    // Re-read after entering the origin lock: another tab may have registered.
+    let id=localStorage.getItem(DEVICE_KEY);
+    if(collaborationDeviceCache?.owner===owner&&collaborationDeviceCache.id===id&&
+       Date.now()<collaborationDeviceCache.until)return id;
+    let row=id?(await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active,device_name'))?.[0]:null;
+    collaborationAssertOwner(owner);
+    if(row&&row.active!==true)throw Error('この端末登録は停止中です。「設定 → 登録端末」で再開してください。');
+    if(!row){
+      id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',
+        body:JSON.stringify({p_device_name:deviceName(),p_device_type:deviceType()})});
+      collaborationAssertOwner(owner);if(typeof id==='string')id=id.replace(/^"|"$/g,'');
+      if(typeof id!=='string'||!id)throw Error('端末登録の結果を確認できません。');
+      localStorage.setItem(DEVICE_KEY,id);
+      row=(await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id)+'&select=id,active,device_name'))?.[0];
+      collaborationAssertOwner(owner);
+      if(!row||row.active!==true)throw Error('有効な端末登録を確認できません。');
+    }
+    const key=owner+':'+id;
+    if(Date.now()-(collaborationDeviceSeen.get(key)||0)>=60000||!collaborationDeviceSeen.has(key)){
+      await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id),{method:'PATCH',headers:{Prefer:'return=minimal'},
+        body:JSON.stringify({last_seen_at:new Date().toISOString()})});
+      collaborationAssertOwner(owner);collaborationDeviceSeen.set(key,Date.now());
+    }
+    collaborationDeviceCache={owner,id,until:Date.now()+30000};
+    window.SentlogCollaborationDevice={id,name:String(row.device_name||'')};return id;
+  };
+  const promise=Promise.resolve().then(()=>typeof navigator.locks?.request==='function'?
+    navigator.locks.request('sentlog-device-registration:'+owner,register):register());
+  collaborationRegistrationFlight={owner,promise};
+  try{return await promise;}finally{
+    if(collaborationRegistrationFlight?.promise===promise)collaborationRegistrationFlight=null;
   }
-  const key=owner+':'+id;
-  if(Date.now()-(collaborationDeviceSeen.get(key)||0)>=60000||!collaborationDeviceSeen.has(key)){
-    await rest('/rest/v1/sentlog_devices?id=eq.'+enc(id),{method:'PATCH',headers:{Prefer:'return=minimal'},body:JSON.stringify({last_seen_at:new Date().toISOString()})});
-    collaborationAssertOwner(owner);collaborationDeviceSeen.set(key,Date.now());
-  }
-  collaborationDeviceCache={owner,id,until:Date.now()+30000};
-  window.SentlogCollaborationDevice={id,name:String(row.device_name||'')};return id;
 }
 function collaborationNormalizeRecord(record,base){
   const model=window.SentlogRecordCollaboration;
