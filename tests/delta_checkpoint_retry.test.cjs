@@ -37,7 +37,7 @@ for node in ast.parse((root/'scripts/build_delta_sync.py').read_text()).body:
     if not (isinstance(call.func,ast.Name) and call.func.id=='change' and isinstance(call.args[0],ast.Name) and call.args[0].id=='cloud'): continue
     old=ast.literal_eval(call.args[1])
     new=eval(compile(ast.Expression(call.args[2]),'<cloud build substitution>','eval'),{'__builtins__':{},'runtime':runtime})
-    changes.append([old,new])
+    changes.append([old,new,ast.literal_eval(call.args[3]) if len(call.args)>3 else 1])
 print(json.dumps(changes))
 `],{cwd:root,encoding:'utf8'}));
   let result=fs.readFileSync(path.join(root,'sentlog/collaboration-sync-runtime.txt'),'utf8'),applied=0;
@@ -49,12 +49,12 @@ print(json.dumps(changes))
     '新しく作った案件も個別に同期できます。',
     "  if(!(blob instanceof Blob))return {status:'missing'};\n  const revision=expectedDrawingRevision(item.drawingId);"
   ]);
-  for(const [before,after] of changes){
+  for(const [before,after,expectedCount] of changes){
     if(outsideWorker.has(before)){outsideWorker.delete(before);continue;}
-    assert.equal(result.split(before).length-1,1,'production delta worker integration anchor: '+before);
-    result=result.replace(before,after);applied++;
+    assert.equal(result.split(before).length-1,expectedCount,'production delta worker integration anchor: '+before);
+    result=result.split(before).join(after);applied++;
   }
-  assert.equal(applied,8,'all production worker integration substitutions must be exercised');
+  assert.equal(applied,11,'all original and new checkpoint worker integration substitutions must be exercised');
   assert.equal(outsideWorker.size,0,'external integration exclusions must match real builder entries');
   return result;
 }
