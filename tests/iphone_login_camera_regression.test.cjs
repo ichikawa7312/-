@@ -2,9 +2,16 @@
 // Disposable model and fake authenticated REST: no live user/device writes.
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
-const src=fs.readFileSync('sentlog/iphone-device-registration-runtime.txt','utf8');
-assert(src.includes('let deviceRegistrationFlight=null;'),'production device patch must be present');
-const registration=src+'\nthis.verify=ensureDevice;';
+const src=fs.readFileSync('sentlog/collaboration-sync-runtime.txt','utf8');
+const assertStart=src.indexOf('function collaborationAssertOwner(owner){');
+const assertEnd=src.indexOf('\nfunction collaborationAvailable()',assertStart);
+const start=src.indexOf('async function collaborationEnsureDevice(){');
+const end=src.indexOf('\nfunction collaborationNormalizeRecord(',start);
+assert(assertStart>=0&&assertEnd>assertStart&&start>=0&&end>start,
+  'production collaborative device registration must be present');
+assert(src.includes('let collaborationRegistrationFlight=null;'));
+const registration='let collaborationRegistrationFlight=null;\nlet collaborationDeviceCache=null;\nconst collaborationDeviceSeen=new Map();\n'+
+  src.slice(assertStart,assertEnd)+'\n'+src.slice(start,end)+'\nthis.verify=collaborationEnsureDevice;';
 const camera=require('../sentlog/collaboration-photos.js');
 const photoSrc=fs.readFileSync('sentlog/collaboration-photos.js','utf8');
 assert(photoSrc.includes("originals.getOriginalMeta(entry.storageDrawingId,entry.photoId)"),
@@ -16,7 +23,7 @@ const storage={getItem:key=>common.get(key)||null,setItem:(key,value)=>common.se
 let serial=Promise.resolve();
 const locks={request:async(name,fn)=>{safety.lockCalls++;const prior=serial,open=gate();serial=prior.then(()=>open.promise);await prior;try{return await fn()}finally{open.release();}}};
 function page(owner='owner-1'){
- const ctx={Promise,Error,Date,navigator:{locks},session:{user:{id:owner}},localStorage:storage,DEVICE_KEY:'device',
+ const ctx={Promise,Error,Date,Map,window:{},navigator:{locks},session:{user:{id:owner}},localStorage:storage,DEVICE_KEY:'device',
   ensureSession:async()=>{},enc:encodeURIComponent,deviceName:()=> 'iPhone セントログ',deviceType:()=> 'iphone',
   rest:async(path,options)=>{
     if(path.startsWith('/rest/v1/sentlog_devices?'))return common.get('device')?[{id:common.get('device'),active:true}]:[];
