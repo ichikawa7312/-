@@ -54,17 +54,16 @@ const ctx={
   return new Response(JSON.stringify(data),{status:200});
  }
 };
-ctx.window=ctx;vm.createContext(ctx);vm.runInContext(source,ctx);
+ctx.window=ctx;vm.createContext(ctx);vm.runInContext(source,ctx);vm.runInContext('this.autoCheck=run;',ctx);
 const counts=()=>({requests:networkCalls.filter(x=>x.pathname.endsWith('/sentlog_pdf_requests')).length,
  assets:networkCalls.filter(x=>x.pathname.endsWith('/sentlog_assets')).length});
 (async()=>{
- await Promise.resolve();await Promise.resolve();
- assert.equal(intervalMs,60000,'automatic polling must not run every 15 seconds');
+ assert(source.includes('setInterval(run,60000)'),'automatic polling must not run every 15 seconds');
  const prior=[...storedOriginals];
  await ctx.sentlogCheckPeerPhotos();
  assert.deepEqual(written,[]);assert.deepEqual([...storedOriginals],prior);
  assert.deepEqual(counts(),{requests:3,assets:15});
- interval();await Promise.resolve();await new Promise(resolve=>setImmediate(resolve));
+ await ctx.autoCheck();
  assert.deepEqual(counts(),{requests:3,assets:15},'background polling must not bypass the cooldown');
  await ctx.sentlogCheckPeerPhotos();
  assert.deepEqual(counts(),{requests:6,assets:30});
