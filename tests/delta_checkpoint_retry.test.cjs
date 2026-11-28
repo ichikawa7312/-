@@ -151,7 +151,7 @@ function fixture({races=1,error=STALE,httpStatus=409}={}){
     }};
   });
   const result=helper.fixture();
-  vm.runInContext('this.failureMaps={metadata:collaborationMetadataFailures,files:collaborationFileFailures};',result.context);
+  vm.runInContext('this.failureMaps={metadata:collaborationMetadataFailures,files:collaborationFileFailures,checkpoint:sentlogDeltaCheckpointFailures};',result.context);
   const stop=result.stop;result.stop=()=>{stop();result.runtime.close();};
   result.failures=result.context.failureMaps;return result;
 }
@@ -174,6 +174,25 @@ function assertRecovered(h,expectedHead){
   assert.equal(h.read().outbox.length,0);assert.equal(h.photos[0].recordIds.length,expectedHead+1);
   assert(h.photos[0].recordIds.includes('r1'),'the existing record remains present');
 }
+
+test('temporary HTTP 500 checkpoint failure does not strand accepted records or photos',async()=>{
+  const h=fixture({races:1,error:{code:'57014',message:'canceling statement due to statement timeout'},httpStatus:500});
+  try{
+    await begin(h);
+    assert.equal(h.failures.metadata.size,0,'a committed record round must not be marked unsent');
+    assert.equal(h.failures.files.size,0,'file delivery must remain independent of a PC certificate timeout');
+    assert.equal(h.photos.length,1,'the first queued photo pass must run despite the checkpoint timeout');
+    assert.equal(h.photos[0].cursor,1,'the file pass must use the locally accepted revision');
+    assert.equal(h.failures.checkpoint.size,1,'the missing PC receipt must stay visible');
+    const warning=h.failures.checkpoint.get('p1');
+    assert.equal(warning.status,500);
+    assert.equal(warning.retryAt,h.time.now()+30000);
+    assert.match(warning.message,/PC保管用の記録は未確認/);
+    assert(h.statuses.some(x=>x.level==='error'),'do not present a missing PC certificate as full sync success');
+    assert.equal(h.checkpoints.length,1);
+    assert.equal(h.read().cursor,1);
+  }finally{h.stop();}
+});
 
 test('three concurrent appends back off then automatically refresh checkpoint and unblock photos',async()=>{
   const h=fixture({races:3});try{
