@@ -75,6 +75,23 @@ change(cloud, "        if(cp.status==='archived'){collaborationFileFailures.dele
           }
           collaborationFileFailures.delete(id);continue;
         }""")
+
+# Keep the legacy/old-device file gate unchanged, but exponentially cool down
+# repeated transient compatibility checkpoint overloads (30s..8min).
+change(cloud, """  return {projectId:id,projectName:name||'案件',stage,code:String(error?.code||''),status:Number(error?.status)||0,
+    message:(name||'案件')+'：'+stage+' — '+reason,detail,at:Date.now(),retryable,retryAt:retryable?Date.now()+30000:Infinity};""", """  const status=Number(error?.status)||0;
+  // A timed-out compatibility checkpoint holds the same preservation fence
+  // as before. Only repeated *checkpoint* overloads receive a longer delay;
+  // explicit project sync (force) still bypasses this scheduler cooldown.
+  const checkpointOverload=error?.pcCheckpointFailure===true&&retryable&&
+    ([408,425,429].includes(status)||(status>=500&&status<600));
+  const previous=checkpointOverload?collaborationMetadataFailures.get(id):null;
+  const checkpointOverloadCount=checkpointOverload?Math.min(5,(Number(previous?.checkpointOverloadCount)||0)+1):0;
+  const retryMs=checkpointOverload?Math.min(480000,30000*2**(checkpointOverloadCount-1)):30000;
+  const phase=error?.pcCheckpointFailure===true?'PC保管用記録の確定':stage;
+  return {projectId:id,projectName:name||'案件',stage:phase,code:String(error?.code||''),status,
+    message:(name||'案件')+'：'+phase+' — '+reason,detail,at:Date.now(),retryable,
+    checkpointOverloadCount,retryAt:retryable?Date.now()+retryMs:Infinity};""")
 change(cloud, 'function collaborationSessionChanged(){', 'function collaborationSessionChanged(){\n  sentlogDrawingReview.clear();sentlogDeltaApp.reset();sentlogDeltaStatuses.clear();sentlogDeltaCheckpointTimes.clear();')
 change(cloud, 'function collaborationWake(){', 'function collaborationWake(){sentlogDeltaApp.wake();')
 change(cloud, '  renderProjectSyncControls();', '  renderProjectSyncControls();\n  window.sentlogDrawingRecoveryReview?.refresh();')
