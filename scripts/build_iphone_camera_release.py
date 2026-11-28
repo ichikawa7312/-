@@ -23,6 +23,8 @@ for file,(old,new) in tokens.items():
     a=file+'?v='+old
     assert source.count(a)==2 and source.count(file+'?v='+new)==0,(file,source.count(a))
     source=source.replace(a,file+'?v='+new)
+assert source.count("['phone-runtime.js?v=222','v2.21']")==1
+source=source.replace("['phone-runtime.js?v=222','v2.21']", "['phone-runtime.js?v=222','v2.22']")
 assert worker.count('sentlog-pwa-v263')==1
 assert label.count('v2.21')>=2
 assert 'v2.21' in pc_text
@@ -57,7 +59,7 @@ for path in (ROOT/'tests').iterdir():
     for file,(old,new) in tokens.items():
         after=after.replace(file+'?v='+old,file+'?v='+new)
         after=after.replace(file.replace('.',r'\.')+r'\?v='+old,file.replace('.',r'\.')+r'\?v='+new)
-    after=after.replace('v2.21 · 損傷の変更を端末内に安全に保存','v2.22 · 損傷の変更を端末内に安全に保存')
+    after=after.replace('v2.21','v2.22')
     if after!=before:path.write_text(after)
 for file in ['sentlog/cloud-sync.js','sentlog/collaboration-photos.js','sentlog/phone-runtime.js']:
     subprocess.run(['node','--check',file],check=True,cwd=ROOT)
