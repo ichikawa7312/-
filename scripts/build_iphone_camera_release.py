@@ -35,7 +35,7 @@ start=cloud.find('async function ensureDevice(){')
 end=cloud.find('\nfunction openDB()',start)
 assert start>=0 and end>start
 before=cloud[start:end]
-assert before.count('sentlog_register_device')==1 and 'await ensureSession()' in before
+assert before.strip()=='async function ensureDevice(){return collaborationEnsureDevice();}', 'Unexpected built collaboration device shim'
 assert 'let deviceRegistrationFlight=null' in registration
 cloud=cloud[:start]+registration.rstrip()+cloud[end:]
 cloud_path.write_text(cloud)
