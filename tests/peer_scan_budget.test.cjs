@@ -54,7 +54,11 @@ const ctx={
   return new Response(JSON.stringify(data),{status:200});
  }
 };
-ctx.window=ctx;vm.createContext(ctx);vm.runInContext(source,ctx);vm.runInContext('this.autoCheck=run;',ctx);
+const anchor=' window.sentlogCheckPeerPhotos=()=>run(true);';
+assert.equal(source.split(anchor).length-1,1,'test must instrument the exact production auto path');
+const instrumented=source.replace(anchor,
+  ' window.sentlogCheckPeerPhotosAutoForTest=()=>run(false);\n'+anchor);
+ctx.window=ctx;vm.createContext(ctx);vm.runInContext(instrumented,ctx);
 const counts=()=>({requests:networkCalls.filter(x=>x.pathname.endsWith('/sentlog_pdf_requests')).length,
  assets:networkCalls.filter(x=>x.pathname.endsWith('/sentlog_assets')).length});
 (async()=>{
@@ -63,7 +67,7 @@ const counts=()=>({requests:networkCalls.filter(x=>x.pathname.endsWith('/sentlog
  await ctx.sentlogCheckPeerPhotos();
  assert.deepEqual(written,[]);assert.deepEqual([...storedOriginals],prior);
  assert.deepEqual(counts(),{requests:3,assets:15});
- await ctx.autoCheck();
+ await ctx.sentlogCheckPeerPhotosAutoForTest();
  assert.deepEqual(counts(),{requests:3,assets:15},'background polling must not bypass the cooldown');
  await ctx.sentlogCheckPeerPhotos();
  assert.deepEqual(counts(),{requests:6,assets:30});
