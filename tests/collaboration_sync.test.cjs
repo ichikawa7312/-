@@ -54,7 +54,7 @@ test('a forced scoped check cannot consume another project retry or strand drain
 });
 
 const WS='surveyFieldNoteWorkspaceV1',DP='surveyFieldNoteDrawingV1:',MP='sentlogCloudProjectSyncV2:';
-function fixture(){
+function fixture({userAgent=''}={}){
   const time=clock(),record=C.upgrade({id:'r1',kind:'field-record',memo:'初回',point:{x:1,y:2},photos:[{id:'ph1',name:'写真',size:10}]}),drawing={sourceType:'pdf',fileName:'図面.pdf',pageCount:1,shapes:[record],collabDeletedRecords:[]};
   const project={id:'p1',name:'現場',updatedAt:1,collaborationVersion:1,drawings:[{id:'d1',name:'図面',pageCount:1}]},base={project:copy(project),drawings:[{meta:copy(project.drawings[0]),state:copy(drawing)}]};
   const data=new Map([[WS,JSON.stringify({projects:[project]})],[DP+'d1',JSON.stringify(drawing)],[MP+'p1',JSON.stringify({revision:1,fingerprint:stable(base),fingerprint_schema:2,local_updated_at:1,base_snapshot:base})]]);
@@ -66,7 +66,7 @@ function fixture(){
   const context={console,Blob,AbortController,structuredClone,Map,Set,Date:class extends Date{static now(){return time.now();}},setTimeout:time.setTimer,clearTimeout:time.clearTimer,
     session:{user:{id:'owner-a'},access_token:'test'},syncing:false,syncNotBefore:0,syncErrorNotBefore:0,mergeBusy:false,
     SUPABASE_URL:'https://example.invalid',SUPABASE_KEY:'public',DEVICE_KEY:'device',WORKSPACE_KEY:WS,DRAWING_KEY_PREFIX:DP,SYNC_META_PREFIX:MP,SYNC_FINGERPRINT_SCHEMA:2,
-    document:{hidden:false,addEventListener(type,callback){events[type]=callback;}},navigator:{onLine:true},localStorage:{getItem:k=>ls.get(k)??null,setItem:(k,v)=>ls.set(k,v)},
+    document:{hidden:false,addEventListener(type,callback){events[type]=callback;}},navigator:{onLine:true,userAgent},localStorage:{getItem:k=>ls.get(k)??null,setItem:(k,v)=>ls.set(k,v)},
     window:{SentlogRecordCollaboration:C,SentlogRecords:records,sentlogAppReady:Promise.resolve(),addEventListener(type,callback){events[type]=callback;},SentlogCollaborationChannel:{create:opts=>(h.channel=opts,{wake(){}})}},
     archive:{ready:true,refresh:async()=>{},canSync:p=>p.status==='active',includeLocal:()=>true},knownCloudProjects:new Map([[cp.id,cp]]),syncConflicts:new Map(),drawingUploadBlocks:new Set(),editSync:{wake(){}},
     syncStatus:{begin:()=>h.statuses.length,finish:(id,s)=>h.statuses.push(s),track:async(label,fn)=>fn()},refreshMergePanel(){},enc:encodeURIComponent,
@@ -100,7 +100,7 @@ function fixture(){
     if(!options.expectedRecords.every(([key,v])=>data.get(key)===v))return {applied:false};h.commits++;
     const ws=JSON.parse(data.get(WS));if(ws.projects.some(p=>p.id===cp.client_key))ws.projects=ws.projects.map(p=>p.id===cp.client_key?copy(snap.payload.project):p);else ws.projects.push(copy(snap.payload.project));
     const writes=[[WS,JSON.stringify(ws)],...snap.payload.drawings.map(d=>[DP+d.meta.id,JSON.stringify(d.state)]),...options.extraWrites];records.batch(writes);return {applied:true};}};
-  vm.createContext(context);vm.runInContext(fileHelpers+runtime+'\nprojectSnapshot=collaborationProjectSnapshot;this.testAPI={metadata:collaborationMetadataWorker,files:collaborationFileWorker,device:collaborationEnsureDevice,snapshot:collaborationProjectSnapshot,normalize:collaborationNormalizeStored,pull:collaborationPullProject,upsert:collaborationUpsert,photos:collaborationCollectPhotos,uploadHistorical:collaborationUploadPhoto,round:collaborationMetadataRound,sync:collaborationSyncNow,reset:collaborationSessionChanged};',context);
+  vm.createContext(context);vm.runInContext(fileHelpers+runtime+'\nprojectSnapshot=collaborationProjectSnapshot;this.testAPI={metadata:collaborationMetadataWorker,files:collaborationFileWorker,device:collaborationEnsureDevice,snapshot:collaborationProjectSnapshot,normalize:collaborationNormalizeStored,pull:collaborationPullProject,upsert:collaborationUpsert,photos:collaborationCollectPhotos,uploadHistorical:collaborationUploadPhoto,round:collaborationMetadataRound,sync:collaborationSyncNow,reset:collaborationSessionChanged,auditQueue:iphoneAuditRemainder};',context);
   h.context=context;h.api=context.testAPI;h.events=events;h.current={owner:'owner-a',assertCurrent(){if(context.session?.user?.id!=='owner-a')throw Object.assign(Error('owner'),{code:'COLLAB_ACCOUNT_CHANGED'});}};
   h.stop=()=>{h.api.metadata.stop();h.api.files.stop();};return h;
 }
@@ -501,5 +501,79 @@ test('multi-project waiters aggregate results across independent project retry t
   await time.tick(0);assert.equal(completed,false);assert.deepEqual(calls,[['a'],['b']]);await time.tick(1000);
   assert.deepEqual([...(await result).ids],['b','a']);worker.stop();
 });
+
+test('iPhone idle startup serializes all projects and preserves each file pass',async()=>{
+  const h=fixture({userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 26_6 like Mac OS X)'});
+  addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
+  try{
+    h.api.files.request(['*']);await h.time.tick(0);
+    assert.deepEqual(h.fileCalls,['cloud-p1'],'first phone pass cannot scan three large projects together');
+    assert.equal(h.api.auditQueue.size,2,'two other projects remain explicitly queued');
+    await h.time.tick(1899);assert.deepEqual(h.fileCalls,['cloud-p1'],'task gap protects the startup UI');
+    await h.time.tick(1);assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2']);
+    assert.equal(h.api.auditQueue.size,1);
+    await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3'],'no project or file audit is skipped');
+    assert.equal(h.api.auditQueue.size,0);
+    assert.equal(h.api.files.pending.length,0);
+    const idle=await h.api.sync();assert.equal(idle.started,false,'recent complete audit remains quiet');
+  }finally{h.stop();}
+});
+test('iPhone manual scoped sync can preempt the paced background queue without losing it',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
+  try{
+    h.api.files.request(['*']);await h.time.tick(0);assert.deepEqual(h.fileCalls,['cloud-p1']);
+    const manual=h.api.sync({force:true,projectIds:['p3']});await h.time.tick(0);await manual;
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p3'],'explicit work proceeds without background cooldown');
+    assert.equal(h.api.auditQueue.has('p3'),false,'manual result clears its duplicate');
+    await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p3','cloud-p2'],'remaining project still receives photo/PDF pass');
+    assert.equal(h.api.auditQueue.size,0);
+  }finally{h.stop();}
+});
+test('iPhone explicit full sync preserves its previous completion contract',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
+  try{
+    const manual=h.api.files.wait(['*'],{force:true});await h.time.tick(0);await manual;
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3']);
+    assert.equal(h.api.auditQueue.size,0,'manual completion must not leave hidden project work');
+  }finally{h.stop();}
+});
+test('iPad and PC retain the unmodified complete automatic project audit',async()=>{
+  for(const userAgent of ['iPad; CPU OS 26_6','Windows NT 10.0']){
+    const h=fixture({userAgent});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
+    try{
+      h.api.files.request(['*']);await h.time.tick(0);
+      assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3']);
+      assert.equal(h.api.auditQueue.size,0);
+    }finally{h.stop();}
+  }
+});
+test('iPhone offline/foreground interruption safely resumes the remainder',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
+  try{
+    h.api.files.request(['*']);await h.time.tick(0);
+    assert.deepEqual(h.fileCalls,['cloud-p1']);
+    assert.equal(h.api.auditQueue.has('p2'),true);
+    h.context.navigator.onLine=false;await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1'],'offline automatic audit cannot read files');
+    assert.equal(h.api.auditQueue.has('p2'),true,'unsent project stays queued');
+    h.context.navigator.onLine=true;h.events.online?.();await h.time.tick(0);
+    assert.equal(h.api.auditQueue.has('p2'),true,'reconnect does not drop the queue');
+    await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2'],'reconnect resumes the remaining project');
+    assert.equal(h.api.auditQueue.size,0);
+  }finally{h.stop();}
+});
+test('iPhone account switch cancels deferred background audits without deleting records',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
+  const saved=h.data.get(DP+'drawing-p2');
+  h.api.files.request(['*']);await h.time.tick(0);assert.deepEqual(h.fileCalls,['cloud-p1']);
+  h.context.session={user:{id:'other-owner'}};h.api.reset();await h.time.tick(4000);
+  assert.deepEqual(h.fileCalls,['cloud-p1'],'a stale login cannot resume an old device queue');
+  assert.equal(h.data.get(DP+'drawing-p2'),saved);
+  h.stop();
+});
+
 const watchdog=setTimeout(()=>{console.error('FAIL collaboration sync fixture promise did not settle');process.exit(1);},15000);
 (async()=>{for(const t of cases){await t.fn();console.log('PASS '+t.name);}console.log('PASS '+cases.length+' collaboration synchronization scenarios');})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>clearTimeout(watchdog));
