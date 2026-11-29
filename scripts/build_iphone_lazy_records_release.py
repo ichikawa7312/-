@@ -160,11 +160,12 @@ change('sentlog/delta-sync-app-journal.js',
        "        const template=observedSnapshot();")
 
 cloud='sentlog/cloud-sync.js'
-# Reject untrusted historic iPhone journal scopes before hydrating a large
-# project's saved drawings. Some iPhone projects contain thousands of shapes;
-# a late guard would still run the high-memory WebKit project hydration.
-change(cloud,"    try{\n      if(lp&&",
-    "    try{\n"
+# Fence the protected project before hydrating even one huge iPhone record.
+# Anchor to the delta normalization itself, not its adjacent try block:
+# the protected scope guard may be inserted ahead of the normalization
+# by another safety release. Both build orders must be accepted.
+change(cloud,
+    "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}",
     "      const bindingBeforeHydration=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);\n"
     "      if(bindingBeforeHydration&&(!cp||bindingBeforeHydration.scope?.ownerId!==context.owner||\n"
     "        bindingBeforeHydration.scope?.projectId!==cp.id||bindingBeforeHydration.scope?.deviceId!==deviceId)){\n"
@@ -172,7 +173,7 @@ change(cloud,"    try{\n      if(lp&&",
     "        throw Object.assign(Error('以前の端末登録の変更履歴を保護しました。端末登録の照合を確認してください。'),{code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});\n"
     "      }\n"
     "      if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n"
-    "      if(lp&&")
+    "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}")
 change(cloud,"      try{\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);",
        "      try{\n        if(window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);")
 for name in ['record-store','delta-sync-app-runtime','delta-sync-app-journal','cloud-sync','startup-storage-maintenance']:
