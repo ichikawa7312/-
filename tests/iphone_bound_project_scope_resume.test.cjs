@@ -9,12 +9,12 @@ const open=cloud.indexOf('// A protected journal keeps the original registered d
 const close=cloud.indexOf('const sentlogDeltaApp=window.SentlogDeltaAppRuntime.createRuntime(',open);
 assert(open>0&&close>open,'test the actual GET-only scope resolver');
 const source=cloud.slice(open,close);
-assert(!/localStorage\\.(?:setItem|removeItem)\\s*\\(/.test(source),'never write registered device marker');
-assert(!/\\b(?:DELETE|PATCH|POST|PUT)\\b/.test(source),'identity proof must not mutate server state');
+assert(!/localStorage\.(?:setItem|removeItem)\s*\(/.test(source),'never write registered device marker');
+assert(!/\b(?:DELETE|PATCH|POST|PUT)\b/.test(source),'identity proof must not mutate server state');
 assert(app.includes('await authorizeScope(cp);'),'every delta runtime operation is scoped before starting');
 assert(app.includes('deviceId(c.cp)===c.scope.deviceId'),'active work retains the selected project ID');
 assert(app.includes('deviceId:deviceId(cp)'),'project context must use its own journal registration');
-assert.equal((app.match(/actor\\(c\\.cp\\)/g)||[]).length,3,'all editor/metadata actors match bound scope');
+assert.equal((app.match(/actor\(c\.cp\)/g)||[]).length,3,'all editor/metadata actors match bound scope');
 assert(cloud.includes('deviceId:sentlogScopedDeviceId,authorizeScope:sentlogAuthorizeScopedDevice,'));
 assert(worker.includes('await sentlogAuthorizeScopedDevice(cp);context.assertCurrent();'));
 
