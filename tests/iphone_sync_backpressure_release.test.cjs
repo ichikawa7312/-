@@ -10,7 +10,7 @@ const index=fs.readFileSync('sentlog/index.html','utf8');
 const sw=fs.readFileSync('sentlog/sw.js','utf8');
 
 assert.match(photo,/const PHONE_PHOTO_PAGE=32/);
-assert.match(photo,/async function currentPhotoKeys\(\)/);
+assert.match(photo,/async function currentPhotoKeys\(allowedDrawings\)/);
 assert.match(photo,/await new Promise\(resolve=>setTimeout\(resolve,0\)\)/);
 assert.match(photo,/photoScanCursor=rows.length===PHONE_PHOTO_PAGE\?last:''/);
 assert.match(photo,/window.sentlogCheckPhotoRecoveryAuto=\(\)=>run\(false\)/);
@@ -136,8 +136,8 @@ vm.runInContext(photo,context);
  // Cursor cycles to the beginning without inventing a deletion or ACK.
  clock+=60001;await context.sentlogCheckPhotoRecoveryAuto();
  assert.equal(photoRequests.length,95,'expired server-side re-request cooldown is not a deletion');
- assert.equal(zeroYields>=4,true,'large drawing scans yield to the UI');
- assert(drawReads>=12,'existing references still checked');
+ assert(drawReads<=8,'photo scan must not parse every local drawing for each 32-asset page');
+ assert(drawReads>=4,'the referenced drawing is still verified on every page');
  assert.equal(fileWrites.length,0,'no unverified source is written');
  assert.equal(JSON.stringify([...local]),before,'all original records are unchanged');
  assert.equal(originals.size,1,'unrelated photo bytes never removed');
