@@ -131,18 +131,7 @@
       const journal=records.deltaJournal;
       const found=typeof journal.readBindingState==='function'?await journal.readBindingState(c.localProjectId):
         (await journal.listBindings()).find(x=>x.localProjectId===c.localProjectId);check(c);
-      if(found&&!same(found.scope,c.scope)){
-        // This guard covers account, project and device, not account alone.
-        // Never re-key an existing WAL automatically: doing so could replay
-        // another device's unacknowledged edits under a new identity.
-        const reason=found.scope?.ownerId!==c.scope.ownerId?'login':
-          found.scope?.projectId!==c.scope.projectId?'project':'device';
-        const message=reason==='login'?'以前の別のログイン先の未送信記録があります。元の保存先に保持しています。':
-          reason==='project'?'案件の共有先が以前と一致しません。元の記録は保持しています。':
-          'この端末の登録IDが以前の保存記録と一致しません。写真・記録は保持しています。「同期」内の「端末登録を確認」から照合してください。';
-        const error=fail('DELTA_APP_BINDING',message);
-        error.retryable=false;error.identityMismatch=reason;throw error;
-      }
+      if(found)insist(same(found.scope,c.scope),'DELTA_APP_BINDING','別のログイン先の未送信変更があります。元の保存先に保持しています');
       return found||null;
     }
     function projectSoon(c){
