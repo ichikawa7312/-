@@ -23,7 +23,9 @@ required=[
     'const iphoneAuditRemainder=new Set();',
     'function scheduleIphoneAuditContinuation(){',
     "const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;",
-    'const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;',
+    'const auditCandidates=iphoneBackgroundWildcard?candidates.filter(id=>!permanent(id)):candidates;',
+    'const roundCandidates=iphoneBackgroundWildcard?auditCandidates.slice(0,1):auditCandidates;',
+    'if(iphoneBackgroundWildcard)for(const id of candidates)if(permanent(id))iphoneAuditRemainder.delete(id);',
     'if(iphoneAutoSync&&!collaborationFileWorker.running)scheduleIphoneAuditContinuation();',
     'scheduleIphoneAuditContinuation();',
     "return {started:false,reason:'iphone-audit-in-progress'};"
