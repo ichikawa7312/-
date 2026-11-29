@@ -137,7 +137,7 @@
     await A.verifyBlob(value,ref,{validate:()=>check(ref),signal:ctx.controller.signal});check(ref);return value;
    }
    async function mirror(ref,blob){
-    const validate=()=>check(ref);
+    const validate=()=>check(ref);let wrote=false;
     await A.verifyBlob(blob,ref,{validate,signal:ctx.controller.signal});validate();
     await localFiles.withLock(fileKey(ref),async()=>{
      validate();let value=await local(ref);
@@ -146,9 +146,10 @@
       insist(object(saved)&&typeof saved.written==='boolean'&&saved.value instanceof root.Blob,
        'ASSET_LOCAL_COLLISION','端末へ保存された写真を確認できません');
       await A.verifyBlob(saved.value,ref,{validate,signal:ctx.controller.signal});validate();
+      wrote=saved.written===true;
      }
      await local(ref,false);validate();
-    });validate();
+    });validate();return wrote;
    }
    const linked={online:()=>transport.online(),
     async download(ref,request){
@@ -243,12 +244,16 @@
      currentItem=ref;
      check();try{
       const row=await store.read(ref);check();
-      if(row?.phase!=='waiting'&&row?.blob)await mirror(ref,row.blob);
+      const restored=row?.phase!=='waiting'&&row?.blob?await mirror(ref,row.blob):false;
       await ctx.queue.sync([ref]);check();
       const persisted=await store.read(ref);check();
       if(persisted?.phase==='acknowledged'){
        await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();
-       try{onPhotoReceived({scope:copy(scope),snapshotToken,reference:copy(ref),key:fileKey(ref)});}catch{}
+       // Avoid repeatedly decoding/re-rendering an already-ACKed intact
+       // photograph on every automatic pass. Newly ACKed or restored
+       // bytes still notify the user interface after durable verification.
+       if(row?.phase!=='acknowledged'||restored)
+        try{onPhotoReceived({scope:copy(scope),snapshotToken,reference:copy(ref),key:fileKey(ref)});}catch{}
        check();
       }
      }catch(e){check();if(globalFailure(e))throw e;issue(ref,e);}
