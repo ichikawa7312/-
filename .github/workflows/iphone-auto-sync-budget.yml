@@ -1,0 +1,25 @@
+name: iPhone automatic sync startup budget (quick)
+on:
+  pull_request:
+    paths:
+      - 'sentlog/collaboration-sync-runtime.txt'
+      - 'tests/collaboration_sync.test.cjs'
+      - 'scripts/build_iphone_idle_sync_release.py'
+      - '.github/workflows/iphone-auto-sync-budget.yml'
+permissions:
+  contents: read
+jobs:
+  sync-budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify production auto-sync state machine and phone-only pacing
+        run: |
+          node tests/collaboration_sync.test.cjs
+          node tests/ios_projection_nochange_memory.test.cjs
