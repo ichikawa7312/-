@@ -23,13 +23,22 @@ required=[
     'const iphoneAuditRemainder=new Set();',
     'function scheduleIphoneAuditContinuation(){',
     "const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;",
-    'const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;',
     'if(iphoneAutoSync&&!collaborationFileWorker.running)scheduleIphoneAuditContinuation();',
     'scheduleIphoneAuditContinuation();',
     "return {started:false,reason:'iphone-audit-in-progress'};"
 ]
 source=SOURCE.read_text(encoding='utf-8')
 cloud=CLOUD.read_text(encoding='utf-8')
+round_variants=[
+    'const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;',
+    'const roundCandidates=iphoneBackgroundWildcard?auditCandidates.slice(0,1):auditCandidates;'
+]
+if not any(marker in source and marker in cloud for marker in round_variants):
+    raise RuntimeError('The tested iPhone audit selection source was not compiled')
+if round_variants[1] in source or round_variants[1] in cloud:
+    for marker in ('const permanent=(id)=>','const auditCandidates=iphoneBackgroundWildcard?candidates.filter(id=>!permanent(id)):candidates;'):
+        if marker not in source or marker not in cloud:
+            raise RuntimeError('The permanent iPhone journal quarantine was not compiled')
 if any(marker not in source or marker not in cloud for marker in required):
     raise RuntimeError('The tested iPhone paced synchronization source was not compiled')
 index=INDEX.read_text(encoding='utf-8')
