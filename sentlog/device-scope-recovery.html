@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>セントログ｜端末登録の確認</title>
+<style>
+:root{color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{background:#f4f6f9;color:#172033;margin:0;padding:env(safe-area-inset-top) 16px 42px}
+main{max-width:500px;margin:18px auto;padding:20px;background:white;border:1px solid #d7dce5;border-radius:14px}
+h1{font-size:20px;margin:0 0 12px}p{line-height:1.65;font-size:14px;color:#344155}
+button,a.go{display:block;box-sizing:border-box;width:100%;padding:12px 14px;border-radius:9px;margin:12px 0;border:1px solid #9aa5b7;background:#eef1f7;color:#152236;font-size:15px;font-weight:600;text-align:center;text-decoration:none}
+button.primary{background:#152b47;color:white}button:disabled{opacity:.5}
+#status{padding:12px;background:#f4f6f9;white-space:pre-line;font-size:14px;line-height:1.6;border-radius:8px;overflow-wrap:anywhere}
+#status[data-level="error"]{color:#9b1c1c}#status[data-level="ready"]{color:#075a42}
+small{display:block;color:#667085;font-size:12px;line-height:1.5}
+</style>
+</head>
+<body>
+<main>
+<h1>端末登録と未送信記録の照合</h1>
+<p>この画面は、iPhoneに残っている同期先情報を読み取り専用で調べます。写真・図面・損傷記録・未送信履歴を削除したり、共有先へ送ったりしません。</p>
+<button class="primary" id="inspect" type="button">この端末の保存先を確認</button>
+<div id="status" role="status" aria-live="polite">まだ確認していません。</div>
+<p><small>この段階では端末登録を変更しません。確認結果の画面をそのまま送ってください。</small></p>
+<a class="go" href="./">セントログに戻る</a>
+<small>別のログイン先・別案件のデータは移し替えません。端末IDが一致しないだけで、以前の登録が現在も有効な場合に限って切替候補を表示します。復旧後も未同期記録の反映完了は別途確認が必要です。</small>
+</main>
+<script>
+/* sentlog-device-binding-recovery-v230: no user-data or cloud writes. */
+(function(){
+'use strict';
+const DB='surveyFieldNoteDB',CONTROL='sentlog_delta_control_v1';
+const SESSION='sentlogCloudSessionV1',DEVICE='sentlogCloudDeviceV1';
+const API='https://wiulvaqixphuobdielyy.supabase.co';
+const PUBLIC='sb_publishable_4pCeFn-wPsEYzFLhCMCINw_VEUfxz0-';
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const $=id=>document.getElementById(id);
+let processing=false;
+function show(message,level='normal'){$('status').textContent=message;$('status').dataset.level=level;}
+function safeJson(key){try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null;}}
+function session(){
+ const value=safeJson(SESSION);
+ if(!UUID.test(String(value?.user?.id||''))||typeof value?.access_token!=='string'||!value.access_token)
+   throw Error('ログイン情報を確認できません。元のアプリでログインしてから再度お試しください。');
+ if(Number(value.expires_at||0)*1000<=Date.now()+30000)
+   throw Error('ログインの有効期限が切れています。この画面では更新しません。元のアプリのログインを確認してください。');
+ return value;
+}
+function requestValue(query){return new Promise((resolve,reject)=>{
+ query.onsuccess=()=>resolve(query.result);query.onerror=()=>reject(query.error||Error('保存先を読み取れません'));
+});}
+async function existingDatabase(){
+ if(typeof indexedDB.databases!=='function')
+   throw Error('データベースの存在を安全に確認できないため、データを変更せず終了しました。');
+ const rows=await indexedDB.databases();
+ const info=rows.find(row=>row.name===DB);
+ if(!info)throw Error('この画面の保存領域にセントログの記録が見つかりません。Safariとホーム画面アプリでは保存領域が異なる場合があります。元のアプリ内から開いてください。');
+ if(info.version!==2)throw Error('保存先の構成が想定と異なります。元のデータを保持して確認を中止しました。');
+ return new Promise((resolve,reject)=>{
+  const q=indexedDB.open(DB,2);let finished=false;
+  q.onupgradeneeded=()=>{try{q.transaction.abort()}catch{};if(!finished){finished=true;reject(Error('読み取り中に保存先が変わりました。'))}};
+  q.onsuccess=()=>{if(finished){q.result.close();return}const db=q.result;
+    if(!db.objectStoreNames.contains(CONTROL)){db.close();reject(Error('変更履歴の保存領域を確認できません。'));return}
+    resolve(db)};
+  q.onerror=()=>{if(!finished)reject(q.error||Error('保存領域を開けません'))};
+  q.onblocked=()=>{if(!finished)reject(Error('別の画面で保存処理を実行しています。'))};
+ });
+}
+async function readBindings(){
+ const db=await existingDatabase();
+ try{
+  const tx=db.transaction(CONTROL,'readonly'),s=tx.objectStore(CONTROL);
+  if(!s.indexNames.contains('kind'))throw Error('変更履歴の検索形式を確認できません。');
+  const keys=await requestValue(s.index('kind').getAllKeys('binding'));
+  if(keys.length>500)throw Error('保存されている接続情報が多いため、自動判定を中止しました。');
+  const out=[];
+  for(const key of keys){
+    const record=await requestValue(db.transaction(CONTROL,'readonly').objectStore(CONTROL).get(key));
+    if(!record||record.kind!=='binding'||typeof record.localProjectId!=='string'||!record.scope||
+      !['active','staging','detached'].includes(record.phase)||
+      !['ownerId','projectId','deviceId'].every(k=>UUID.test(String(record.scope[k]||''))))
+       throw Error('保存先情報に不一致があります。元の履歴を保持して確認を止めました。');
+    if(record.phase!=='detached')out.push({localProjectId:record.localProjectId,scope:{
+      ownerId:record.scope.ownerId,projectId:record.scope.projectId,deviceId:record.scope.deviceId}});
+    // Never retain the original cutoff or photo/file references.
+    await new Promise(resolve=>setTimeout(resolve,0));
+  }
+  return out;
+ }finally{db.close()}
+}
+async function fetchRows(path,token){
+ const response=await fetch(API+path,{method:'GET',cache:'no-store',headers:{
+  'apikey':PUBLIC,'Authorization':'Bearer '+token,'Accept':'application/json'}});
+ if(!response.ok)throw Error('クラウド側の端末・案件情報を確認できません（HTTP '+response.status+'）。保存内容は変更していません。');
+ const rows=await response.json();
+ if(!Array.isArray(rows))throw Error('クラウドの照合結果を確認できません。');
+ return rows;
+}
+async function inspect(){
+ // The old protected binding remains useful even after the iPhone was signed
+ // out. First inspect local control rows, then authenticate GET-only checks.
+ let auth=null,authError='';
+ try{auth=session()}catch(e){authError=e?.message||'ログインを確認できません。';}
+ const current=localStorage.getItem(DEVICE);
+ const bindings=await readBindings();
+ if(!bindings.length)return {kind:'none',message:'端末内に、照合できる作業中の差分同期記録は見つかりませんでした。記録の全量を確認できたわけではありません。'};
+ const identifiers=new Set(bindings.map(b=>b.scope.deviceId));
+ const oldId=identifiers.size===1?[...identifiers][0]:null;
+ if(!UUID.test(String(current||'')))
+   return {kind:'missing-device',message:'現在の端末登録IDが見つかりません。端末内には保護された同期履歴が'+bindings.length+'案件分あります。以前のID末尾：'+(oldId?.slice(-6)||'複数あり')+'。自動登録は行いません。'};
+ if(!auth)return {kind:'local-only',message:'ログイン状態を確認できないため、クラウド側は未照合です。'+authError+'\n端末内の保護記録：'+bindings.length+'案件。\n以前の登録ID末尾：'+(oldId?.slice(-6)||'複数あり')+' ／ 現在の登録ID末尾：'+current.slice(-6)+'\n記録は変更していません。ログアウトや再登録はしないで結果を共有してください。'};
+ const owner=auth.user.id;
+ if(bindings.some(b=>b.scope.ownerId!==owner))
+  return {kind:'owner',message:'端末内に現在と別のログイン先で保護された記録があります。自動で共有先を変えることはできません。記録はそのまま保持します。'};
+ const projects=await fetchRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,status&order=id.asc&limit=400',auth.access_token);
+ const byLocal=new Map(projects.map(row=>[row.client_key,row]));
+ if(bindings.some(b=>{const cp=byLocal.get(b.localProjectId);return !cp||cp.id!==b.scope.projectId||cp.owner_id!==owner}))
+  return {kind:'project',message:'端末の案件とクラウドの保存先が一致しない記録があります。別案件への上書きを防ぐため、自動修復は行いません。'};
+ if(identifiers.size!==1)return {kind:'mixed',message:'複数の端末登録に紐づく記録があります。一括切替は危険なため行いません。'};
+ if(oldId===current)return {kind:'matched',message:'端末内の同期先と現在の登録は一致しています。今回の原因は端末IDの相違ではない可能性があります。'};
+ const rows=await fetchRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
+ const old=rows.find(row=>row.id===oldId),now=rows.find(row=>row.id===current);
+ if(!old||!now||old.owner_id!==owner||now.owner_id!==owner)
+   return {kind:'server',message:'以前と現在の端末登録が同じログイン先のものと確認できません。元の保存先を保持します。'};
+ if(old.active!==true||now.active!==true)
+   return {kind:'inactive',message:'以前または現在の端末登録が停止されています。管理画面で登録状態を確認する必要があります。自動で有効化はしません。'};
+ if(!['iphone','browser'].includes(String(old.device_type||'')))
+   return {kind:'type',message:'以前の登録が別種別の端末です。別端末への誤接続を防ぐため切替は行いません。'};
+ const last=Date.parse(old.last_seen_at||'');
+ if(Number.isFinite(last)&&last>Date.now()-5*60*1000)
+   return {kind:'recent',message:'以前の登録が直近5分以内に使われています。別端末との重複を避けるため、自動切替はできません。'};
+ return {kind:'ready',owner,current,oldId,count:bindings.length,
+  message:'以前の端末登録と現在の登録が異なることを確認しました。\nログイン先と案件の共有先は一致し、以前の端末登録も有効です。\n対象：'+bindings.length+'案件。\n以前のID末尾：'+oldId.slice(-6)+' ／ 現在のID末尾：'+current.slice(-6)+'\n端末IDはまだ変更していません。この結果を共有してください。'};
+}
+async function runCheck(){
+ if(processing)return;processing=true;$('inspect').disabled=true;
+ show('端末内の保存先と登録情報を照合しています…');
+ try{const result=await inspect();
+  show(result.message,result.kind==='ready'?'ready':result.kind==='matched'?'normal':'error');
+ }catch(error){show(error?.message||'照合に失敗しました。保存内容は変更していません。','error')}
+ finally{processing=false;$('inspect').disabled=false;}
+}
+$('inspect').addEventListener('click',runCheck);
+})();
+</script>
+</body>
+</html>
