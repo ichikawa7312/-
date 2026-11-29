@@ -139,6 +139,9 @@ function fullRound(f){
   const statuses=[];
   const environment={window:f.win,workspace:f.helpers.workspace,pullProjectAssets:f.api.pullProjectAssets,
     collaborationFilePreparation:new Set(),collaborationForcedProjects:new Set(),collaborationMetadataFailures:new Map(),collaborationFileFailures:new Map(),
+    // This standalone desktop file-round harness does not load the whole boot module.
+    // Supply the inert iPhone-only pacing state so save-failure semantics remain tested.
+    iphoneAutoSync:false,iphoneAuditRemainder:new Set(),iphoneAuditTimer:null,scheduleIphoneAuditContinuation(){},
     collaborationManualProjects:new Map(),collaborationFileWorker:{pending:[],running:false},
     collaborationMetadataWorker:{pending:[],running:false,wait:async()=>({readyIds:[f.cp.client_key],deferredIds:[],failedIds:[],blocked:new Set(),retryById:{},deviceId:'synthetic-device'})},
     knownCloudProjects:new Map([[f.cp.id,f.cp]]),archive:{canSync:()=>true,includeLocal:()=>true},drawingUploadBlocks:new Set(),syncing:false,collaborationAssetOwner:'',syncErrorNotBefore:0,
