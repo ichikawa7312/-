@@ -26,11 +26,19 @@
     const ua=String(root.navigator?.userAgent||'');
     const mobile=/iPhone|iPad|iPod/.test(ua)||/Macintosh/.test(ua)&&Number(root.navigator?.maxTouchPoints)>1;
     let confirmedProjection=null;
+    function recordRevision(){
+      // This monotonic counter advances on every durable editor record
+      // transaction including projection/restore; it retains no record text.
+      const value=records?.recordRevision;
+      return Number.isSafeInteger(value)&&value>=0?value:null;
+    }
     function projectionStillCurrent(){
-      if(!mobile||!confirmedProjection||records.pending||
-         !replica.isSnapshotCurrent(confirmedProjection.token))return false;
-      try{return confirmedProjection.entries.every(([key,value])=>records.getItem(key)===value);}
-      catch{return false;} // Cold/unloaded records must never be treated as empty.
+      const rev=recordRevision();
+      return !!(mobile&&confirmedProjection&&rev!==null&&
+        !records.pending&&!records.recordPending&&
+        rev===confirmedProjection.revision&&
+        (bindingState()?.ackedSeq||0)===confirmedProjection.ackedSeq&&
+        replica.isSnapshotCurrent(confirmedProjection.token));
     }
     let view={phase:'idle',pendingIntents:0,acknowledged:0,lastError:null,deferred:false};
     function active(){insist(!closed,'JOURNAL_CLOSED','この案件の保存接続は終了しています');
@@ -76,14 +84,12 @@
           result=await journal.applyProjection({...context,writes});
         }
         active();
-        if(mobile&&result?.applied===true&&!records.pending&&
-           replica.isSnapshotCurrent(before.snapshotToken)){
-          // Hold references only to immutable strings already owned by the
-          // editor's record store; never retain duplicate photo Blob bytes.
-          // Recheck source strings and the exact replica identity on EVERY use.
-          try{confirmedProjection={token:before.snapshotToken,
-            entries:expectedRecords.map(([key])=>[key,records.getItem(key)])};}
-          catch{confirmedProjection=null;}
+        if(mobile&&result?.applied===true&&!records.pending&&!records.recordPending&&
+           recordRevision()!==null&&replica.isSnapshotCurrent(before.snapshotToken)){
+          // Keep only numeric and tiny proof fields. Never retain an entire
+          // drawing string after the lazy record store evicts the project.
+          confirmedProjection={token:before.snapshotToken,
+            revision:recordRevision(),ackedSeq:bindingState()?.ackedSeq||0};
         }else confirmedProjection=null;
         status({deferred:result?.applied!==true});return result||{applied:false,deferred:true};
       })();
