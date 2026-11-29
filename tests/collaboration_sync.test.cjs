@@ -536,6 +536,31 @@ test('iPhone unattended audit skips permanently quarantined old projects and syn
     }finally{h.stop();}
   }
 });
+test('iPhone keeps healthy projects quiet after a real protected binding failure while scoped work proceeds',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
+  const original=h.data.get(DP+'d1');
+  h.context.window.SentlogRecords.deltaJournal={bindingStateFor:id=>id==='p1'?
+    {phase:'active',scope:{ownerId:'owner-a',projectId:'cloud-p1',deviceId:'old-device-id'}}:null};
+  try{
+    const first=h.api.sync();await h.time.tick(0);await first;
+    await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p2'],'only current-device project gets its file pass');
+    const failures=vm.runInContext('collaborationMetadataFailures',h.context);
+    assert.equal(failures.get('p1')?.code,'COLLAB_PROJECT_BINDING_PROTECTED');
+    assert.equal(h.statuses.at(-1).level,'error','quarantine must remain visible');
+    await h.time.tick(15000);
+    const repeat=h.api.sync();await h.time.tick(0);
+    assert.equal((await repeat).started,false,'permanent scope failure must not defeat the idle audit interval');
+    assert.deepEqual(h.fileCalls,['cloud-p2'],'healthy large project must not be rescanned repeatedly');
+    h.channel.onChange({kind:'asset',projectId:'cloud-p2'});
+    await h.time.tick(0);
+    assert.deepEqual(h.fileCalls,['cloud-p2','cloud-p2'],'new scoped file event bypasses idle interval');
+    const manual=h.api.sync({force:true,projectIds:['p2']});await h.time.tick(0);await manual;
+    assert.deepEqual(h.fileCalls,['cloud-p2','cloud-p2','cloud-p2'],'manual healthy project sync remains available');
+    assert.equal(failures.get('p1')?.retryAt,Infinity);
+    assert.equal(h.data.get(DP+'d1'),original,'protected record stays byte-identical');
+  }finally{h.stop();}
+});
 test('iPhone manual scoped sync can preempt the paced background queue without losing it',async()=>{
   const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
   try{
