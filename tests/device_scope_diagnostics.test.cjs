@@ -16,10 +16,10 @@ const worker=fs.readFileSync('sentlog/sw.js','utf8');
 assert(cloud.includes("scopeLink.href='./device-scope-recovery.html'"),'app modal must keep users in their installed PWA storage');
 assert(cloud.includes('sentlogDeviceScopeShortcut'),'iPhone project screen must link before heavy sync restarts');
 const cloudRefs=[...index.matchAll(/cloud-sync\.js\?v=[A-Za-z0-9._-]+/g)].map(x=>x[0]);
-const expected=['cloud','sync.js'].join('-')+'?v='+['20261129','device','scope','230'].join('-');
+const expected=['cloud','sync.js'].join('-')+'?v='+['20261130','device','scope','details','231'].join('-');
 assert.deepEqual(cloudRefs,[expected,expected],
   'loader preflight and module URL must match the same compiled version');
-assert(worker.includes("'device-scope-recovery.html'")&&worker.includes('sentlog-pwa-v'+(270+2)),'diagnostics resource must be in versioned offline PWA cache');
+assert(worker.includes("'device-scope-recovery.html'")&&worker.includes('sentlog-pwa-v'+(270+3)),'diagnostics resource must be in versioned offline PWA cache');
 
 const OWNER='11111111-1111-4111-8111-111111111111';
 const OTHER='99999999-9999-4999-8999-999999999999';
@@ -62,8 +62,8 @@ async function fixture(options={}){
   const elements=new Map();
   function element(id){if(!elements.has(id))elements.set(id,{dataset:{},textContent:'',hidden:false,disabled:false,listeners:{},
     addEventListener(type,listener){this.listeners[type]=listener;}});return elements.get(id)}
-  const projects=options.projects||[{id:SERVER,client_key:'p1',owner_id:OWNER,status:'active'},
-    {id:ALT_SERVER,client_key:'p2',owner_id:OWNER,status:'active'}];
+  const projects=options.projects||[{id:SERVER,client_key:'p1',owner_id:OWNER,name:'テルモ総合',status:'active'},
+    {id:ALT_SERVER,client_key:'p2',owner_id:OWNER,name:'依田川頭首工',status:'active'}];
   const deviceRows=options.devices||[{id:OLD,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-27T00:00:00Z'},
     {id:CURRENT,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-29T00:00:00Z'},
     {id:ANOTHER,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-20T00:00:00Z'}];
@@ -112,5 +112,24 @@ const scenarios=[
     if(options.absent)assert.equal((await f.db.databases()).length,0,'readonly diagnostics must not create a database');
     console.log('PASS',label);
   }
-  console.log('PASS v2.30: 11 read-only device-binding diagnosis scenarios, no photo or record mutation');
+  // Validate the actual multi-device response the user will see: project names,
+  // masked registration ID, source type, registration state and no data write.
+  const detailed=await fixture({bindings:[
+    {localProjectId:'p1',phase:'active',scope:{ownerId:OWNER,projectId:SERVER,deviceId:OLD}},
+    {localProjectId:'p2',phase:'active',scope:{ownerId:OWNER,projectId:ALT_SERVER,deviceId:CURRENT}}
+  ]});
+  const details=await detailed.click();
+  assert(details.includes('保存時の登録：2種類／対象：2案件'));
+  assert(details.includes('テルモ総合：別の登録（ID末尾222222／iPhone／有効）'),details);
+  assert(details.includes('依田川頭首工：現在の登録（ID末尾333333／iPhone／有効）'),details);
+  assert(!details.includes(OLD)&&!details.includes(CURRENT),'full UUIDs must not be displayed');
+  assert.equal(detailed.stats().writes,0);
+  assert.equal(detailed.stats().postRequests,0);
+  assert.equal(detailed.stats().allRequests,2,'one projects GET and one devices GET');
+  const database=await wait(detailed.db.open('surveyFieldNoteDB',2));
+  const original=await wait(database.transaction('files','readonly').objectStore('files').get('photo:drawing-1:photo-1'));
+  assert.equal(await original.text(),'unaltered original photo','the actual photo bytes are untouched');
+  database.close();
+  console.log('PASS detailed mixed-ID mapping: project name, masked ID, device type/active and original photo intact');
+  console.log('PASS v2.31: 11 read-only scenarios plus mixed-device detail and photo-byte preservation');
 })().catch(error=>{console.error(error);process.exitCode=1;});
