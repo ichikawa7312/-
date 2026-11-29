@@ -35,11 +35,6 @@ assert "function legacyPhotoStorageCheck()" in read(photo)
 assert "SentlogSyncTraffic" in read(photo) and "legacyPhotoStorageCheck()" in read(photo)
 assert "syncTimer=setInterval(()=>{if(session&&navigator.onLine&&!document.hidden)syncNow()},15000);" in read(cloud)
 
-# Print only the public generated source shape if an upstream builder changed it.
-if " async function assetList(){\n  const out=[];let after='';" not in read(photo):
-    base=read(photo);ix=base.find('function assetList')
-    print('BUILD PHOTO INVENTORY SHAPE:',repr(base[max(0,ix-24):ix+1400]),flush=True)
-
 # The unbounded legacy recovery scans all global photo assets and every local
 # drawing on every pass. Restrict iPhone receive ONLY, retain the complete PC
 # provider scan. An ordered, validated cursor fairly visits EVERY asset over
@@ -48,38 +43,61 @@ replace(photo,
     " let busy=false,message='',lastRequested=new Map();",
     """ let busy=false,message='',lastRequested=new Map();
  const PHONE_PHOTO_PAGE=32;
- let photoScanCursor='',photoScanOwner='',nextPhotoAutoAt=0,photoAutoScope='';
+ let photoScanCursor='',photoScanScope='',photoScanGroup=0,nextPhotoAutoAt=0,photoAutoScope='';
  """.rstrip())
 replace(photo,
-    " async function assetList(){\n  const out=[];let after='';",
-    """ async function assetList(){
+    " async function assetList(projectIds){\n  const ids=[...new Set(projectIds)],out=[];",
+    """ async function assetList(projectIds){
+  const ids=[...new Set(projectIds)],out=[];
   if(!IS_PC){
-   const owner=session()?.user?.id||'';
-   if(owner!==photoScanOwner){photoScanOwner=owner;photoScanCursor='';}
-   const after=photoScanCursor;
-   const rows=await api('sentlog_assets?kind=eq.photo&select=id,project_id,status,file_name,mime_type,byte_size,sha256,storage_path,metadata&order=id.asc&limit='+PHONE_PHOTO_PAGE+(after?'&id=gt.'+enc(after):''));
+   // Keep the existing legacy-only project filter and scope. iPhone requests
+   // still use project_id=in.(...) and never include archived/delta projects.
+   if(ids.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_-]+$/.test(id)))throw Error('写真の案件を確認できません。');
+   const scope=JSON.stringify([session()?.user?.id||'',ids.slice().sort()]);
+   if(photoScanScope!==scope){photoScanScope=scope;photoScanCursor='';photoScanGroup=0;}
+   const groups=[];
+   for(let i=0;i<ids.length;i+=50)groups.push(ids.slice(i,i+50));
+   if(!groups.length)return [];
+   const selected=groups[photoScanGroup%groups.length],allowed=new Set(selected),after=photoScanCursor;
+   const rows=await api('sentlog_assets?kind=eq.photo&project_id=in.'+
+    enc('('+selected.join(',')+')')+
+    '&select=id,project_id,status,file_name,mime_type,byte_size,sha256,storage_path,metadata&order=id.asc&limit='+
+    PHONE_PHOTO_PAGE+(after?'&id=gt.'+enc(after):''));
    if(!Array.isArray(rows))throw Error('写真一覧を確認できません。');
    let last=after;
    for(const row of rows){
-    if(typeof row.id!=='string'||!row.id||row.id<=last)throw Error('写真一覧を最後まで確認できません。');
+    if(typeof row.id!=='string'||!row.id||row.id<=last||!allowed.has(row.project_id))
+     throw Error('写真一覧の案件・続きを確認できません。');
     last=row.id;
    }
    photoScanCursor=rows.length===PHONE_PHOTO_PAGE?last:'';
+   if(!photoScanCursor)photoScanGroup=(photoScanGroup+1)%groups.length;
    return rows;
-  }
-  const out=[];let after='';""")
+  }""")
 replace(photo,
     " function currentPhotoKeys(){\n  const keys=new Set(),projects=new Set();",
-    """ async function currentPhotoKeys(){
+    """ async function currentPhotoKeys(allowedDrawings){
   const keys=new Set(),projects=new Set();let drawingsChecked=0;""")
 replace(photo,
     "   for(const d of p.drawings||[]){\n    let state;",
     """   for(const d of p.drawings||[]){
+    if(allowedDrawings&&!allowedDrawings.has(d.id))continue;
     // Let camera touches and rendering run between large saved drawings.
     if(++drawingsChecked%8===0)await new Promise(resolve=>setTimeout(resolve,0));
     if(document.hidden)return {keys,projects};
     let state;""")
-replace(photo,"const refs=currentPhotoKeys().keys;","const refs=(await currentPhotoKeys()).keys;")
+replace(photo,
+    "  const refs=currentPhotoKeys().keys;
+  if(!refs.size){show('');return;}",
+    "  // Only inspect local drawings referenced by the bounded server asset page.")
+replace(photo,
+    "  const assets=await assetList(active);
+  let pendingRequestsPromise=null;",
+    """  const assets=await assetList(active);
+  const targets=new Set(assets.map(a=>a.metadata?.drawing_id).filter(Boolean));
+  const refs=(await currentPhotoKeys(targets)).keys;
+  if(!refs.size){show('');return;}
+  let pendingRequestsPromise=null;""")
 # An already requested, still missing photo remains in the server queue.
 # Avoid re-requesting it once per minute for months of retained old data.
 replace(photo,"Date.now()-(lastRequested.get(a.id)||0)>25000","Date.now()-(lastRequested.get(a.id)||0)>600000")
@@ -92,7 +110,7 @@ replace(photo, "  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;\n  
     """  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;
   if(!IS_PC){
    const scope=JSON.stringify([s.user?.id||'',id]);
-   if(photoAutoScope!==scope){photoAutoScope=scope;nextPhotoAutoAt=0;photoScanCursor='';photoScanOwner='';}
+   if(photoAutoScope!==scope){photoAutoScope=scope;nextPhotoAutoAt=0;photoScanCursor='';photoScanScope='';photoScanGroup=0;}
    if(document.getElementById('sentlogContinuousCamera')?.hidden===false)return;
    if(manual!==true&&Date.now()<nextPhotoAutoAt)return;
    nextPhotoAutoAt=Date.now()+60000;
@@ -177,8 +195,8 @@ for path in (ROOT/'tests').iterdir():
     if revised!=value:PENDING[name]=revised
 
 # Validate every source boundary before writing any file.
-assert "async function currentPhotoKeys()" in read(photo)
-assert "const refs=(await currentPhotoKeys()).keys" in read(photo)
+assert "async function currentPhotoKeys(allowedDrawings)" in read(photo)
+assert "const refs=(await currentPhotoKeys(targets)).keys" in read(photo)
 assert "window.sentlogCheckPhotoRecoveryAuto=()=>run(false)" in read(photo)
 assert "setInterval(run,60000)" in read(photo)
 assert "window.sentlogCheckPhotoRecoveryAuto?.();" in read(peer)
