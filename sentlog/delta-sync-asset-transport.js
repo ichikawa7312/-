@@ -132,14 +132,33 @@
   return {
    getScope:()=>copy(scope),online:()=>!closed&&network(),
    listPhotos(options){return run(options,async ctx=>{
+    // Restrict the iOS photo pass to the exact checked photo keys. The legacy
+    // desktop/public full-inventory reader retains its original pagination.
+    const targeted=options&&Object.prototype.hasOwnProperty.call(options,'clientKeys');
+    const keys=targeted?options.clientKeys:null;
+    if(targeted){
+     insist(Array.isArray(keys)&&keys.length<=24&&keys.every(k=>
+      typeof k==='string'&&k.startsWith('photo:')&&k.length<=1100)&&new Set(keys).size===keys.length,
+      'ASSET_REFERENCE_SET','写真の照合対象に重複または不正な項目があります');
+     if(!keys.length)return [];
+    }
+    const allowed=targeted?new Set(keys):null;
+    const quoted=targeted?keys.map(k=>'"'+k.replace(/\\/g,'\\\\').replace(/"/g,'\\"')+'"').join(','):'';
+    const filterByKeys=targeted?'&client_key=in.'+encodeURIComponent('('+quoted+')'):'';
     const out=[];let after='';
     for(;;){
      const rows=await json('/rest/v1/sentlog_assets?project_id=eq.'+scope.projectId+'&owner_id=eq.'+scope.ownerId+
-      '&kind=eq.photo&select='+FIELDS+'&order=id.asc&limit='+pageLimit+(after?'&id=gt.'+after:''),{},ctx);
+      '&kind=eq.photo&select='+FIELDS+filterByKeys+'&order=id.asc&limit='+pageLimit+(after?'&id=gt.'+after:''),{},ctx);
      insist(Array.isArray(rows)&&rows.length<=pageLimit,'ASSET_PAGING','写真一覧のページを確認できません');
      if(!rows.length)return out;
-     for(const row of rows){insist(uuid(row.id)&&row.id>after,'ASSET_PAGING','写真一覧に欠落または重複があります');referenceFromAsset(row,scope);after=row.id;out.push(copy(row));}
-     insist(out.length<=20000,'ASSET_PAGING','一度に確認する写真数の上限を超えています');
+     for(const row of rows){
+      insist(uuid(row.id)&&row.id>after&&(!targeted||allowed.has(row.client_key)),
+       'ASSET_PAGING','写真一覧に別の対象または重複があります');
+      referenceFromAsset(row,scope);after=row.id;out.push(copy(row));
+     }
+     insist(out.length<=20000&&(!targeted||out.length<=keys.length),
+      'ASSET_PAGING','写真一覧の件数が確認範囲を超えています');
+     if(targeted&&rows.length<pageLimit)return out;
     }
    },true);},
    download(input,options){const ref=checkReference(input);return run(options,async ctx=>{
