@@ -38,7 +38,7 @@ for name in ('record-store','delta-sync-app-journal','delta-sync-core'):
     new_marker=preflight[0] if name=='delta-sync-core' else MARKER
     index=index.replace("['"+old+"','"+preflight[0]+"']","['"+new+"','"+new_marker+"']")
     index=index.replace(old,new)
-    identities.append((old,new,preflight[0]))
+    identities.append((old,new,preflight[0],new_marker))
 if "['phone-runtime.js?v=222','v2.27']" not in index:
     raise RuntimeError('Current v2.27 iOS build preflight is missing')
 index=index.replace("['phone-runtime.js?v=222','v2.27']",
@@ -53,7 +53,7 @@ for path in (ROOT/'tests').iterdir():
         continue
     old=path.read_text(encoding='utf-8')
     new=old.replace(OLD_CACHE,NEW_CACHE)
-    for before,after,prior_marker in identities:
+    for before,after,prior_marker,new_marker in identities:
         new=new.replace(before,after)
         new=new.replace(before.replace('.','\\.').replace('?','\\?'),
                         after.replace('.','\\.').replace('?','\\?'))
@@ -61,7 +61,7 @@ for path in (ROOT/'tests').iterdir():
         # behavioral expectations remain unchanged.
         if before in old and prior_marker in old:
             new=new.replace("['"+after+"','"+prior_marker+"']",
-                            "['"+after+"','"+MARKER+"']")
+                            "['"+after+"','"+new_marker+"']")
     new=new.replace("['phone-runtime.js?v=222','v2.27']",
                     "['phone-runtime.js?v=222','v2.28']")
     if new!=old:pending[path]=new
