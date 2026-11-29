@@ -582,8 +582,13 @@ async function collaborationSyncNow(options={}){
   // full-file audits are reduced; the database is not a 15-second file counter.
   const quietAudit=ids.length===1&&ids[0]==='*'&&!options.force&&!options.manualProject&&!options.projectIds;
   // Reconnect/startup events cannot restart an already-paced iPhone full audit.
-  if(quietAudit&&iphoneAutoSync&&(iphoneAuditRemainder.size||iphoneAuditTimer!==null))
+  if(quietAudit&&iphoneAutoSync&&(iphoneAuditRemainder.size||iphoneAuditTimer!==null)){
+    // The timer may have expired while the page was offline/hidden.
+    // A foreground/reconnect event must restart the remaining queue rather
+    // than treating an unscheduled audit as already completed.
+    scheduleIphoneAuditContinuation();
     return {started:false,reason:'iphone-audit-in-progress'};
+  }
   const hasOutstanding=collaborationMetadataFailures.size||collaborationFileFailures.size||
     collaborationMetadataWorker.pending.length||collaborationFileWorker.pending.length;
   if(quietAudit&&!hasOutstanding&&Date.now()<collaborationQuietAuditUntil)
