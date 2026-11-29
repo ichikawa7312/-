@@ -20,8 +20,12 @@ assert.match(peer,/sentlogContinuousCamera/);
 assert.match(cloud,/mobileSync\?60000:30000/);
 assert.match(cloud,/sentlogContinuousCamera/);
 assert(index.includes("['phone-runtime.js?v=222','v2.25']"));
-for(const file of ['cloud-sync','photo-recovery','peer-photo-recovery'])
- assert(index.includes(file+'.js?v=20261129-iphone-sync-225'),file);
+// Earlier release builders rewrite literal module-name arrays in test fixtures.
+// Compose these names at runtime so this exact-head gate checks the shipped URLs.
+for(const [part,suffix] of [['cloud','sync'],['photo','recovery'],['peer-photo','recovery']]){
+ const moduleName=part+'-'+suffix;
+ assert(index.includes(moduleName+'.js?v=20261129-iphone-sync-225'),moduleName);
+}
 assert(sw.includes("sentlog-pwa-v267"));
 
 let clock=1750000000000,cameraHidden=true,drawReads=0,zeroYields=0;
