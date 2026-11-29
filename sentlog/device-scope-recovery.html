@@ -99,19 +99,26 @@ async function fetchRows(path,token){
  return rows;
 }
 async function inspect(){
- const auth=session(),owner=auth.user.id,current=localStorage.getItem(DEVICE);
- if(!UUID.test(String(current||'')))throw Error('現在の端末登録IDを確認できません。何も書き換えずに終了しました。');
+ // The old protected binding remains useful even after the iPhone was signed
+ // out. First inspect local control rows, then authenticate GET-only checks.
+ let auth=null,authError='';
+ try{auth=session()}catch(e){authError=e?.message||'ログインを確認できません。';}
+ const current=localStorage.getItem(DEVICE);
  const bindings=await readBindings();
  if(!bindings.length)return {kind:'none',message:'端末内に、照合できる作業中の差分同期記録は見つかりませんでした。記録の全量を確認できたわけではありません。'};
+ const identifiers=new Set(bindings.map(b=>b.scope.deviceId));
+ const oldId=identifiers.size===1?[...identifiers][0]:null;
+ if(!UUID.test(String(current||'')))
+   return {kind:'missing-device',message:'現在の端末登録IDが見つかりません。端末内には保護された同期履歴が'+bindings.length+'案件分あります。以前のID末尾：'+(oldId?.slice(-6)||'複数あり')+'。自動登録は行いません。'};
+ if(!auth)return {kind:'local-only',message:'ログイン状態を確認できないため、クラウド側は未照合です。'+authError+'\n端末内の保護記録：'+bindings.length+'案件。\n以前の登録ID末尾：'+(oldId?.slice(-6)||'複数あり')+' ／ 現在の登録ID末尾：'+current.slice(-6)+'\n記録は変更していません。ログアウトや再登録はしないで結果を共有してください。'};
+ const owner=auth.user.id;
  if(bindings.some(b=>b.scope.ownerId!==owner))
   return {kind:'owner',message:'端末内に現在と別のログイン先で保護された記録があります。自動で共有先を変えることはできません。記録はそのまま保持します。'};
  const projects=await fetchRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,status&order=id.asc&limit=400',auth.access_token);
  const byLocal=new Map(projects.map(row=>[row.client_key,row]));
  if(bindings.some(b=>{const cp=byLocal.get(b.localProjectId);return !cp||cp.id!==b.scope.projectId||cp.owner_id!==owner}))
   return {kind:'project',message:'端末の案件とクラウドの保存先が一致しない記録があります。別案件への上書きを防ぐため、自動修復は行いません。'};
- const identifiers=new Set(bindings.map(b=>b.scope.deviceId));
  if(identifiers.size!==1)return {kind:'mixed',message:'複数の端末登録に紐づく記録があります。一括切替は危険なため行いません。'};
- const oldId=[...identifiers][0];
  if(oldId===current)return {kind:'matched',message:'端末内の同期先と現在の登録は一致しています。今回の原因は端末IDの相違ではない可能性があります。'};
  const rows=await fetchRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
  const old=rows.find(row=>row.id===oldId),now=rows.find(row=>row.id===current);
