@@ -259,19 +259,44 @@
     // from a previous session. A cached receipt alone cannot certify this UI.
     for(const ref of refs){
      currentItem=ref;
-     try{const row=await store.read(ref);check();if(row?.phase==='acknowledged')await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();}
+     try{const row=await store.read(ref);check();
+       if(row?.phase==='acknowledged'){
+         await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();
+         if(mobile)verifiedRefs.set(target(ref),copy(ref));
+       }else if(mobile)verifiedRefs.delete(target(ref));
+     }
      catch(e){check();if(globalFailure(e))throw e;issue(ref,e);}
      finally{currentItem=null;}
     }
-    const unresolved=descriptors.length-refs.length,issueTargets=new Set(issues.map(x=>JSON.stringify([x.drawingId,x.photoId])));
+    // Unvisited photographs never certify a complete photo receipt. A
+    // positive result requires every small batch to be checked against the
+    // same immutable replica token, server catalog, and the local file bytes.
+    const allTargets=new Set(allDescriptors.map(target));
+    if(mobile)for(const item of descriptors)if(!refs.some(ref=>target(ref)===target(item)))
+      verifiedRefs.delete(target(item));
+    if(mobile)for(const key of [...verifiedRefs.keys()])if(!allTargets.has(key))verifiedRefs.delete(key);
+    const verifiedCount=mobile?verifiedRefs.size:refs.length;
+    const unresolved=mobile?allDescriptors.length-verifiedCount:descriptors.length-refs.length;
+    const issueTargets=new Set(issues.map(x=>JSON.stringify([x.drawingId,x.photoId])));
     const complete=unresolved===0&&issues.length===0&&photoStatus.complete;
-    const pending=Math.max(photoStatus.pending+unresolved,issueTargets.size);
-    const delivered={...photoStatus,scope:copy(scope),snapshotToken,total:descriptors.length,pending,complete,sharedOnly:true,
-     message:complete?'共有写真の保存・受領確認が完了しました':'共有写真 '+pending+' 件を受信・確認待ちです'};
-    // photoStatus is the fully gated status too: a caller must not mistake an
-    // empty resolved queue for successful delivery of unresolved photographs.
-    const result={...delivered,references:copy(refs),photoStatus:delivered,queueStatus:photoStatus,issues};
-    checkAll();return result;
+    const pending=mobile?Math.max(unresolved,issueTargets.size):Math.max(photoStatus.pending+unresolved,issueTargets.size);
+    const allVerified=mobile&&complete?
+      [...verifiedRefs.values()].sort((a,b)=>a.assetId<b.assetId?-1:a.assetId>b.assetId?1:0):null;
+    // Existing combinedStatus requires all authenticated references sorted
+    // with the exact identity fields, not the successful subset's signature.
+    const fullSignature=allVerified?JSON.stringify(allVerified):photoStatus.referenceSignature;
+    const delivered={...photoStatus,scope:copy(scope),snapshotToken,total:allDescriptors.length,pending,complete,sharedOnly:true,
+      ...(mobile?{acknowledged:verifiedCount,untracked:unresolved,referenceSignature:fullSignature}:{}),
+      message:complete?'共有写真の保存・受領確認が完了しました':'共有写真 '+pending+' 件を受信・確認待ちです'};
+    const result={...delivered,references:copy(allVerified||refs),photoStatus:delivered,queueStatus:photoStatus,issues};
+    checkAll();
+    if(mobile&&allDescriptors.length>photoBatchLimit){
+      // A small, scoped position only. No records, photo bytes, receipts,
+      // or user data are changed or removed when scheduling the next page.
+      batchCursor=(batchStart+descriptors.length)%allDescriptors.length;
+      try{root.localStorage?.setItem(batchCursorKey,String(batchCursor));}catch{}
+    }
+    return result;
    }finally{
     ctx.queue?.close();signal?.removeEventListener('abort',external);if(active===ctx)active=null;
    }
