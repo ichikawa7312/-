@@ -22,7 +22,8 @@ required=[
     'const iphoneAutoSync=/iPhone|iPod/i.test(',
     'const iphoneAuditRemainder=new Set();',
     'function scheduleIphoneAuditContinuation(){',
-    'const roundCandidates=iphoneAutoSync?candidates.slice(0,1):candidates;',
+    "const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;",
+    'const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;',
     'if(iphoneAutoSync&&!collaborationFileWorker.running)scheduleIphoneAuditContinuation();',
     'scheduleIphoneAuditContinuation();',
     "return {started:false,reason:'iphone-audit-in-progress'};"
