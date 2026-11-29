@@ -14,7 +14,7 @@ const pos=source.indexOf(marker);
 const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos),source.indexOf('\n      // Fence protected scopes',pos)].filter(i=>i>pos);
 const stop=Math.min(...stopCandidates);
 assert(pos>0&&stop>pos,'test the actual project scope fence');
-const scopeGuard=source.slice(pos,stop);
+const scopeGuard=source.slice(pos,stop)+'\n'; // terminate a trailing line comment before fixture code
 assert(source.includes("code:'COLLAB_DEVICE_BINDING_PROTECTED'"));
 assert(source.includes("code:'COLLAB_PROJECT_BINDING_PROTECTED'"));
 
