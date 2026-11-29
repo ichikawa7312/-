@@ -152,21 +152,16 @@ async function collaborationEnsureDevice(){
     if(collaborationRegistrationFlight?.promise===promise)collaborationRegistrationFlight=null;
   }
 }
-function collaborationWithoutPhotoCaches(record){
-  // Photo Blob / base64 source bytes are never a shared-record payload.
-  // Exclude them BEFORE a full structuredClone, not after: on iOS a source
-  // image can be tens of megabytes and duplicating it may terminate WebKit.
-  if(!record||!Array.isArray(record.photos))return record;
-  if(!record.photos.some(p=>p&&typeof p==='object'&&
-     (Object.prototype.hasOwnProperty.call(p,'localBlob')||Object.prototype.hasOwnProperty.call(p,'data'))))return record;
-  return {...record,photos:record.photos.map(photo=>{
-    if(!photo||typeof photo!=='object')return photo;
-    const clean={...photo};delete clean.localBlob;delete clean.data;return clean;
-  })};
-}
 function collaborationNormalizeRecord(record,base){
   const model=window.SentlogRecordCollaboration;
-  const source=collaborationWithoutPhotoCaches(record);
+  // Keep this function self-contained for production and readonly validators.
+  // Strip only non-network photo caches before cloning; never alter editor data.
+  const clean=photo=>{
+    if(!photo||typeof photo!=='object')return photo;
+    const copy={...photo};delete copy.localBlob;delete copy.data;return copy;
+  };
+  const source=record&&Array.isArray(record.photos)?
+    {...record,photos:record.photos.map(clean)}:record;
   const raw=typeof structuredClone==='function'?structuredClone(source):JSON.parse(JSON.stringify(source));
   if(!raw.collab)return model.upgrade(raw,{base});
   const upgraded=model.upgrade(raw);
@@ -212,9 +207,16 @@ function collaborationProjectSnapshot(localProject){
     const st=drawingState(d.id);if(!st)return {meta:d,state:null};
     // Strip only presentation caches from the temporary *network* copy;
     // the editor's original state and its local photo bytes stay untouched.
+    const strip=record=>{
+      if(!record||!Array.isArray(record.photos))return record;
+      return {...record,photos:record.photos.map(photo=>{
+        if(!photo||typeof photo!=='object')return photo;
+        const clean={...photo};delete clean.localBlob;delete clean.data;return clean;
+      })};
+    };
     const small={...st,
-      shapes:(st.shapes||[]).map(collaborationWithoutPhotoCaches),
-      collabDeletedRecords:(st.collabDeletedRecords||[]).map(collaborationWithoutPhotoCaches)};
+      shapes:(st.shapes||[]).map(strip),
+      collabDeletedRecords:(st.collabDeletedRecords||[]).map(strip)};
     const safe=typeof structuredClone==='function'?structuredClone(small):JSON.parse(JSON.stringify(small));delete safe.labelSize;
     const previous=(base?.drawings||[]).find(x=>(x.meta?.id||x.state?.id)===d.id)?.state;
     const before=new Map([...(previous?.shapes||[]),...(previous?.collabDeletedRecords||[])].map(r=>[r.id,r]));
