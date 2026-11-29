@@ -347,6 +347,8 @@ jobs:
           python3 scripts/build_iphone_sync_backpressure_release.py
           node tests/iphone_sync_backpressure_release.test.cjs
           node tests/peer_scan_budget.test.cjs
+          python3 scripts/build_iphone_delta_photo_release.py
+          node tests/iphone_delta_photo_batch.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:

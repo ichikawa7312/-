@@ -18,7 +18,9 @@
  function insist(ok,code,message){if(!ok)throw error(code,message);}
  function collectPhotos(input){
   insist(D&&object(input)&&object(input.scope),'ASSET_SNAPSHOT','共有写真の記録を確認できません');
-  const snapshot=copy(input);D.validateState(snapshot,snapshot.scope,true);
+  // The caller already takes an immutable snapshot at the async boundary.
+  // This second full-history copy doubled transient iOS memory on photo scans.
+  const snapshot=input;D.validateState(snapshot,snapshot.scope,true);
   const photos=new Map(),keys=new Map();
   function observe(drawingId,record,value){
    insist(object(value)&&valid(value.id),'ASSET_PHOTO_METADATA','写真の識別情報を確認できません');
@@ -84,6 +86,15 @@
     const saved=Number(root.localStorage?.getItem(recoveryCursorKey));
     if(Number.isSafeInteger(saved)&&saved>=0)recoveryCursor=saved;
   }catch{}
+  // Limit only iOS photo/file work. Full record and metadata sync still runs.
+  const ua=String(root.navigator?.userAgent||'');
+  const mobile=/iPhone|iPad|iPod/.test(ua)||/Macintosh/.test(ua)&&Number(root.navigator?.maxTouchPoints)>1;
+  const photoBatchLimit=mobile?(/iPad/.test(ua)||/Macintosh/.test(ua)?24:12):Infinity;
+  const batchCursorKey='sentlogSharedPhotoBatchCursorV226:'+scope.ownerId+':'+scope.projectId+':'+scope.deviceId;
+  let batchCursor=0,verifiedToken=null,verifiedCatalog=null;
+  const verifiedRefs=new Map();
+  if(mobile)try{const saved=Number(root.localStorage?.getItem(batchCursorKey));
+    if(Number.isSafeInteger(saved)&&saved>=0)batchCursor=saved;}catch{}
   let closed=false,pump=null,active=null;
   function alive(){
    insist(!closed,'ASSET_CLOSED','共有写真の同期を終了しました');
@@ -114,7 +125,8 @@
    // Other files are checked before their own work and their final readback.
    function checkAll(){check(null);for(const item of descriptors)checkFile(item);}
    const options={signal:ctx.controller.signal,validate:check};
-   const issues=[],refs=[];let descriptors=[],currentItem=null,originalRecoveries=0;
+   const issues=[],refs=[];let descriptors=[],allDescriptors=[],currentItem=null,originalRecoveries=0;
+   let batchStart=0;
    function issue(item,e){issues.push({drawingId:item?.drawingId||null,photoId:item?.photoId||null,
     code:typeof e?.code==='string'?e.code:e?.name==='QuotaExceededError'?'ASSET_QUOTA':'ASSET_LOCAL_FAILURE',
     message:typeof e?.code==='string'?String(e.message):'写真の保存・照合を完了できません。元の写真は保持しています'});}
@@ -125,7 +137,7 @@
     await A.verifyBlob(value,ref,{validate:()=>check(ref),signal:ctx.controller.signal});check(ref);return value;
    }
    async function mirror(ref,blob){
-    const validate=()=>check(ref);
+    const validate=()=>check(ref);let wrote=false;
     await A.verifyBlob(blob,ref,{validate,signal:ctx.controller.signal});validate();
     await localFiles.withLock(fileKey(ref),async()=>{
      validate();let value=await local(ref);
@@ -134,9 +146,10 @@
       insist(object(saved)&&typeof saved.written==='boolean'&&saved.value instanceof root.Blob,
        'ASSET_LOCAL_COLLISION','端末へ保存された写真を確認できません');
       await A.verifyBlob(saved.value,ref,{validate,signal:ctx.controller.signal});validate();
+      wrote=saved.written===true;
      }
      await local(ref,false);validate();
-    });validate();
+    });validate();return wrote;
    }
    const linked={online:()=>transport.online(),
     async download(ref,request){
@@ -155,7 +168,12 @@
     }};
    try{
     ctx.queue=A.createQueue({scope,store,transport:linked,currentScope,assertCurrent:check,timeoutMs,maxBytes,allowOriginals:false,allowArchivedRestore});
-    check();descriptors=collectPhotos(snapshot);checkAll();let assets=[];
+    check();allDescriptors=collectPhotos(snapshot);
+    const total=allDescriptors.length;
+    batchStart=total?batchCursor%total:0;
+    descriptors=Number.isFinite(photoBatchLimit)&&total>photoBatchLimit?
+      Array.from({length:photoBatchLimit},(_,i)=>allDescriptors[(batchStart+i)%total]):allDescriptors;
+    checkAll();let assets=[];
     // Do not retry the same first three missing photos indefinitely if one
     // original is absent or its re-encoding differs. Rotate the bounded
     // recovery window over the entire immutable snapshot, then wrap around.
@@ -170,6 +188,14 @@
      catch(e){check();if(globalFailure(e))throw e;issue(null,e);}
     }
     const byTarget=new Map();
+    if(mobile){
+      // A past verification cannot certify a changed source or catalog.
+      // This holds only small reference objects; never photo Blob bytes.
+      const catalog=JSON.stringify(assets.map(a=>[a.id,a.client_key,a.sha256,a.byte_size,a.mime_type,a.status]));
+      if(verifiedToken!==snapshotToken||verifiedCatalog!==catalog){
+        verifiedToken=snapshotToken;verifiedCatalog=catalog;verifiedRefs.clear();
+      }
+    }
     for(const asset of assets){
      const ref=T.referenceFromAsset(asset,scope),id=target(ref);
      insist(!byTarget.has(id),'ASSET_COLLISION','同じ共有写真に複数の登録があります。写真を保持して確認を待っています');byTarget.set(id,ref);
@@ -218,12 +244,16 @@
      currentItem=ref;
      check();try{
       const row=await store.read(ref);check();
-      if(row?.phase!=='waiting'&&row?.blob)await mirror(ref,row.blob);
+      const restored=row?.phase!=='waiting'&&row?.blob?await mirror(ref,row.blob):false;
       await ctx.queue.sync([ref]);check();
       const persisted=await store.read(ref);check();
       if(persisted?.phase==='acknowledged'){
        await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();
-       try{onPhotoReceived({scope:copy(scope),snapshotToken,reference:copy(ref),key:fileKey(ref)});}catch{}
+       // Avoid repeatedly decoding/re-rendering an already-ACKed intact
+       // photograph on every automatic pass. Newly ACKed or restored
+       // bytes still notify the user interface after durable verification.
+       if(row?.phase!=='acknowledged'||restored)
+        try{onPhotoReceived({scope:copy(scope),snapshotToken,reference:copy(ref),key:fileKey(ref)});}catch{}
        check();
       }
      }catch(e){check();if(globalFailure(e))throw e;issue(ref,e);}
@@ -234,19 +264,44 @@
     // from a previous session. A cached receipt alone cannot certify this UI.
     for(const ref of refs){
      currentItem=ref;
-     try{const row=await store.read(ref);check();if(row?.phase==='acknowledged')await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();}
+     try{const row=await store.read(ref);check();
+       if(row?.phase==='acknowledged'){
+         await localFiles.withLock(fileKey(ref),()=>local(ref,false));check();
+         if(mobile)verifiedRefs.set(target(ref),copy(ref));
+       }else if(mobile)verifiedRefs.delete(target(ref));
+     }
      catch(e){check();if(globalFailure(e))throw e;issue(ref,e);}
      finally{currentItem=null;}
     }
-    const unresolved=descriptors.length-refs.length,issueTargets=new Set(issues.map(x=>JSON.stringify([x.drawingId,x.photoId])));
+    // Unvisited photographs never certify a complete photo receipt. A
+    // positive result requires every small batch to be checked against the
+    // same immutable replica token, server catalog, and the local file bytes.
+    const allTargets=new Set(allDescriptors.map(target));
+    if(mobile)for(const item of descriptors)if(!refs.some(ref=>target(ref)===target(item)))
+      verifiedRefs.delete(target(item));
+    if(mobile)for(const key of [...verifiedRefs.keys()])if(!allTargets.has(key))verifiedRefs.delete(key);
+    const verifiedCount=mobile?verifiedRefs.size:refs.length;
+    const unresolved=mobile?allDescriptors.length-verifiedCount:descriptors.length-refs.length;
+    const issueTargets=new Set(issues.map(x=>JSON.stringify([x.drawingId,x.photoId])));
     const complete=unresolved===0&&issues.length===0&&photoStatus.complete;
-    const pending=Math.max(photoStatus.pending+unresolved,issueTargets.size);
-    const delivered={...photoStatus,scope:copy(scope),snapshotToken,total:descriptors.length,pending,complete,sharedOnly:true,
-     message:complete?'共有写真の保存・受領確認が完了しました':'共有写真 '+pending+' 件を受信・確認待ちです'};
-    // photoStatus is the fully gated status too: a caller must not mistake an
-    // empty resolved queue for successful delivery of unresolved photographs.
-    const result={...delivered,references:copy(refs),photoStatus:delivered,queueStatus:photoStatus,issues};
-    checkAll();return result;
+    const pending=mobile?Math.max(unresolved,issueTargets.size):Math.max(photoStatus.pending+unresolved,issueTargets.size);
+    const allVerified=mobile&&complete?
+      [...verifiedRefs.values()].sort((a,b)=>a.assetId<b.assetId?-1:a.assetId>b.assetId?1:0):null;
+    // Existing combinedStatus requires all authenticated references sorted
+    // with the exact identity fields, not the successful subset's signature.
+    const fullSignature=allVerified?JSON.stringify(allVerified):photoStatus.referenceSignature;
+    const delivered={...photoStatus,scope:copy(scope),snapshotToken,total:allDescriptors.length,pending,complete,sharedOnly:true,
+      ...(mobile?{acknowledged:verifiedCount,untracked:unresolved,referenceSignature:fullSignature}:{}),
+      message:complete?'共有写真の保存・受領確認が完了しました':'共有写真 '+pending+' 件を受信・確認待ちです'};
+    const result={...delivered,references:copy(allVerified||refs),photoStatus:delivered,queueStatus:photoStatus,issues};
+    checkAll();
+    if(mobile&&allDescriptors.length>photoBatchLimit){
+      // A small, scoped position only. No records, photo bytes, receipts,
+      // or user data are changed or removed when scheduling the next page.
+      batchCursor=(batchStart+descriptors.length)%allDescriptors.length;
+      try{root.localStorage?.setItem(batchCursorKey,String(batchCursor));}catch{}
+    }
+    return result;
    }finally{
     ctx.queue?.close();signal?.removeEventListener('abort',external);if(active===ctx)active=null;
    }
