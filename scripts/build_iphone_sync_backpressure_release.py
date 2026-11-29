@@ -138,8 +138,8 @@ replace(peer,
     "if(busy||document.hidden||!navigator.onLine||window.sentlogImporting||!window.SentlogRecords?.ready)return;",
     "if(busy||document.hidden||!navigator.onLine||window.sentlogImporting||!window.SentlogRecords?.ready||document.getElementById('sentlogContinuousCamera')?.hidden===false)return;")
 replace(peer,
-    "if(document.hidden||!navigator.onLine||Date.now()-started>45000||sent>=8)break outer;",
-    "if(document.hidden||!navigator.onLine||document.getElementById('sentlogContinuousCamera')?.hidden===false||Date.now()-started>45000||sent>=8)break outer;")
+    "if(document.hidden||!navigator.onLine||Date.now()-started>45000||sent>=8||deliveryGuard.full())break outer;",
+    "if(document.hidden||!navigator.onLine||document.getElementById('sentlogContinuousCamera')?.hidden===false||Date.now()-started>45000||sent>=8||deliveryGuard.full())break outer;")
 replace(peer,
     "Promise.resolve(window.sentlogAppReady).then(()=>{setTimeout(run,4500);setInterval(run,60000);});",
     "Promise.resolve(window.sentlogAppReady).then(()=>{setTimeout(run,30000);setInterval(run,60000);});")
