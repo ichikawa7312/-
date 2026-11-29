@@ -1,0 +1,28 @@
+name: iPhone delta photo bounded-memory quick regression
+on:
+  pull_request:
+    paths:
+      - 'sentlog/delta-sync-asset-runtime.js'
+      - 'sentlog/delta-sync-app-runtime.js'
+      - 'tests/iphone_delta_photo_batch.test.cjs'
+      - '.github/workflows/iphone-photo-memory-quick.yml'
+permissions:
+  contents: read
+jobs:
+  photo-memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact source with disposable native IndexedDB
+        run: |
+          npm install --prefix "/tmp/sentlog-photo-mem-test" --ignore-scripts --no-audit --no-fund --save-exact fake-indexeddb@6.2.8
+          export NODE_PATH="/tmp/sentlog-photo-mem-test/node_modules"
+          node --check sentlog/delta-sync-asset-runtime.js
+          node --check sentlog/delta-sync-app-runtime.js
+          node tests/iphone_delta_photo_batch.test.cjs
