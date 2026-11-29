@@ -104,7 +104,7 @@ replace(photo,"Date.now()-(lastRequested.get(a.id)||0)>25000","Date.now()-(lastR
 # hammer them after focus/pageshow/peer notifications or while camera is open.
 # A manual request is still allowed, but remains limited to 32 assets/cycle.
 replace(photo, " async function run(){", " async function run(manual=false){")
-replace(photo, "  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;\n  busy=true;",
+replace(photo, "  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;",
     """  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;
   if(!IS_PC){
    const scope=JSON.stringify([s.user?.id||'',id]);
@@ -112,8 +112,7 @@ replace(photo, "  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;\n  
    if(document.getElementById('sentlogContinuousCamera')?.hidden===false)return;
    if(manual!==true&&Date.now()<nextPhotoAutoAt)return;
    nextPhotoAutoAt=Date.now()+60000;
-  }
-  busy=true;""")
+  }""")
 replace(photo,
     "ready.then(()=>{mount();setTimeout(run,2500);setInterval(run,60000);})",
     "ready.then(()=>{mount();setTimeout(run,IS_PC?2500:18000);setInterval(run,60000);})")
