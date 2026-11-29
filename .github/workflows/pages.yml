@@ -344,6 +344,9 @@ jobs:
           node tests/iphone_multi_photo_staged.test.cjs
           python3 scripts/build_peer_scan_rate_release.py
           node tests/peer_scan_budget.test.cjs
+          python3 scripts/build_iphone_sync_backpressure_release.py
+          node tests/iphone_sync_backpressure_release.test.cjs
+          node tests/peer_scan_budget.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
