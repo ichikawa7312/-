@@ -531,6 +531,14 @@ test('iPhone manual scoped sync can preempt the paced background queue without l
     assert.equal(h.api.auditQueue.size,0);
   }finally{h.stop();}
 });
+test('iPhone explicit full sync preserves its previous completion contract',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
+  try{
+    const manual=h.api.files.wait(['*'],{force:true});await h.time.tick(0);await manual;
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3']);
+    assert.equal(h.api.auditQueue.size,0,'manual completion must not leave hidden project work');
+  }finally{h.stop();}
+});
 test('iPad and PC retain the unmodified complete automatic project audit',async()=>{
   for(const userAgent of ['iPad; CPU OS 26_6','Windows NT 10.0']){
     const h=fixture({userAgent});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
