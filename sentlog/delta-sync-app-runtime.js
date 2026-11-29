@@ -26,7 +26,7 @@
     const bytes=new TextEncoder().encode(canonical(value));
     return [...new Uint8Array(await root.crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('');
   }
-  function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,
+  function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,authorizeScope=async()=>{},
     install,applyProjection,readFile,withFileLock,actor,onStatus=()=>{},onPhotoReceived=()=>{},onFileJournaled=()=>{},canProject=()=>true,recoverShared=null,
     network=()=>root.navigator?.onLine!==false,visible=()=>!root.document?.hidden,
     factories={},fetch:fetcher=root.fetch}={}){
@@ -42,7 +42,7 @@
       assetTransport:AT.createTransport,assets:AR.createRuntime,...factories};
     function current(c){
       return !closed&&!c.closed&&authGeneration()===c.authGeneration&&session()?.user?.id===c.scope.ownerId&&
-        deviceId()===c.scope.deviceId?c.scope:null;
+        deviceId(c.cp)===c.scope.deviceId?c.scope:null;
     }
     function check(c){insist(current(c),'DELTA_APP_SCOPE','ログインまたは端末が変わりました。変更は元の案件に保持しています');}
     function report(c,status){if(current(c))try{onStatus({...status,localProjectId:c.localProjectId,scope:copy(c.scope)});}catch{}}
@@ -147,7 +147,8 @@
     }
     async function context(cp){
       insist(!closed&&cp?.id&&cp?.client_key,'DELTA_APP_PROJECT','同期する案件を確認できません');
-      const scope={ownerId:session()?.user?.id,projectId:cp.id,deviceId:deviceId()};
+      await authorizeScope(cp); // GET-only registered-device proof before choosing the bound device
+      const scope={ownerId:session()?.user?.id,projectId:cp.id,deviceId:deviceId(cp)};
       insist(SCOPE.every(k=>typeof scope[k]==='string'&&scope[k]),'DELTA_APP_SCOPE','ログイン・案件・端末の準備が必要です');
       let c=contexts.get(cp.client_key);
       if(c&&(!same(c.scope,scope)||!current(c))){closeContext(c);contexts.delete(cp.client_key);c=null;}
@@ -210,7 +211,7 @@
       }
       if(local?.phase!=='active'){
         await install({scope:copy(c.scope),localProjectId:c.localProjectId,transport:c.transport,
-          store:c.store,mode:copy(c.mode),revision:c.mode.snapshotRevision??revision??local?.serverRevision??local?.cutoff?.serverRevision,currentScope:()=>current(c),actor:actor()});check(c);
+          store:c.store,mode:copy(c.mode),revision:c.mode.snapshotRevision??revision??local?.serverRevision??local?.cutoff?.serverRevision,currentScope:()=>current(c),actor:actor(c.cp)});check(c);
         local=await binding(c);c.mode=await c.transport.inspect();check(c);
       }
       insist(local?.phase==='active'&&c.mode.enabled,'DELTA_APP_INSTALL','案件の保存先の切替を確認できません');
@@ -228,7 +229,7 @@
       const createController=factories.controller||J().createController;
       c.controller=createController({records,scope:c.scope,localProjectId:c.localProjectId,
         replica:c.replica,replicaStore:c.store,bridge:c.bridge,metadata:M(),currentScope:()=>current(c),
-        actor:actor(),onStatus:status=>report(c,status),
+        actor:actor(c.cp),onStatus:status=>report(c,status),
         canProject:()=>{check(c);return canProject(c.cp)!==false;},
         applyProjection:(projection,options)=>{check(c);return applyProjection(c.cp,projection,{...options,scope:c.scope,
           validate:()=>{check(c);return options.validate()===true;}});}});
@@ -425,7 +426,7 @@
         '確認中に図面設定が更新されました。最新の候補を確認してください');
       const resolver=options.kind==='metadata-membership'?M().resolveMembership:M().resolve;
       insist(typeof resolver==='function','DELTA_METADATA_RESOLUTION','設定の確認処理を読み込めません');
-      const resolved=await resolver({...options,records:before.snapshot.records,actor:actor(),operationId});check(c);
+      const resolved=await resolver({...options,records:before.snapshot.records,actor:actor(c.cp),operationId});check(c);
       if(resolved.changes.length)await c.replica.changeGroup({changes:resolved.changes,groupId:operationId,expectedSnapshotToken:before.snapshotToken});
       check(c);await c.controller.project();check(c);return {saved:true};
       });
