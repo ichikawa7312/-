@@ -11,6 +11,7 @@ async function scenario({mobile,large=false}){
  let revision=2,ackedSeq=1,token=Object.freeze({version:1}),pending=false,recordPending=false;
  let captures=0,snapshots=0,projects=0,applies=0,observed=[];
  const journal={version:1,
+  claim:async()=>null,
   assertFence(){return true;},
   bindingFor(){return {phase:'active',ackedSeq};}
  };
