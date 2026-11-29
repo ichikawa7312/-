@@ -13,16 +13,18 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 const local=(outbox,blockedOutbox=[])=>({version:2,scope:{...old},cursor:0,records:{},outbox,blockedOutbox});
 function fixture(entries,state){
   let head=0,reads=0,scope={...current},beforeInspect=null,beforeList=null;
+  const baseline={baselineId,state:'active',ownerId:scope.ownerId,projectId:scope.projectId,deltaEnabled:true,
+    manifestSha256:'a'.repeat(64),metadataManifestSha256:'b'.repeat(64),snapshotSha256:'c'.repeat(64)};
   const rows=entries.map(row=>{const seq=head+1;head+=row.group?row.group.events.length:1;
     return row.group?{...row,seq,endSeq:head}:{...row,seq};});
   const transport={getScope:()=>scope,inspect:async()=>{reads++;beforeInspect?.(reads);return {...scope,enabled:true,headSeq:head,
-    baseline:{baselineId,state:'active',ownerId:scope.ownerId,projectId:scope.projectId}};},
+    baseline:clone(baseline)};},
     list:async(project,after,limit)=>{assert.equal(project,current.projectId);assert.equal(limit,100);
       beforeList?.();const page=rows.filter(row=>row.seq>after).slice(0,1).map(clone);
       Object.defineProperties(page,{headSeq:{value:head},hasMore:{value:page.length>0&&(page[0].endSeq||page[0].seq)<head}});return page;},
     push(){throw Error('inspection must never push')},pushGroup(){throw Error('inspection must never push groups')}};
   return {state,transport,inspect:options=>inspectPending({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
-    changeHead:()=>head++,changeScope:()=>{scope={...scope,deviceId:'third'}},
+    changeHead:()=>head++,changeBaseline:()=>{baseline.manifestSha256='d'.repeat(64)},changeScope:()=>{scope={...scope,deviceId:'third'}},
     onInspect:fn=>{beforeInspect=fn},onList:fn=>{beforeList=fn}};
 }
 (async()=>{
@@ -38,7 +40,7 @@ function fixture(entries,state){
   assert.equal(result.units[1].startSeq,2);assert.equal(result.units[1].endSeq,3);
   assert.equal(result.units[5].previouslyBlocked,true);
   for(const key of ['walVerified','originalFilesVerified','deviceOwnershipVerified','readyForReplay'])assert.equal(result[key],false);
-  assert.match(result.queueSha256,/^[a-f0-9]{64}$/);
+  for(const key of ['queueSha256','recordSha256','baselineSha256','historySha256'])assert.match(result[key],/^[a-f0-9]{64}$/);
   assert.equal(JSON.stringify(original),before);
   assert.equal((await h.inspect()).queueSha256,result.queueSha256);
   console.log('PASS exact solo/group receipts, partial group, other-device collision, absent and blocked units; old queue untouched');
@@ -59,6 +61,16 @@ function fixture(entries,state){
   const late=fixture([solo(a)],local([a]));
   late.onInspect(n=>{if(n===2)late.changeHead()});
   await assert.rejects(late.inspect(),{code:'RECOVERY_HEAD_CHANGED'});
+  const baselineMoved=fixture([solo(a)],local([a]));
+  baselineMoved.onInspect(n=>{if(n===2)baselineMoved.changeBaseline()});
+  await assert.rejects(baselineMoved.inspect(),{code:'RECOVERY_HEAD_CHANGED'});
+  const recordChanged=fixture([solo(a)],local([a]));
+  recordChanged.onList(()=>{recordChanged.state.records[D.keyOf(a.drawingId,a.recordId)]=clone(a.record)});
+  await assert.rejects(recordChanged.inspect(),{code:'RECOVERY_LOCAL_CHANGED'});
+  const duplicate=fixture([solo(a),solo(a)],local([a]));
+  await assert.rejects(duplicate.inspect(),{code:'RECOVERY_DUPLICATE_RECEIPT'});
+  const duplicateGroup=fixture([grouped(group('same',[a])),grouped(group('same',[b]))],local([a]));
+  await assert.rejects(duplicateGroup.inspect(),{code:'RECOVERY_DUPLICATE_RECEIPT'});
   const edited=fixture([solo(a)],local([a]));
   edited.onList(()=>edited.state.outbox.push(b));
   await assert.rejects(edited.inspect(),{code:'RECOVERY_LOCAL_CHANGED'});
@@ -73,6 +85,6 @@ function fixture(entries,state){
   const list=gap.transport.list;
   gap.transport.list=async(...args)=>{const page=await list(...args);page[0].seq=2;return page;};
   await assert.rejects(gap.inspect(),{code:'RECOVERY_SEQUENCE'});
-  console.log('PASS changed head, scope, pending queue, bad baseline, abort, foreign project and sequence gap fail closed');
+  console.log('PASS changed head, baseline manifest, scope, records, pending queue, duplicate receipts, abort, foreign project and sequence gap fail closed');
   console.log('RELEASE BLOCKER: no device migration, replay authorization, WAL or original-file verification is supplied by this development-only planner.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

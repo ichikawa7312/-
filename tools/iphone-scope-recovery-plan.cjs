@@ -14,6 +14,7 @@ const same=(a,b)=>!!a&&!!b&&fields.every(k=>a[k]===b[k]);
 const canon=v=>JSON.stringify(C.canonical(v));
 const bytes=v=>Buffer.byteLength(v,'utf8');
 const hash=v=>createHash('sha256').update(v).digest('hex');
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 function need(ok,code,message){if(!ok)throw Object.assign(Error(message),{code});}
 function queue(state){
   D.validateState(state,state.scope);
@@ -27,6 +28,23 @@ function queue(state){
   }
   return canon(entries);
 }
+// Bind the receipt to the entire saved replica, not just its pending queue.
+// Bound the metadata inspection independently of the original file bodies.
+function recordsSha(state){
+  const keys=Object.keys(state.records).sort();
+  need(keys.length<=200000,'RECOVERY_LIMIT','Too many local records');
+  const hasher=createHash('sha256');let total=0;
+  for(const key of keys){
+    const parts=JSON.parse(key),record=state.records[key];
+    need(Array.isArray(parts)&&parts.length===2&&parts.every(valid)&&D.keyOf(...parts)===key&&record?.id===parts[1],
+      'RECOVERY_RECORD','Local record identity is invalid');
+    C.upgrade(record);
+    const line=canon([key,record])+'\n';total+=bytes(line);
+    need(total<=64*1024*1024,'RECOVERY_LIMIT','Local records exceed inspection budget');
+    hasher.update(line);
+  }
+  return hasher.digest('hex');
+}
 async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal}={}){
   need(oldState?.scope&&scope&&fields.every(k=>valid(oldState.scope[k])&&valid(scope[k]))&&
     oldState.scope.ownerId===scope.ownerId&&oldState.scope.projectId===scope.projectId&&
@@ -39,7 +57,7 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   const check=()=>need(!signal?.aborted&&same(current,currentScope())&&same(current,transport.getScope()),
     'RECOVERY_SCOPE_CHANGED','Account, current registration or recovery operation changed');
   check();
-  const snapshot=queue(oldState),units=JSON.parse(snapshot),byEvent=new Map(),byGroup=new Map();
+  const snapshot=queue(oldState),recordSha256=recordsSha(oldState),units=JSON.parse(snapshot),byEvent=new Map(),byGroup=new Map();
   const result=units.map(({event,blocked})=>({kind:event.kind==='atomic-group'?'group':'solo',
     id:event.groupId||event.eventId,events:D.eventsOf(event).length,previouslyBlocked:blocked,
     state:'not-in-project-head'}));
@@ -51,13 +69,16 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
     check();const mode=await transport.inspect({signal});check();
     need(same(mode,current)&&mode.enabled===true&&mode.baseline?.baselineId===baselineId&&
       mode.baseline.state==='active'&&mode.baseline.ownerId===current.ownerId&&
-      mode.baseline.projectId===current.projectId&&Number.isSafeInteger(mode.headSeq)&&mode.headSeq>=0,
+      mode.baseline.projectId===current.projectId&&mode.baseline.deltaEnabled===true&&
+      digest(mode.baseline.manifestSha256)&&digest(mode.baseline.metadataManifestSha256)&&digest(mode.baseline.snapshotSha256)&&
+      Number.isSafeInteger(mode.headSeq)&&mode.headSeq>=0,
       'RECOVERY_BASELINE','Authenticated active baseline/head does not match the saved project');
-    return mode.headSeq;
+    return {head:mode.headSeq,baselineSha256:hash(canon(mode.baseline))};
   };
-  const head=await inspect();
+  const pinned=await inspect(),head=pinned.head;
   need(head>=cursorAtStart&&head<=200000,'RECOVERY_LIMIT','Head is outside the verified inspection range');
   let cursor=0,readBytes=0;
+  const seenEvents=new Set(),seenGroups=new Set(),history=createHash('sha256');
   while(cursor<head){
     check();const rows=await transport.list(current.projectId,cursor,100,{signal});check();
     need(Array.isArray(rows)&&rows.length>0&&rows.length<=100&&rows.headSeq===head,
@@ -73,6 +94,15 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
         'RECOVERY_SEQUENCE','Partial or invalid atomic receipt');
       need(entry.projectId===current.projectId&&end<=head,'RECOVERY_SCOPE','Foreign or unpinned receipt');
       readBytes+=bytes(canon(row));need(readBytes<=64*1024*1024,'RECOVERY_LIMIT','Receipt scan exceeds inspection budget');
+      for(const e of D.eventsOf(entry)){
+        need(!seenEvents.has(e.eventId),'RECOVERY_DUPLICATE_RECEIPT','Server history repeats an event ID');
+        seenEvents.add(e.eventId);
+      }
+      if(grouped){
+        need(!seenGroups.has(entry.groupId),'RECOVERY_DUPLICATE_RECEIPT','Server history repeats a group ID');
+        seenGroups.add(entry.groupId);
+      }
+      history.update(canon(row)+'\n');
       const affected=new Set(D.eventsOf(entry).map(e=>byEvent.get(e.eventId)).filter(i=>i!==undefined));
       if(grouped&&byGroup.has(entry.groupId))affected.add(byGroup.get(entry.groupId));
       for(const i of affected){
@@ -88,12 +118,14 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
     }
     need(rows.hasMore===(cursor<head),'RECOVERY_SEQUENCE','Receipt end marker does not match pinned head');
   }
-  need(await inspect()===head,'RECOVERY_HEAD_CHANGED','Project changed during inspection; start over');
+  const final=await inspect();
+  need(final.head===head&&final.baselineSha256===pinned.baselineSha256,'RECOVERY_HEAD_CHANGED','Project or baseline changed during inspection; start over');
   check();
-  need(same(oldState.scope,oldScope)&&oldState.cursor===cursorAtStart&&queue(oldState)===snapshot,
+  need(same(oldState.scope,oldScope)&&oldState.cursor===cursorAtStart&&queue(oldState)===snapshot&&recordsSha(oldState)===recordSha256,
     'RECOVERY_LOCAL_CHANGED','Local pending queue changed; retain it and start over');
   return {version:1,kind:'old-device-receipt-inspection',baselineId,headSeq:head,
-    oldScope,currentScope:current,queueSha256:hash(snapshot),units:result,
+    oldScope,currentScope:current,queueSha256:hash(snapshot),recordSha256,
+    baselineSha256:pinned.baselineSha256,historySha256:history.digest('hex'),units:result,
     counts:{acceptedExact:result.filter(r=>r.state==='accepted-exact').length,
       absentFromProjectHead:result.filter(r=>r.state==='not-in-project-head').length,
       collisionOrPartial:result.filter(r=>r.state==='collision-or-partial').length,
