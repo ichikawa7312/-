@@ -28,20 +28,20 @@ if s.count(old)!=2 or "['phone-runtime.js?v=222','v2.25']" not in s:
 s=s.replace(old,new)
 # Version the coordinator too: holding a full drawing-byte snapshot after a
 # completed photo pass can otherwise retain hundreds of megabytes on iOS.
-app_prior=re.findall(r'delta-sync-app-runtime\\.js\\?v=([A-Za-z0-9._-]+)',s)
+app_prior=re.findall(r'delta-sync-app-runtime\.js\?v=([A-Za-z0-9._-]+)',s)
 if len(app_prior)!=2 or len(set(app_prior))!=1:
     raise RuntimeError('Expected two matching coordinator resource URLs')
 app_old='delta-sync-app-runtime.js?v='+app_prior[0]
 app_new='delta-sync-app-runtime.js?v='+new_token
 marker_old='sentlog-iphone-cutoff-memory-v219'
 marker_new='sentlog-iphone-photo-memory-v226'
-if not APP.read_text(encoding='utf-8').startswith('// '+marker_old+'\\n'):
+if not APP.read_text(encoding='utf-8').startswith('// '+marker_old+'\n'):
     raise RuntimeError('Photo coordinator must retain the latest iOS protection wrapper')
 check_old="['"+app_old+"','"+marker_old+"']"
 check_new="['"+app_new+"','"+marker_new+"']"
 if s.count(check_old)!=1 or s.count(app_old)!=2:
     raise RuntimeError('Coordinator loader and preflight identity mismatch')
-s=s.replace(app_old,app_new).replace(check_old,check_new)
+s=s.replace(check_old,check_new).replace(app_old,app_new)
 s=s.replace("['phone-runtime.js?v=222','v2.25']","['phone-runtime.js?v=222','v2.26']")
 w=SW.read_text(encoding='utf-8')
 if w.count(old_cache)!=1:raise RuntimeError('PWA cache is not the expected v2.25 identity')
