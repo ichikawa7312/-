@@ -12,7 +12,6 @@ SW=ROOT/'sentlog/sw.js'
 PHONE=ROOT/'sentlog/phone-runtime.js'
 ASSET=ROOT/'sentlog/delta-sync-asset-runtime.js'
 APP=ROOT/'sentlog/delta-sync-app-runtime.js'
-old_token='20261121-heavy-sync'
 new_token='20261129-iphone-photo-batch-226'
 old_cache='sentlog-pwa-v267'
 new_cache='sentlog-pwa-v268'
@@ -21,10 +20,12 @@ assert 'c.assetsFlight=null;c.assetExpectedRaw=null;notifyFileJournal(c)' in APP
 assert 'const snapshot=input;D.validateState(snapshot,snapshot.scope,true)' in ASSET.read_text(encoding='utf-8')
 assert "const fullSignature=allVerified?JSON.stringify(allVerified):photoStatus.referenceSignature" in ASSET.read_text(encoding='utf-8')
 s=INDEX.read_text(encoding='utf-8')
+asset_prior=re.findall(r'delta-sync-asset-runtime\.js\?v=([A-Za-z0-9._-]+)',s)
+if len(asset_prior)!=2 or len(set(asset_prior))!=1 or "['phone-runtime.js?v=222','v2.25']" not in s:
+    raise RuntimeError('Expected fully assembled v2.25 indexed version and two matching delta asset references')
+old_token=asset_prior[0]
 old='delta-sync-asset-runtime.js?v='+old_token
 new='delta-sync-asset-runtime.js?v='+new_token
-if s.count(old)!=2 or "['phone-runtime.js?v=222','v2.25']" not in s:
-    raise RuntimeError('Expected fully assembled v2.25 indexed version and delta asset references')
 s=s.replace(old,new)
 # Version the coordinator too: holding a full drawing-byte snapshot after a
 # completed photo pass can otherwise retain hundreds of megabytes on iOS.
