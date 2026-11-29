@@ -53,8 +53,9 @@ async function fixture(options={}){
   }
   const storage=new Map([
     ['sentlogCloudSessionV1',JSON.stringify({user:{id:options.account||OWNER},access_token:'test-only',expires_at:Math.floor(Date.now()/1000)+(options.expired?-60:3600)})],
-    ['sentlogCloudDeviceV1',options.current||CURRENT]
+    ['sentlogCloudDeviceV1',options.current===undefined?CURRENT:options.current]
   ]);
+  if(options.noSession)storage.delete('sentlogCloudSessionV1');
   let writes=0,postRequests=0,allRequests=0;
   const elements=new Map();
   function element(id){if(!elements.has(id))elements.set(id,{dataset:{},textContent:'',hidden:false,disabled:false,listeners:{},
@@ -94,6 +95,8 @@ const scenarios=[
     {id:CURRENT,owner_id:OWNER,active:true,device_type:'iphone'}]},/停止されています/],
   ['no bindings: never claims photo files are synced',{bindings:[]},/差分同期記録は見つかりませんでした/],
   ['expired login: does not refresh or log out',{expired:true},/有効期限が切れています/],
+  ['signed out: inspect old protected ID without re-login',{noSession:true},/クラウド側は未照合/],
+  ['missing current device: preserve former binding',{current:''},/現在の端末登録IDが見つかりません/],
   ['missing local database: no silent create',{absent:true},/記録が見つかりません/]
 ];
 (async()=>{
@@ -107,5 +110,5 @@ const scenarios=[
     if(options.absent)assert.equal((await f.db.databases()).length,0,'readonly diagnostics must not create a database');
     console.log('PASS',label);
   }
-  console.log('PASS v2.30: 9 read-only device-binding diagnosis scenarios, no photo or record mutation');
+  console.log('PASS v2.30: 11 read-only device-binding diagnosis scenarios, no photo or record mutation');
 })().catch(error=>{console.error(error);process.exitCode=1;});
