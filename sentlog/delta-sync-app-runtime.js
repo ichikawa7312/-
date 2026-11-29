@@ -311,7 +311,7 @@
         }
        }
       })();c.assetsFlight=task;try{return await task;}finally{
-        if(c.assetsFlight===task){c.assetsFlight=null;notifyFileJournal(c);}
+        if(c.assetsFlight===task){c.assetsFlight=null;c.assetExpectedRaw=null;notifyFileJournal(c);}
       }
       });
     }
