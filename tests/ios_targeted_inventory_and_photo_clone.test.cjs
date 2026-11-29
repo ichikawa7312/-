@@ -65,7 +65,7 @@ const transport=T.createTransport({url:'https://photo-test.invalid',key:'public-
  transport.close();
 
  const text=fs.readFileSync('sentlog/collaboration-sync-runtime.txt','utf8');
- const start=text.indexOf('function collaborationWithoutPhotoCaches(');
+ const start=text.indexOf('function collaborationNormalizeRecord(');
  const end=text.indexOf('function collaborationCanonicalIncoming(',start);
  assert(start>=0&&end>start,'test must inspect the actual collaboration writer');
  const originalPhoto={id:'p1',name:'photo',data:'synthetic-large-cache-'.repeat(15000),
