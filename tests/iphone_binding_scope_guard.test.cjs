@@ -59,13 +59,14 @@ async function deviceFixture({localId=null,bindings=[],registered=false,hasJourn
   return {run,stats:()=>({writes,posts,gets,value:local.value})};
 }
 
-function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURRENT}={}){
+async function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURRENT}={}){
   const env={
     Error,Object,
     window:{SentlogRecords:{deltaJournal:{bindingStateFor:()=>binding}}},
     id:'local-project-id',cp,context:{owner},deviceId
   };
-  vm.runInNewContext('let stage=\'端末の記録確認\';'+scopeGuard,env,{timeout:1000});
+  const task=vm.runInNewContext('(async()=>{let stage=\'端末の記録確認\';'+scopeGuard+'return stage;})',env,{timeout:1000});
+  return task();
 }
 
 (async()=>{
@@ -104,10 +105,10 @@ function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURR
     {binding:saved(CURRENT),cp:{id:PROJECT},owner:'other',deviceId:CURRENT},
     {binding:saved(CURRENT),cp:null,owner:OWNER,deviceId:CURRENT}
   ]){
-    assert.throws(()=>scopeFixture(options),e=>e?.code==='COLLAB_PROJECT_BINDING_PROTECTED');
+    await assert.rejects(scopeFixture(options),e=>e?.code==='COLLAB_PROJECT_BINDING_PROTECTED');
   }
-  scopeFixture({binding:saved(CURRENT)});
-  scopeFixture({binding:null});
+  await scopeFixture({binding:saved(CURRENT)});
+  await scopeFixture({binding:null});
   console.log('PASS: mismatched owner/project/device is blocked before remote sync; current records proceed');
   console.log('PASS: all identity guards are read-only and leave WAL, original photos and device IDs unchanged');
 })().catch(error=>{console.error(error);process.exitCode=1;});
