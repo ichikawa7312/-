@@ -355,6 +355,8 @@ jobs:
           node tests/ios_projection_nochange_memory.test.cjs
           python3 scripts/build_iphone_idle_sync_release.py
           node tests/collaboration_sync.test.cjs
+          python3 scripts/build_device_scope_diagnostics_release.py
+          node tests/device_scope_diagnostics.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
