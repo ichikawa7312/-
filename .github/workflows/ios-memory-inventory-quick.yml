@@ -1,0 +1,27 @@
+name: iOS targeted photo inventory and memory clone safety
+on:
+  pull_request:
+    paths:
+      - 'sentlog/delta-sync-asset-transport.js'
+      - 'sentlog/delta-sync-asset-runtime.js'
+      - 'sentlog/collaboration-sync-runtime.txt'
+      - 'tests/ios_targeted_inventory_and_photo_clone.test.cjs'
+      - '.github/workflows/ios-memory-inventory-quick.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check production module shape and exact scoped photo transport
+        run: |
+          node --check sentlog/delta-sync-asset-transport.js
+          node --check sentlog/delta-sync-asset-runtime.js
+          node tests/ios_targeted_inventory_and_photo_clone.test.cjs
