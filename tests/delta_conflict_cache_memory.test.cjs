@@ -1,15 +1,13 @@
 'use strict';
 // Full delta replica, a synthetic server and a real immutable collaboration model.
-const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const assert=require('node:assert/strict');
 const C=require('../sentlog/record-collaboration.js');
-const D=require('../sentlog/delta-sync-core.js');
 let views=0;
-const counted={...C,view(value){views++;return C.view(value);}};
-const root={window:null,SentlogRecordCollaboration:counted,JSON,console,TextEncoder,
- setTimeout,clearTimeout};
-root.window=root;vm.createContext(root);
-vm.runInContext(fs.readFileSync('sentlog/delta-sync-core.js','utf8'),root);
-const Real=root.SentlogDeltaSyncCore;
+// Instrument the real Node modules in one realm: VM-crossed objects fail the
+// production delta validator's intentional plain-JSON prototype check.
+const baseView=C.view;
+C.view=value=>{views++;return baseView(value);};
+const Real=require('../sentlog/delta-sync-core.js');
 const scope={ownerId:'owner',projectId:'project',deviceId:'phone'};
 const first=C.upgrade({id:'first',kind:'point',photos:[],memo:'initial'});
 const second=C.upgrade({id:'second',kind:'point',photos:[],memo:'new'});
