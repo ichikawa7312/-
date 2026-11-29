@@ -32,7 +32,7 @@ assert "sentlog-pwa-v266" in read(sw)
 assert "['phone-runtime.js?v=222','v2.24']" in read(index)
 assert "let requestCursor=null,requestCursorScope=''" in read(peer)
 assert "function legacyPhotoStorageCheck()" in read(photo)
-assert "const validate=window.sentlogCaptureAssetReceiveScope(id);" in read(photo)
+assert "SentlogSyncTraffic" in read(photo) and "legacyPhotoStorageCheck()" in read(photo)
 assert "syncTimer=setInterval(()=>{if(session&&navigator.onLine&&!document.hidden)syncNow()},15000);" in read(cloud)
 
 # The unbounded legacy recovery scans all global photo assets and every local
