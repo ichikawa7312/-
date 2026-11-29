@@ -113,6 +113,17 @@ const collaborationFilePreparation=new Set(),collaborationForcedProjects=new Set
 const iphoneAutoSync=/iPhone|iPod/i.test(String(navigator.userAgent||''));
 const iphoneAuditRemainder=new Set();
 let iphoneAuditTimer=null;
+// A quarantined registration needs explicit repair, not another full audit.
+// Keep the diagnostic and worker retry state intact; only exclude it from
+// the iPhone's idle-audit cadence. Other errors and runnable projects still
+// prevent a quiet period, and manual/scoped/foreground work is unchanged.
+function collaborationAuditHasOutstanding(){
+  const maps=[collaborationMetadataFailures,collaborationFileFailures];
+  const quarantined=error=>iphoneAutoSync&&error?.code==='COLLAB_PROJECT_BINDING_PROTECTED'&&error.retryAt===Infinity;
+  const isQuarantined=id=>id!=='*'&&maps.some(map=>quarantined(map.get(id)));
+  return maps.some(map=>[...map].some(([id,error])=>id==='*'||!quarantined(error)))||
+    [collaborationMetadataWorker,collaborationFileWorker].some(worker=>worker.pending.some(id=>!isQuarantined(id)));
+}
 function scheduleIphoneAuditContinuation(){
   if(!iphoneAutoSync||iphoneAuditTimer!==null||!iphoneAuditRemainder.size||!collaborationAvailable())return;
   const owner=session?.user?.id;
@@ -597,8 +608,7 @@ async function collaborationFileRound(ids,context){
     // next one; browser garbage collection gets a task boundary between them.
     scheduleIphoneAuditContinuation();
     if(iphoneAutoSync&&!iphoneAuditRemainder.size&&iphoneAuditTimer===null&&
-       !collaborationMetadataWorker.pending.length&&!collaborationFileWorker.pending.length&&
-       !collaborationMetadataFailures.size&&!collaborationFileFailures.size)
+       !collaborationAuditHasOutstanding())
       collaborationQuietAuditUntil=Date.now()+90000;
   }
 }
@@ -623,8 +633,7 @@ async function collaborationSyncNow(options={}){
     scheduleIphoneAuditContinuation();
     return {started:false,reason:'iphone-audit-in-progress'};
   }
-  const hasOutstanding=collaborationMetadataFailures.size||collaborationFileFailures.size||
-    collaborationMetadataWorker.pending.length||collaborationFileWorker.pending.length;
+  const hasOutstanding=collaborationAuditHasOutstanding();
   if(quietAudit&&!hasOutstanding&&Date.now()<collaborationQuietAuditUntil)
     return {started:false,retryAt:collaborationQuietAuditUntil};
   if(!options.force&&(collaborationFileWorker.running||Date.now()<syncNotBefore||Date.now()<collaborationFileWorker.globalRetryAt))return {started:false,retryAt:Math.max(syncNotBefore,collaborationFileWorker.globalRetryAt)};
