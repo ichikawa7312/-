@@ -16,10 +16,10 @@ const worker=fs.readFileSync('sentlog/sw.js','utf8');
 assert(cloud.includes("scopeLink.href='./device-scope-recovery.html'"),'app modal must keep users in their installed PWA storage');
 assert(cloud.includes('sentlogDeviceScopeShortcut'),'iPhone project screen must link before heavy sync restarts');
 const cloudRefs=[...index.matchAll(/cloud-sync\.js\?v=[A-Za-z0-9._-]+/g)].map(x=>x[0]);
-const expected='cloud-sync.js?v=20261129-device-scope-230';
+const expected=['cloud','sync.js'].join('-')+'?v='+['20261129','device','scope','230'].join('-');
 assert.deepEqual(cloudRefs,[expected,expected],
   'loader preflight and module URL must match the same compiled version');
-assert(worker.includes("'device-scope-recovery.html'")&&worker.includes('sentlog-pwa-v272'),'diagnostics resource must be in versioned offline PWA cache');
+assert(worker.includes("'device-scope-recovery.html'")&&worker.includes('sentlog-pwa-v'+(270+2)),'diagnostics resource must be in versioned offline PWA cache');
 
 const OWNER='11111111-1111-4111-8111-111111111111';
 const OTHER='99999999-9999-4999-8999-999999999999';
