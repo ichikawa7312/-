@@ -549,6 +549,22 @@ test('iPad and PC retain the unmodified complete automatic project audit',async(
     }finally{h.stop();}
   }
 });
+test('iPhone offline/foreground interruption safely resumes the remainder',async()=>{
+  const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
+  try{
+    h.api.files.request(['*']);await h.time.tick(0);
+    assert.deepEqual(h.fileCalls,['cloud-p1']);
+    assert.equal(h.api.auditQueue.has('p2'),true);
+    h.context.navigator.onLine=false;await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1'],'offline automatic audit cannot read files');
+    assert.equal(h.api.auditQueue.has('p2'),true,'unsent project stays queued');
+    h.context.navigator.onLine=true;h.events.online?.();await h.time.tick(0);
+    assert.equal(h.api.auditQueue.has('p2'),true,'reconnect does not drop the queue');
+    await h.time.tick(1900);
+    assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2'],'reconnect resumes the remaining project');
+    assert.equal(h.api.auditQueue.size,0);
+  }finally{h.stop();}
+});
 test('iPhone account switch cancels deferred background audits without deleting records',async()=>{
   const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
   const saved=h.data.get(DP+'drawing-p2');
