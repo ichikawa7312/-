@@ -152,8 +152,12 @@ change('sentlog/part05.txt',"  const drawingStates={};\n  for(const p of workspa
 runtime='sentlog/delta-sync-app-runtime.js'
 change(runtime,"    async function openInner(c,{activate=false,revision,confirmation=false,localOnly=false}={}){\n      check(c);let local=await binding(c);",
        "    async function openInner(c,{activate=false,revision,confirmation=false,localOnly=false}={}){\n      check(c);\n      if(records.lazyStartup){await records.ensureProjectLoaded(c.localProjectId);check(c);}\n      let local=await binding(c);")
-change('sentlog/delta-sync-app-journal.js',"        await records.settled();active();if(projectionDeferred())return {applied:false,deferred:true};\n        const template=observedSnapshot();",
-       "        await records.settled();active();if(projectionDeferred())return {applied:false,deferred:true};\n        if(records.lazyStartup){await records.ensureProjectLoaded(localProjectId);active();}\n        const template=observedSnapshot();")
+# Insert targeted hydration at the actual snapshot boundary. The v2.28
+# no-change proof may execute before it; do not require the old adjacent text.
+change('sentlog/delta-sync-app-journal.js',
+       "        const template=observedSnapshot();",
+       "        if(records.lazyStartup){await records.ensureProjectLoaded(localProjectId);active();}\n"
+       "        const template=observedSnapshot();")
 
 cloud='sentlog/cloud-sync.js'
 change(cloud,"    try{\n      if(lp&&", "    try{\n      if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n      if(lp&&")
