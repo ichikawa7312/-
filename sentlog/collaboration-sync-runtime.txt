@@ -148,6 +148,16 @@ async function collaborationEnsureDevice(){
     collaborationAssertOwner(owner);
     if(row&&row.active!==true)throw Error('この端末登録は停止中です。「設定 → 登録端末」で再開してください。');
     if(!row){
+      // A missing localStorage device marker must never silently create a new
+      // server identity while this PWA still holds protected edit journals.
+      // A fresh PWA without bindings can register normally.
+      const savedBindings=window.SentlogRecords?.deltaJournal?.listBindingStatesSync?.();
+      if(!Array.isArray(savedBindings))
+        throw Object.assign(Error('端末内の変更履歴を安全に確認できないため、新規端末登録を中止しました。記録は保持しています。'),
+          {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
+      if(savedBindings.some(binding=>binding&&binding.phase!=='detached'))
+        throw Object.assign(Error('以前の端末登録に保存した記録があります。新しい端末IDは作成せず保護しました。端末登録の照合を確認してください。'),
+          {code:'COLLAB_DEVICE_BINDING_PROTECTED',retryable:false});
       id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',
         body:JSON.stringify({p_device_name:deviceName(),p_device_type:deviceType()})});
       collaborationAssertOwner(owner);if(typeof id==='string')id=id.replace(/^"|"$/g,'');
@@ -423,6 +433,16 @@ async function collaborationMetadataRound(ids,context){
     const previous=collaborationMetadataFailures.get(id);
     if(previous&&previous.retryAt>Date.now()&&!context.force){failed.add(id);defer(id,cp,previous.retryAt);continue;}
     try{
+      // Protected WAL is scoped to the registered owner/project/device.
+      // Never attempt a remote pull, edit replay or asset upload under a
+      // different registration. Preserve this project's files and edits.
+      const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);
+      if(protectedBinding&&(!cp||protectedBinding.scope?.ownerId!==context.owner||
+        protectedBinding.scope?.projectId!==cp.id||protectedBinding.scope?.deviceId!==deviceId)){
+        stage='端末登録の照合';
+        throw Object.assign(Error('以前の端末登録の変更履歴があります。この案件の同期だけを停止し、写真・損傷記録を保護しています。端末登録の照合を確認してください。'),
+          {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+      }
       if(lp){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}
       if(!cp&&lp){stage='案件の登録';cp=await collaborationEnsureProject(lp,context);context.assertCurrent();byLocal.set(id,cp);}
       if(!cp||!archive.canSync(cp,manual))continue;
