@@ -11,7 +11,7 @@ assert(start>=0&&end>start,'test the actual registration function');
 const registration=source.slice(start,end);
 const marker='const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);';
 const pos=source.indexOf(marker);
-const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos)].filter(i=>i>pos);
+const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos),source.indexOf('\n      // Fence protected scopes',pos)].filter(i=>i>pos);
 const stop=Math.min(...stopCandidates);
 assert(pos>0&&stop>pos,'test the actual project scope fence');
 const scopeGuard=source.slice(pos,stop);
