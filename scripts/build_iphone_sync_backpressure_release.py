@@ -35,6 +35,11 @@ assert "function legacyPhotoStorageCheck()" in read(photo)
 assert "SentlogSyncTraffic" in read(photo) and "legacyPhotoStorageCheck()" in read(photo)
 assert "syncTimer=setInterval(()=>{if(session&&navigator.onLine&&!document.hidden)syncNow()},15000);" in read(cloud)
 
+# Print only the public generated source shape if an upstream builder changed it.
+if " async function assetList(){\n  const out=[];let after='';" not in read(photo):
+    base=read(photo);ix=base.find('function assetList')
+    print('BUILD PHOTO INVENTORY SHAPE:',repr(base[max(0,ix-24):ix+1400]),flush=True)
+
 # The unbounded legacy recovery scans all global photo assets and every local
 # drawing on every pass. Restrict iPhone receive ONLY, retain the complete PC
 # provider scan. An ordered, validated cursor fairly visits EVERY asset over
