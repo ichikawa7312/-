@@ -20,7 +20,7 @@ NEW_URL='cloud-sync.js?v='+TOKEN
 
 html=REPORT.read_text(encoding='utf-8')
 assert 'sentlog-device-binding-recovery-v230' in html
-assert 'const DB=' in html and 'const CONTROL=' in html
+assert "const DB='surveyFieldNoteDB',CONTROL='sentlog_delta_control_v1'" in html
 assert "'readonly'" in html and "indexedDB.databases()" in html
 assert 'localStorage.getItem(' in html and "method:'GET'" in html
 assert all(bad not in html for bad in (
