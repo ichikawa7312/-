@@ -438,11 +438,19 @@ async function collaborationMetadataRound(ids,context){
       // Never attempt a remote pull, edit replay or asset upload under a
       // different registration. Preserve this project's files and edits.
       const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);
-      if(protectedBinding&&(!cp||protectedBinding.scope?.ownerId!==context.owner||
-        protectedBinding.scope?.projectId!==cp.id||protectedBinding.scope?.deviceId!==deviceId)){
+      if(protectedBinding){
         stage='端末登録の照合';
-        throw Object.assign(Error('以前の端末登録の変更履歴があります。この案件の同期だけを停止し、写真・損傷記録を保護しています。端末登録の照合を確認してください。'),
-          {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+        if(!cp||protectedBinding.scope?.ownerId!==context.owner||protectedBinding.scope?.projectId!==cp.id)
+          throw Object.assign(Error('保護済み変更履歴の利用者と案件が異なります。記録を保持して同期を中止しました。'),
+            {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+        if(protectedBinding.scope.deviceId!==deviceId){
+          // Only the complete, compiled delta runtime can authorize an
+          // old project device. Standalone/legacy builds stay fail-closed.
+          if(typeof sentlogAuthorizeScopedDevice!=='function')
+            throw Object.assign(Error('旧端末登録を確認する機能がありません。履歴を保持しています。'),
+              {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+          await sentlogAuthorizeScopedDevice(cp);context.assertCurrent();
+        }
       }
       if(!cp&&lp){stage='案件の登録';cp=await collaborationEnsureProject(lp,context);context.assertCurrent();byLocal.set(id,cp);}
       if(!cp||!archive.canSync(cp,manual))continue;
