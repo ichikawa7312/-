@@ -17,9 +17,9 @@ RUNTIME=ROOT/'sentlog/delta-sync-asset-runtime.js'
 TOKEN='20261129-ios-inventory-227'
 OLD_CACHE='sentlog-pwa-v268'
 NEW_CACHE='sentlog-pwa-v269'
-if 'function collaborationWithoutPhotoCaches(record)' not in SOURCE.read_text(encoding='utf-8'):
+if 'const source=record&&Array.isArray(record.photos)?' not in SOURCE.read_text(encoding='utf-8'):
     raise RuntimeError('Local-photo-cache sanitization helper was not built from source')
-if 'function collaborationWithoutPhotoCaches(record)' not in CLOUD.read_text(encoding='utf-8'):
+if 'const source=record&&Array.isArray(record.photos)?' not in CLOUD.read_text(encoding='utf-8'):
     raise RuntimeError('Actual compiled cloud-sync did not include sanitized photo snapshots')
 if 'client_key=in.' not in TRANSPORT.read_text(encoding='utf-8'):
     raise RuntimeError('Bounded transport is missing')
