@@ -89,7 +89,7 @@ replace(photo, "  if(s.expires_at&&s.expires_at*1000<Date.now()+5000)return;\n  
    const scope=JSON.stringify([s.user?.id||'',id]);
    if(photoAutoScope!==scope){photoAutoScope=scope;nextPhotoAutoAt=0;photoScanCursor='';photoScanOwner='';}
    if(document.getElementById('sentlogContinuousCamera')?.hidden===false)return;
-   if(!manual&&Date.now()<nextPhotoAutoAt)return;
+   if(manual!==true&&Date.now()<nextPhotoAutoAt)return;
    nextPhotoAutoAt=Date.now()+60000;
   }
   busy=true;""")
