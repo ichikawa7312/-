@@ -100,7 +100,7 @@ function fixture({userAgent=''}={}){
     if(!options.expectedRecords.every(([key,v])=>data.get(key)===v))return {applied:false};h.commits++;
     const ws=JSON.parse(data.get(WS));if(ws.projects.some(p=>p.id===cp.client_key))ws.projects=ws.projects.map(p=>p.id===cp.client_key?copy(snap.payload.project):p);else ws.projects.push(copy(snap.payload.project));
     const writes=[[WS,JSON.stringify(ws)],...snap.payload.drawings.map(d=>[DP+d.meta.id,JSON.stringify(d.state)]),...options.extraWrites];records.batch(writes);return {applied:true};}};
-  vm.createContext(context);vm.runInContext(fileHelpers+runtime+'\nprojectSnapshot=collaborationProjectSnapshot;this.testAPI={metadata:collaborationMetadataWorker,files:collaborationFileWorker,device:collaborationEnsureDevice,snapshot:collaborationProjectSnapshot,normalize:collaborationNormalizeStored,pull:collaborationPullProject,upsert:collaborationUpsert,photos:collaborationCollectPhotos,uploadHistorical:collaborationUploadPhoto,round:collaborationMetadataRound,sync:collaborationSyncNow,reset:collaborationSessionChanged};',context);
+  vm.createContext(context);vm.runInContext(fileHelpers+runtime+'\nprojectSnapshot=collaborationProjectSnapshot;this.testAPI={metadata:collaborationMetadataWorker,files:collaborationFileWorker,device:collaborationEnsureDevice,snapshot:collaborationProjectSnapshot,normalize:collaborationNormalizeStored,pull:collaborationPullProject,upsert:collaborationUpsert,photos:collaborationCollectPhotos,uploadHistorical:collaborationUploadPhoto,round:collaborationMetadataRound,sync:collaborationSyncNow,reset:collaborationSessionChanged,auditQueue:iphoneAuditRemainder};',context);
   h.context=context;h.api=context.testAPI;h.events=events;h.current={owner:'owner-a',assertCurrent(){if(context.session?.user?.id!=='owner-a')throw Object.assign(Error('owner'),{code:'COLLAB_ACCOUNT_CHANGED'});}};
   h.stop=()=>{h.api.metadata.stop();h.api.files.stop();};return h;
 }
@@ -508,13 +508,13 @@ test('iPhone idle startup serializes all projects and preserves each file pass',
   try{
     h.api.files.request(['*']);await h.time.tick(0);
     assert.deepEqual(h.fileCalls,['cloud-p1'],'first phone pass cannot scan three large projects together');
-    assert.equal(h.context.iphoneAuditRemainder.size,2,'two other projects remain explicitly queued');
+    assert.equal(h.api.auditQueue.size,2,'two other projects remain explicitly queued');
     await h.time.tick(1899);assert.deepEqual(h.fileCalls,['cloud-p1'],'task gap protects the startup UI');
     await h.time.tick(1);assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2']);
-    assert.equal(h.context.iphoneAuditRemainder.size,1);
+    assert.equal(h.api.auditQueue.size,1);
     await h.time.tick(1900);
     assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3'],'no project or file audit is skipped');
-    assert.equal(h.context.iphoneAuditRemainder.size,0);
+    assert.equal(h.api.auditQueue.size,0);
     assert.equal(h.api.files.pending.length,0);
     const idle=await h.api.sync();assert.equal(idle.started,false,'recent complete audit remains quiet');
   }finally{h.stop();}
@@ -525,10 +525,10 @@ test('iPhone manual scoped sync can preempt the paced background queue without l
     h.api.files.request(['*']);await h.time.tick(0);assert.deepEqual(h.fileCalls,['cloud-p1']);
     const manual=h.api.sync({force:true,projectIds:['p3']});await h.time.tick(0);await manual;
     assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p3'],'explicit work proceeds without background cooldown');
-    assert.equal(h.context.iphoneAuditRemainder.has('p3'),false,'manual result clears its duplicate');
+    assert.equal(h.api.auditQueue.has('p3'),false,'manual result clears its duplicate');
     await h.time.tick(1900);
     assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p3','cloud-p2'],'remaining project still receives photo/PDF pass');
-    assert.equal(h.context.iphoneAuditRemainder.size,0);
+    assert.equal(h.api.auditQueue.size,0);
   }finally{h.stop();}
 });
 test('iPad and PC retain the unmodified complete automatic project audit',async()=>{
@@ -537,7 +537,7 @@ test('iPad and PC retain the unmodified complete automatic project audit',async(
     try{
       h.api.files.request(['*']);await h.time.tick(0);
       assert.deepEqual(h.fileCalls,['cloud-p1','cloud-p2','cloud-p3']);
-      assert.equal(h.context.iphoneAuditRemainder.size,0);
+      assert.equal(h.api.auditQueue.size,0);
     }finally{h.stop();}
   }
 });
