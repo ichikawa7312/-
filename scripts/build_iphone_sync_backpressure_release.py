@@ -87,12 +87,10 @@ replace(photo,
     if(document.hidden)return {keys,projects};
     let state;""")
 replace(photo,
-    "  const refs=currentPhotoKeys().keys;
-  if(!refs.size){show('');return;}",
+    "  const refs=currentPhotoKeys().keys;\n  if(!refs.size){show('');return;}",
     "  // Only inspect local drawings referenced by the bounded server asset page.")
 replace(photo,
-    "  const assets=await assetList(active);
-  let pendingRequestsPromise=null;",
+    "  const assets=await assetList(active);\n  let pendingRequestsPromise=null;",
     """  const assets=await assetList(active);
   const targets=new Set(assets.map(a=>a.metadata?.drawing_id).filter(Boolean));
   const refs=(await currentPhotoKeys(targets)).keys;
