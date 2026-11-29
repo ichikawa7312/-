@@ -75,6 +75,9 @@ replace(photo,
     if(document.hidden)return {keys,projects};
     let state;""")
 replace(photo,"const refs=currentPhotoKeys().keys;","const refs=(await currentPhotoKeys()).keys;")
+# An already requested, still missing photo remains in the server queue.
+# Avoid re-requesting it once per minute for months of retained old data.
+replace(photo,"Date.now()-(lastRequested.get(a.id)||0)>25000","Date.now()-(lastRequested.get(a.id)||0)>600000")
 
 # Legacy recovery and peer relay are auxiliary to the main durable sync. Never
 # hammer them after focus/pageshow/peer notifications or while camera is open.
