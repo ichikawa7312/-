@@ -79,7 +79,7 @@ async function verifyMixedRoundBeforeNormalization(){
   const normalized=[],received=[],pushed=[],failures=new Map(),before=JSON.stringify([...bindings]);
   const env={
     syncing:true,iphoneAutoSync:false,session:{user:{id:OWNER}},
-    window:{SentlogRecords:{settled:async()=>{},assertSafe:()=>{},bindingStateFor:id=>bindings.get(id),evictProject:()=>{}}},
+    window:{SentlogRecords:{settled:async()=>{},assertSafe:()=>{},deltaJournal:{bindingStateFor:id=>bindings.get(id)},evictProject:()=>{}}},
     ensureSession:async()=>{},ensureDevice:async()=>CURRENT,
     collaborationRefreshArchive:async()=>{},collaborationProjects:async()=>clouds,
     workspace:()=>({projects}),archive:{includeLocal:()=>true,canSync:()=>true},
