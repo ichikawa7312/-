@@ -11,7 +11,8 @@ assert(start>=0&&end>start,'test the actual registration function');
 const registration=source.slice(start,end);
 const marker='const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);';
 const pos=source.indexOf(marker);
-const stop=source.indexOf('\n      if(!cp&&lp){stage=',pos);
+const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos)].filter(i=>i>pos);
+const stop=Math.min(...stopCandidates);
 assert(pos>0&&stop>pos,'test the actual project scope fence');
 const scopeGuard=source.slice(pos,stop);
 assert(source.includes("code:'COLLAB_DEVICE_BINDING_PROTECTED'"));
@@ -68,6 +69,42 @@ function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURR
   vm.runInNewContext('let stage=\'端末の記録確認\';'+scopeGuard,env,{timeout:1000});
 }
 
+async function verifyMixedRoundBeforeNormalization(){
+  const start=source.indexOf('async function collaborationMetadataRound(ids,context){');
+  const end=source.indexOf('\nfunction collaborationCollectPhotos(',start);
+  assert(start>=0&&end>start,'exercise the production metadata round');
+  const projects=Array.from({length:14},(_,i)=>({id:'local-'+i,name:'project-'+i}));
+  const clouds=projects.map((p,i)=>({id:'cloud-'+i,client_key:p.id,name:p.name,status:'active'}));
+  const bindings=new Map(clouds.map((p,i)=>[p.client_key,{phase:'active',scope:{ownerId:OWNER,projectId:p.id,deviceId:i<11?OLD:CURRENT}}]));
+  const normalized=[],received=[],pushed=[],failures=new Map(),before=JSON.stringify([...bindings]);
+  const env={
+    syncing:true,iphoneAutoSync:false,session:{user:{id:OWNER}},
+    window:{SentlogRecords:{settled:async()=>{},assertSafe:()=>{},bindingStateFor:id=>bindings.get(id),evictProject:()=>{}}},
+    ensureSession:async()=>{},ensureDevice:async()=>CURRENT,
+    collaborationRefreshArchive:async()=>{},collaborationProjects:async()=>clouds,
+    workspace:()=>({projects}),archive:{includeLocal:()=>true,canSync:()=>true},
+    collaborationManualProjects:new Map(),collaborationMetadataFailures:failures,collaborationFileFailures:new Map(),
+    iphoneAuditRemainder:new Set(),collaborationNormalizeStored:ids=>normalized.push(...ids),
+    collaborationCheckSharedState:async()=>{},
+    sentlogAuthorizeScopedDevice:async()=>{throw Object.assign(Error('historical identity quarantined'),{code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});},
+    collaborationPullProject:async cp=>{received.push(cp.client_key);return {changed:0,revision:1};},
+    collaborationUpsert:async(cp)=>{pushed.push(cp.client_key);return {skipped:true,revision:1};},
+    collaborationProjectFailure:(id,name,stage,error)=>({code:error.code,retryable:error.retryable,retryAt:Infinity}),
+    refreshMergePanel:()=>{}
+  };
+  vm.runInNewContext(source.slice(start,end)+';globalThis.round=collaborationMetadataRound;',env);
+  const result=await env.round(['*'],{owner:OWNER,force:true,assertCurrent:()=>{}});
+  const allowed=projects.slice(11).map(p=>p.id),blocked=projects.slice(0,11).map(p=>p.id);
+  assert.deepEqual(normalized,allowed,'protected projects must be fenced before any local record normalization');
+  assert.deepEqual(received,allowed,'protected projects must not be received');
+  assert.deepEqual(pushed,allowed,'protected projects must not be pushed');
+  assert.deepEqual(Array.from(result.failedIds),blocked);
+  assert.deepEqual(Array.from(result.readyIds),allowed);
+  assert.equal(JSON.stringify([...bindings]),before,'all 14 journal scopes are retained');
+  for(const id of blocked)assert.equal(failures.get(id)?.code,'COLLAB_PROJECT_BINDING_PROTECTED');
+  console.log('PASS: mixed 11/3 metadata round quarantines old IDs before local normalization, receive or upload; current projects proceed');
+}
+
 (async()=>{
   // The observed 11 old journal bindings must NOT authorize a fresh device.
   for(const options of [
@@ -109,5 +146,6 @@ function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURR
   scopeFixture({binding:saved(CURRENT)});
   scopeFixture({binding:null});
   console.log('PASS: mismatched owner/project/device is blocked before remote sync; current records proceed');
+  await verifyMixedRoundBeforeNormalization();
   console.log('PASS: all identity guards are read-only and leave WAL, original photos and device IDs unchanged');
 })().catch(error=>{console.error(error);process.exitCode=1;});
