@@ -16,6 +16,12 @@ const worker=fs.readFileSync('sentlog/sw.js','utf8');
 assert(cloud.includes("scopeLink.href='./device-scope-recovery.html'"),'app modal must keep users in their installed PWA storage');
 assert(cloud.includes('sentlogDeviceScopeShortcut'),'iPhone project screen must link before heavy sync restarts');
 const cloudRefs=[...index.matchAll(/cloud-sync\.js\?v=[A-Za-z0-9._-]+/g)].map(x=>x[0]);
+const earlyJournalFence=cloud.indexOf('const bindingBeforeHydration=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);');
+const lazyProjectHydration=cloud.indexOf('if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);');
+assert(earlyJournalFence>0&&lazyProjectHydration>earlyJournalFence,
+  'a mismatched old iPhone journal must be blocked before loading large project records');
+assert(cloud.slice(earlyJournalFence,lazyProjectHydration).includes("code:'COLLAB_PROJECT_BINDING_PROTECTED'"),
+  'early journal fence must retain a non-retryable data-preserving error');
 const expected=['cloud','sync.js'].join('-')+'?v='+['20261130','iphone','scope','restore','233'].join('-');
 assert.deepEqual(cloudRefs,[expected,expected],
   'loader preflight and module URL must match the same compiled version');
