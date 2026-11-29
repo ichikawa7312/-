@@ -91,7 +91,7 @@
   const mobile=/iPhone|iPad|iPod/.test(ua)||/Macintosh/.test(ua)&&Number(root.navigator?.maxTouchPoints)>1;
   const photoBatchLimit=mobile?(/iPad/.test(ua)||/Macintosh/.test(ua)?24:12):Infinity;
   const batchCursorKey='sentlogSharedPhotoBatchCursorV226:'+scope.ownerId+':'+scope.projectId+':'+scope.deviceId;
-  let batchCursor=0,verifiedToken=null,verifiedCatalog=null;
+  let batchCursor=0,verifiedToken=null;
   const verifiedRefs=new Map();
   if(mobile)try{const saved=Number(root.localStorage?.getItem(batchCursorKey));
     if(Number.isSafeInteger(saved)&&saved>=0)batchCursor=saved;}catch{}
@@ -184,21 +184,30 @@
       catch{} // Storage quota cannot invalidate or erase a photo.
     }
     if(descriptors.length){
-     try{assets=await transport.listPhotos(options);check();}
+     try{
+      // The file work is bounded on iOS; its network inventory must be too.
+      // A full-project asset scan here still loaded thousands of photo rows
+      // even when the actual batch processed only twelve photographs.
+      const clientKeys=descriptors.map(item=>'photo:'+item.drawingId+':'+item.photoId);
+      assets=await transport.listPhotos(mobile?{...options,clientKeys}:options);check();
+     }
      catch(e){check();if(globalFailure(e))throw e;issue(null,e);}
     }
     const byTarget=new Map();
-    if(mobile){
-      // A past verification cannot certify a changed source or catalog.
-      // This holds only small reference objects; never photo Blob bytes.
-      const catalog=JSON.stringify(assets.map(a=>[a.id,a.client_key,a.sha256,a.byte_size,a.mime_type,a.status]));
-      if(verifiedToken!==snapshotToken||verifiedCatalog!==catalog){
-        verifiedToken=snapshotToken;verifiedCatalog=catalog;verifiedRefs.clear();
-      }
+    if(mobile&&verifiedToken!==snapshotToken){
+      // The immutable record snapshot changed; never carry a previous
+      // version's receipt across different record histories.
+      verifiedToken=snapshotToken;verifiedRefs.clear();
     }
     for(const asset of assets){
      const ref=T.referenceFromAsset(asset,scope),id=target(ref);
-     insist(!byTarget.has(id),'ASSET_COLLISION','同じ共有写真に複数の登録があります。写真を保持して確認を待っています');byTarget.set(id,ref);
+     insist(!byTarget.has(id),'ASSET_COLLISION','同じ共有写真に複数の登録があります。写真を保持して確認を待っています');
+     if(mobile){
+      const prior=verifiedRefs.get(id);
+      if(prior&&(prior.assetId!==ref.assetId||prior.sha256!==ref.sha256||
+       prior.size!==ref.size||prior.mimeType!==ref.mimeType))verifiedRefs.delete(id);
+     }
+     byTarget.set(id,ref);
     }
     for(let index=0;index<descriptors.length;index++){
      const item=descriptors[index];currentItem=item;
