@@ -1,4 +1,4 @@
-"""v2.30: read-only iPhone saved-binding diagnostic, from the existing PWA scope.
+"""v2.31: read-only per-project iPhone saved-binding diagnostic, from the existing PWA scope.
 
 Run after the complete v2.29 build. Publish only new static source and a
 navigation link in the existing app. No Supabase changes, user-data writes,
@@ -12,14 +12,14 @@ INDEX=ROOT/'sentlog/index.html'
 CLOUD=ROOT/'sentlog/cloud-sync.js'
 SW=ROOT/'sentlog/sw.js'
 REPORT=ROOT/'sentlog/device-scope-recovery.html'
-TOKEN='20261129-device-scope-230'
+TOKEN='20261130-device-scope-details-231'
 OLD_CACHE='sentlog-pwa-v271'
-NEW_CACHE='sentlog-pwa-v272'
+NEW_CACHE='sentlog-pwa-v273'
 OLD_URL='cloud-sync.js?v=20261129-iphone-idle-budget-229'
 NEW_URL='cloud-sync.js?v='+TOKEN
 
 html=REPORT.read_text(encoding='utf-8')
-assert 'sentlog-device-binding-recovery-v230' in html
+assert 'sentlog-device-binding-recovery-v231' in html
 assert "const DB='surveyFieldNoteDB',CONTROL='sentlog_delta_control_v1'" in html
 assert "'readonly'" in html and "indexedDB.databases()" in html
 assert 'localStorage.getItem(' in html and "method:'GET'" in html
@@ -80,4 +80,4 @@ SW.write_text(worker,encoding='utf-8')
 for path,value in pending.items():path.write_text(value,encoding='utf-8')
 subprocess.run(['node','--check',str(CLOUD)],cwd=ROOT,check=True)
 subprocess.run(['node','tests/device_scope_diagnostics.test.cjs'],cwd=ROOT,check=True)
-print('PASS v2.30: in-PWA, strictly read-only registered-device diagnostic, exact cloud URL and versioned service worker')
+print('PASS v2.31: in-PWA, strictly read-only registered-device diagnostic, exact cloud URL and versioned service worker')

@@ -23,12 +23,12 @@ small{display:block;color:#667085;font-size:12px;line-height:1.5}
 <p>この画面は、iPhoneに残っている同期先情報を読み取り専用で調べます。写真・図面・損傷記録・未送信履歴を削除したり、共有先へ送ったりしません。</p>
 <button class="primary" id="inspect" type="button">この端末の保存先を確認</button>
 <div id="status" role="status" aria-live="polite">まだ確認していません。</div>
-<p><small>この段階では端末登録を変更しません。確認結果の画面をそのまま送ってください。</small></p>
+<p><small>案件ごとの端末IDは末尾6文字だけを表示します。登録ID・写真・損傷記録は変更しません。確認結果の画面をそのまま送ってください。</small></p>
 <a class="go" href="./">セントログに戻る</a>
-<small>別のログイン先・別案件のデータは移し替えません。端末IDが一致しないだけで、以前の登録が現在も有効な場合に限って切替候補を表示します。復旧後も未同期記録の反映完了は別途確認が必要です。</small>
+<small>これは保存時の端末IDを確認するだけの画面です。登録の変更・削除・共有先への送信はできません。結果を確認した後に復旧方法を判断します。未送信履歴や写真の完全性は、この照合だけでは確定しません。</small>
 </main>
 <script>
-/* sentlog-device-binding-recovery-v230: no user-data or cloud writes. */
+/* sentlog-device-binding-recovery-v231: read-only per-project binding inventory. */
 (function(){
 'use strict';
 const DB='surveyFieldNoteDB',CONTROL='sentlog_delta_control_v1';
@@ -114,11 +114,41 @@ async function inspect(){
  const owner=auth.user.id;
  if(bindings.some(b=>b.scope.ownerId!==owner))
   return {kind:'owner',message:'端末内に現在と別のログイン先で保護された記録があります。自動で共有先を変えることはできません。記録はそのまま保持します。'};
- const projects=await fetchRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,status&order=id.asc&limit=400',auth.access_token);
+ const projects=await fetchRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,name,status&order=id.asc&limit=400',auth.access_token);
  const byLocal=new Map(projects.map(row=>[row.client_key,row]));
  if(bindings.some(b=>{const cp=byLocal.get(b.localProjectId);return !cp||cp.id!==b.scope.projectId||cp.owner_id!==owner}))
   return {kind:'project',message:'端末の案件とクラウドの保存先が一致しない記録があります。別案件への上書きを防ぐため、自動修復は行いません。'};
- if(identifiers.size!==1)return {kind:'mixed',message:'複数の端末登録に紐づく記録があります。一括切替は危険なため行いません。'};
+ if(identifiers.size!==1){
+  const deviceIds=[...new Set([current,...identifiers])];
+  if(deviceIds.length>100)throw Error('保存時の端末登録が多いため、照合を安全に中止しました。');
+  const devices=[];
+  for(let i=0;i<deviceIds.length;i+=20){
+    const idList=deviceIds.slice(i,i+20).join(',');
+    const page=await fetchRows('/rest/v1/sentlog_devices?select=id,owner_id,active,device_type&id=in.('+idList+')',auth.access_token);
+    devices.push(...page);
+  }
+  // Show only the final six characters of each registration ID. Distinct
+  // bindings do not prove they came from this same physical iPhone.
+  const cloudDevices=new Map(devices.map(d=>[d.id,d]));
+  const simpleName=name=>String(name||'名称未設定').replace(/[\r\n\t]/g,' ').slice(0,36);
+  const display=bindings.slice().sort((a,b)=>{
+    const aa=(a.scope.deviceId===current?0:1),bb=(b.scope.deviceId===current?0:1);
+    return aa-bb||String(byLocal.get(a.localProjectId)?.name||a.localProjectId).localeCompare(String(byLocal.get(b.localProjectId)?.name||b.localProjectId),'ja');
+  }).slice(0,40).map(b=>{
+    const cp=byLocal.get(b.localProjectId),device=cloudDevices.get(b.scope.deviceId);
+    const state=b.scope.deviceId===current?'現在の登録':'別の登録';
+    const active=device?.owner_id===owner?(device.active===true?'有効':device.active===false?'停止':'状態不明'):'クラウド未確認';
+    const type=device?.owner_id===owner?({'iphone':'iPhone','ipad':'iPad','pc':'PC','browser':'ブラウザ'}[device.device_type]||'端末種別未確認'):'端末種別未確認';
+    return '・'+simpleName(cp?.name||b.localProjectId)+'：'+state+'（ID末尾'+b.scope.deviceId.slice(-6)+'／'+type+'／'+active+'）';
+  });
+  const hidden=bindings.length-display.length;
+  return {kind:'mixed',message:
+    '複数の端末登録に紐づく記録があります。案件ごとに保存時のIDを確認しました。\n'+
+    '現在の登録ID末尾：'+current.slice(-6)+'\n'+
+    '保存時の登録：'+identifiers.size+'種類／対象：'+bindings.length+'案件\n\n'+
+    display.join('\n')+(hidden?'\nほか'+hidden+'案件（省略）':'')+
+    '\n\n一括切替は危険なので行いません。写真・記録・端末IDは変更していません。画面を送ってください。'};
+ }
  if(oldId===current)return {kind:'matched',message:'端末内の同期先と現在の登録は一致しています。今回の原因は端末IDの相違ではない可能性があります。'};
  const rows=await fetchRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
  const old=rows.find(row=>row.id===oldId),now=rows.find(row=>row.id===current);
