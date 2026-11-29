@@ -151,7 +151,13 @@ async function collaborationEnsureDevice(){
       // A missing localStorage device marker must never silently create a new
       // server identity while this PWA still holds protected edit journals.
       // A fresh PWA without bindings can register normally.
-      const savedBindings=window.SentlogRecords?.deltaJournal?.listBindingStatesSync?.();
+      // The cached binding list is authoritative only after the journal
+      // database finished initializing. A login/startup race must not create
+      // a new identity while legacy WAL is still loading.
+      if(window.SentlogRecords?.ready!==true)
+        throw Object.assign(Error('端末内の保存履歴の読み込みが完了していません。新しい端末登録はせず記録を保持しました。'),
+          {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
+      const savedBindings=window.SentlogRecords.deltaJournal?.listBindingStatesSync?.();
       if(!Array.isArray(savedBindings))
         throw Object.assign(Error('端末内の変更履歴を安全に確認できないため、新規端末登録を中止しました。記録は保持しています。'),
           {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
@@ -422,8 +428,15 @@ async function collaborationMetadataRound(ids,context){
   // Only an unattended wildcard audit is paced. Manual/forced and explicitly
   // targeted multi-project operations retain their original completion contract.
   const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;
-  const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;
-  if(iphoneBackgroundWildcard)for(const id of candidates.slice(1))iphoneAuditRemainder.add(id);
+  // A project requiring an explicit repair must not be selected again every
+  // five seconds by the unattended audit. Keep its failure and WAL intact;
+  // another project may continue, and explicit scoped/forced sync can retry.
+  const permanent=(id)=>[collaborationMetadataFailures,collaborationFileFailures].some(map=>
+    map.get(id)?.retryAt===Infinity);
+  const auditCandidates=iphoneBackgroundWildcard?candidates.filter(id=>!permanent(id)):candidates;
+  if(iphoneBackgroundWildcard)for(const id of candidates)if(permanent(id))iphoneAuditRemainder.delete(id);
+  const roundCandidates=iphoneBackgroundWildcard?auditCandidates.slice(0,1):auditCandidates;
+  if(iphoneBackgroundWildcard)for(const id of auditCandidates.slice(1))iphoneAuditRemainder.add(id);
   const defer=(id,cp,retry)=>{deferred.add(id);if(cp)blocked.add(cp.id);retryById[id]=retry??Date.now()+800;};
   for(const id of roundCandidates){
     iphoneAuditRemainder.delete(id);

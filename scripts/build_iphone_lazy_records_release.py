@@ -160,18 +160,11 @@ change('sentlog/delta-sync-app-journal.js',
        "        const template=observedSnapshot();")
 
 cloud='sentlog/cloud-sync.js'
-# Fence the protected project before hydrating even one huge iPhone record.
-# Anchor to the delta normalization itself, not its adjacent try block:
-# the protected scope guard may be inserted ahead of the normalization
-# by another safety release. Both build orders must be accepted.
+# Keep legacy/delta project hydration lazy, after the existing early journal
+# scope guard in collaborationMetadataRound. The delta normalization
+# anchor is stable with or without the optional protection release.
 change(cloud,
     "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}",
-    "      const bindingBeforeHydration=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);\n"
-    "      if(bindingBeforeHydration&&(!cp||bindingBeforeHydration.scope?.ownerId!==context.owner||\n"
-    "        bindingBeforeHydration.scope?.projectId!==cp.id||bindingBeforeHydration.scope?.deviceId!==deviceId)){\n"
-    "        stage='端末登録の照合';\n"
-    "        throw Object.assign(Error('以前の端末登録の変更履歴を保護しました。端末登録の照合を確認してください。'),{code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});\n"
-    "      }\n"
     "      if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n"
     "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}")
 change(cloud,"      try{\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);",

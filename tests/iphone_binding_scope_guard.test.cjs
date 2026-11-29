@@ -26,7 +26,7 @@ const CURRENT='44444444-4444-4444-8444-444444444444';
 const NEW='66666666-6666-4666-8666-666666666666';
 const saved=(deviceId=OLD,phase='active')=>({phase,scope:{ownerId:OWNER,projectId:PROJECT,deviceId}});
 
-async function deviceFixture({localId=null,bindings=[],registered=false,hasJournal=true}={}){
+async function deviceFixture({localId=null,bindings=[],registered=false,hasJournal=true,ready=true}={}){
   let writes=0,posts=0,gets=0;
   const local={value:localId};
   const env={
@@ -41,7 +41,7 @@ async function deviceFixture({localId=null,bindings=[],registered=false,hasJourn
     deviceName:()=> 'iPhone セントログ',
     deviceType:()=> 'iphone',
     enc:encodeURIComponent,
-    window:{SentlogRecords:hasJournal?{deltaJournal:{listBindingStatesSync:()=>bindings}}:{},SentlogCollaborationDevice:null},
+    window:{SentlogRecords:hasJournal?{ready,deltaJournal:{listBindingStatesSync:()=>bindings}}:{},SentlogCollaborationDevice:null},
     localStorage:{
       getItem:()=>local.value,
       setItem:(key,value)=>{assert.equal(key,'sentlogCloudDeviceV1');writes++;local.value=value}
@@ -121,6 +121,12 @@ async function verifyMixedRoundBeforeNormalization(){
     assert.equal(fixture.stats().posts,0,'must not register another cloud device');
   }
   console.log('PASS: old, detached and mixed protected records never create a new registration');
+
+  const pendingStartup=await deviceFixture({localId:null,bindings:[],ready:false});
+  await assert.rejects(pendingStartup.run(),e=>e?.code==='COLLAB_DEVICE_BINDING_UNKNOWN');
+  assert.equal(pendingStartup.stats().writes,0);
+  assert.equal(pendingStartup.stats().posts,0);
+  console.log('PASS: incomplete journal startup never creates a replacement iPhone ID');
 
   const unknown=await deviceFixture({hasJournal:false,localId:null});
   await assert.rejects(unknown.run(),e=>e?.code==='COLLAB_DEVICE_BINDING_UNKNOWN');

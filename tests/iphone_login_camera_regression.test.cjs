@@ -23,7 +23,7 @@ const storage={getItem:key=>common.get(key)||null,setItem:(key,value)=>common.se
 let serial=Promise.resolve();
 const locks={request:async(name,fn)=>{safety.lockCalls++;const prior=serial,open=gate();serial=prior.then(()=>open.promise);await prior;try{return await fn()}finally{open.release();}}};
 function page(owner='owner-1'){
- const ctx={Promise,Error,Date,Map,window:{SentlogRecords:{deltaJournal:{listBindingStatesSync:()=>[]}}},navigator:{locks},session:{user:{id:owner}},localStorage:storage,DEVICE_KEY:'device',
+ const ctx={Promise,Error,Date,Map,window:{SentlogRecords:{ready:true,deltaJournal:{listBindingStatesSync:()=>[]}}},navigator:{locks},session:{user:{id:owner}},localStorage:storage,DEVICE_KEY:'device',
   ensureSession:async()=>{},enc:encodeURIComponent,deviceName:()=> 'iPhone セントログ',deviceType:()=> 'iphone',
   rest:async(path,options)=>{
     if(path.startsWith('/rest/v1/sentlog_devices?'))return common.get('device')?[{id:common.get('device'),active:true}]:[];
