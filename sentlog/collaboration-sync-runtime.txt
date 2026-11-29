@@ -433,6 +433,7 @@ async function collaborationMetadataRound(ids,context){
     const previous=collaborationMetadataFailures.get(id);
     if(previous&&previous.retryAt>Date.now()&&!context.force){failed.add(id);defer(id,cp,previous.retryAt);continue;}
     try{
+      if(lp){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}
       // Protected WAL is scoped to the registered owner/project/device.
       // Never attempt a remote pull, edit replay or asset upload under a
       // different registration. Preserve this project's files and edits.
@@ -443,7 +444,6 @@ async function collaborationMetadataRound(ids,context){
         throw Object.assign(Error('以前の端末登録の変更履歴があります。この案件の同期だけを停止し、写真・損傷記録を保護しています。端末登録の照合を確認してください。'),
           {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
       }
-      if(lp){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}
       if(!cp&&lp){stage='案件の登録';cp=await collaborationEnsureProject(lp,context);context.assertCurrent();byLocal.set(id,cp);}
       if(!cp||!archive.canSync(cp,manual))continue;
       stage='記録の受信';const read=await collaborationPullProject(cp,context);context.assertCurrent();changed+=read.changed;
