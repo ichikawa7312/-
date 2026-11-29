@@ -107,6 +107,27 @@ let collaborationDeviceCache=null,collaborationArchiveAt=0,collaborationProjects
 let collaborationQuietAuditUntil=0;
 const collaborationDeviceSeen=new Map(),collaborationManualProjects=new Map(),collaborationFileFailures=new Map(),collaborationMetadataFailures=new Map();
 const collaborationFilePreparation=new Set(),collaborationForcedProjects=new Set();
+// iPhone automatic sync must never hydrate every historical project in one
+// JS task. Queue only project IDs; do not cache photos, raw drawing JSON,
+// snapshots or original bytes. All skipped IDs remain eligible for file sync.
+const iphoneAutoSync=/iPhone|iPod/i.test(String(navigator.userAgent||''));
+const iphoneAuditRemainder=new Set();
+let iphoneAuditTimer=null;
+function scheduleIphoneAuditContinuation(){
+  if(!iphoneAutoSync||iphoneAuditTimer!==null||!iphoneAuditRemainder.size||!collaborationAvailable())return;
+  const owner=session?.user?.id;
+  iphoneAuditTimer=setTimeout(()=>{
+    iphoneAuditTimer=null;
+    if(owner!==session?.user?.id||!collaborationAvailable())return;
+    // File worker serializes metadata, PDF and photo transfer. The next
+    // project starts only after the prior file pass ended plus a task gap.
+    const id=iphoneAuditRemainder.values().next().value;
+    if(!id)return;
+    iphoneAuditRemainder.delete(id);
+    collaborationFileWorker.request([id],{delay:100});
+  },1800);
+}
+
 function collaborationAssertOwner(owner){
   if(!owner||owner!==session?.user?.id)throw Object.assign(Error('ログインが変更されました。新しいログインで再確認してください。'),{code:'COLLAB_ACCOUNT_CHANGED'});
 }
@@ -386,8 +407,13 @@ async function collaborationMetadataRound(ids,context){
     ...cps.filter(cp=>cp.client_key&&archive.canSync(cp,collaborationManualProjects.get(cp.client_key)||null)).map(cp=>cp.client_key)])];
   if(ids.includes('*'))for(const map of [collaborationMetadataFailures,collaborationFileFailures])for(const id of map.keys())if(id!=='*'&&!candidates.includes(id))map.delete(id);
   const blocked=new Set(),deferred=new Set(),failed=new Set(),ready=new Set(),needsFiles=new Set(),revisions={},retryById={};let changed=0,uploaded=0,recoveringFiles=0;
+  // A complete audit still visits every candidate. Only the iPhone divides
+  // its metadata and file pass into one-project serial transactions.
+  const roundCandidates=iphoneAutoSync?candidates.slice(0,1):candidates;
+  if(iphoneAutoSync)for(const id of candidates.slice(1))iphoneAuditRemainder.add(id);
   const defer=(id,cp,retry)=>{deferred.add(id);if(cp)blocked.add(cp.id);retryById[id]=retry??Date.now()+800;};
-  for(const id of candidates){
+  for(const id of roundCandidates){
+    iphoneAuditRemainder.delete(id);
     let cp=byLocal.get(id),lp=workspace().projects.find(p=>p.id===id),stage='端末の記録確認';
     const manual=collaborationManualProjects.get(id)||null;
     if(cp&&!archive.canSync(cp,manual))continue;
@@ -426,9 +452,13 @@ async function collaborationMetadataRound(ids,context){
     }finally{window.SentlogRecords?.evictProject?.(id);}
   }
   for(const id of needsFiles)if(!collaborationFilePreparation.has('*')&&!collaborationFilePreparation.has(id))collaborationFileWorker.request([id]);
+  // Realtime-only metadata rounds have no parent file worker to continue the
+  // paced queue. For normal audits, the file worker schedules continuation.
+  if(iphoneAutoSync&&!collaborationFileWorker.running)scheduleIphoneAuditContinuation();
   if(!syncing){
     const finishCycle=cycle===null?syncStatus.begin():cycle;
-    const pending=deferred.size||collaborationFilesOutstanding()||collaborationMetadataWorker.pending.length;
+    const pending=deferred.size||collaborationFilesOutstanding()||collaborationMetadataWorker.pending.length||
+      iphoneAuditRemainder.size||iphoneAuditTimer!==null;
     syncStatus.finish(finishCycle,collaborationMetadataFailures.size||collaborationFileFailures.size?{level:'error',label:'一部の案件を要確認',message:collaborationFailureMessage()+' 他の案件の同期は続行します。'}:recoveringFiles?{level:'pending',label:'写真・図面の受信中',message:'不足している写真・図面を受信しています（残り'+recoveringFiles+'件）。保存済みの記録を保持して同期を続けます。'}:pending?{level:'pending',label:deferred.size?'記録の反映待ち':'ファイル同期待ち',message:deferred.size?'編集中の内容を保護し、受信した記録を再確認しています。':'記録の更新を確認しました。図面・写真の送受信は続いています。'}:
       {level:'ok',message:changed||uploaded?'記録の更新を確認しました。':'共有記録に新しい変更はありません。'});
   }
@@ -520,10 +550,20 @@ async function collaborationFileRound(ids,context){
     syncErrorNotBefore=Math.max(0,...[...collaborationFileFailures.values()].map(e=>e.retryAt));
     if(collaborationMetadataFailures.size||collaborationFileFailures.size)syncStatus.finish(cycle,{level:'error',label:'一部の案件を要確認',message:collaborationFailureMessage()+' 他の案件の同期は続行します。'});
     else if(metadata.recoveringFiles)syncStatus.finish(cycle,{level:'pending',label:'写真・図面の受信中',message:'不足している写真・図面を受信しています（残り'+metadata.recoveringFiles+'件）。保存済みの記録を保持して同期を続けます。'});
-    else if(deferred.size||collaborationMetadataWorker.running||collaborationMetadataWorker.pending.length||collaborationFileWorker.pending.length)syncStatus.finish(cycle,{level:'pending',label:'一部反映待ち',message:'記録を保持して再確認しています。図面・写真の送受信が残っています。'});
+    else if(deferred.size||collaborationMetadataWorker.running||collaborationMetadataWorker.pending.length||
+      collaborationFileWorker.pending.length||iphoneAuditRemainder.size||iphoneAuditTimer!==null)syncStatus.finish(cycle,{level:'pending',label:'一部反映待ち',message:'記録を保持して再確認しています。図面・写真の送受信が残っています。'});
     else syncStatus.finish(cycle,{level:'ok',message:files||uploaded?'記録と図面・写真の送受信を確認しました。':'記録と図面・写真に新しい変更はありません。'});
     return {deferredIds:[...deferred],failedIds:[...failed],retryById,files,uploaded};
-  }finally{syncing=false;collaborationAssetOwner='';refreshMergePanel();editSync.wake();}
+  }finally{
+    syncing=false;collaborationAssetOwner='';refreshMergePanel();editSync.wake();
+    // Wait until this project's PDF/photo round truly ends, then schedule the
+    // next one; browser garbage collection gets a task boundary between them.
+    scheduleIphoneAuditContinuation();
+    if(iphoneAutoSync&&!iphoneAuditRemainder.size&&iphoneAuditTimer===null&&
+       !collaborationMetadataWorker.pending.length&&!collaborationFileWorker.pending.length&&
+       !collaborationMetadataFailures.size&&!collaborationFileFailures.size)
+      collaborationQuietAuditUntil=Date.now()+90000;
+  }
 }
 const collaborationMetadataWorker=createCollaborationWorker({run:collaborationMetadataRound,enabled:collaborationAvailable,owner:()=>session?.user?.id||'',mergeResults:collaborationMergeRounds,
   onError:error=>{if(syncing)return;const cycle=syncStatus.begin();syncStatus.finish(cycle,{level:'error',label:'記録を要確認',message:'記録の同期は完了していません。'+(error?.message||error)});}});
@@ -538,6 +578,9 @@ async function collaborationSyncNow(options={}){
   // presses still have their own immediate paths. Only *unchanged* periodic
   // full-file audits are reduced; the database is not a 15-second file counter.
   const quietAudit=ids.length===1&&ids[0]==='*'&&!options.force&&!options.manualProject&&!options.projectIds;
+  // Reconnect/startup events cannot restart an already-paced iPhone full audit.
+  if(quietAudit&&iphoneAutoSync&&(iphoneAuditRemainder.size||iphoneAuditTimer!==null))
+    return {started:false,reason:'iphone-audit-in-progress'};
   const hasOutstanding=collaborationMetadataFailures.size||collaborationFileFailures.size||
     collaborationMetadataWorker.pending.length||collaborationFileWorker.pending.length;
   if(quietAudit&&!hasOutstanding&&Date.now()<collaborationQuietAuditUntil)
@@ -563,7 +606,8 @@ async function collaborationSyncNow(options={}){
 }
 function collaborationSessionChanged(){
   collaborationDeviceCache=null;collaborationArchiveAt=0;collaborationProjectsAt=0;collaborationDeviceSeen.clear();
-  collaborationManualProjects.clear();collaborationFileFailures.clear();collaborationMetadataFailures.clear();collaborationFilePreparation.clear();collaborationForcedProjects.clear();syncErrorNotBefore=0;syncNotBefore=0;collaborationQuietAuditUntil=0;
+  collaborationManualProjects.clear();collaborationFileFailures.clear();collaborationMetadataFailures.clear();collaborationFilePreparation.clear();collaborationForcedProjects.clear();
+  iphoneAuditRemainder.clear();if(iphoneAuditTimer!==null)clearTimeout(iphoneAuditTimer);iphoneAuditTimer=null;syncErrorNotBefore=0;syncNotBefore=0;collaborationQuietAuditUntil=0;
   delete window.SentlogCollaborationDevice;collaborationMetadataWorker.reset();collaborationFileWorker.reset();collaborationChannel?.wake();
 }
 function collaborationWake(){collaborationMetadataWorker.wake();collaborationFileWorker.wake();collaborationChannel?.wake();}
