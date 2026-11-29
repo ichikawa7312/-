@@ -422,8 +422,15 @@ async function collaborationMetadataRound(ids,context){
   // Only an unattended wildcard audit is paced. Manual/forced and explicitly
   // targeted multi-project operations retain their original completion contract.
   const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;
-  const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;
-  if(iphoneBackgroundWildcard)for(const id of candidates.slice(1))iphoneAuditRemainder.add(id);
+  // A project requiring an explicit repair must not be selected again every
+  // five seconds by the unattended audit. Keep its failure and WAL intact;
+  // another project may continue, and explicit scoped/forced sync can retry.
+  const permanent=(id)=>[collaborationMetadataFailures,collaborationFileFailures].some(map=>
+    map.get(id)?.retryAt===Infinity);
+  const auditCandidates=iphoneBackgroundWildcard?candidates.filter(id=>!permanent(id)):candidates;
+  if(iphoneBackgroundWildcard)for(const id of candidates)if(permanent(id))iphoneAuditRemainder.delete(id);
+  const roundCandidates=iphoneBackgroundWildcard?auditCandidates.slice(0,1):auditCandidates;
+  if(iphoneBackgroundWildcard)for(const id of auditCandidates.slice(1))iphoneAuditRemainder.add(id);
   const defer=(id,cp,retry)=>{deferred.add(id);if(cp)blocked.add(cp.id);retryById[id]=retry??Date.now()+800;};
   for(const id of roundCandidates){
     iphoneAuditRemainder.delete(id);
