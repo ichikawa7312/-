@@ -130,7 +130,7 @@ async function inspect(){
   // Show only the final six characters of each registration ID. Distinct
   // bindings do not prove they came from this same physical iPhone.
   const cloudDevices=new Map(devices.map(d=>[d.id,d]));
-  const simpleName=name=>String(name||'名称未設定').replace(/[\\r\\n\\t]/g,' ').slice(0,36);
+  const simpleName=name=>String(name||'名称未設定').replace(/[\r\n\t]/g,' ').slice(0,36);
   const display=bindings.slice().sort((a,b)=>{
     const aa=(a.scope.deviceId===current?0:1),bb=(b.scope.deviceId===current?0:1);
     return aa-bb||String(byLocal.get(a.localProjectId)?.name||a.localProjectId).localeCompare(String(byLocal.get(b.localProjectId)?.name||b.localProjectId),'ja');
@@ -142,11 +142,11 @@ async function inspect(){
   });
   const hidden=bindings.length-display.length;
   return {kind:'mixed',message:
-    '複数の端末登録に紐づく記録があります。案件ごとに保存時のIDを確認しました。\\n'+
-    '現在の登録ID末尾：'+current.slice(-6)+'\\n'+
-    '保存時の登録：'+identifiers.size+'種類／対象：'+bindings.length+'案件\\n\\n'+
-    display.join('\\n')+(hidden?'\\nほか'+hidden+'案件（省略）':'')+
-    '\\n\\n一括切替は危険なので行いません。写真・記録・端末IDは変更していません。画面を送ってください。'};
+    '複数の端末登録に紐づく記録があります。案件ごとに保存時のIDを確認しました。\n'+
+    '現在の登録ID末尾：'+current.slice(-6)+'\n'+
+    '保存時の登録：'+identifiers.size+'種類／対象：'+bindings.length+'案件\n\n'+
+    display.join('\n')+(hidden?'\nほか'+hidden+'案件（省略）':'')+
+    '\n\n一括切替は危険なので行いません。写真・記録・端末IDは変更していません。画面を送ってください。'};
  }
  if(oldId===current)return {kind:'matched',message:'端末内の同期先と現在の登録は一致しています。今回の原因は端末IDの相違ではない可能性があります。'};
  const rows=await fetchRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
