@@ -23,8 +23,7 @@ small{display:block;color:#667085;font-size:12px;line-height:1.5}
 <p>この画面は、iPhoneに残っている同期先情報を読み取り専用で調べます。写真・図面・損傷記録・未送信履歴を削除したり、共有先へ送ったりしません。</p>
 <button class="primary" id="inspect" type="button">この端末の保存先を確認</button>
 <div id="status" role="status" aria-live="polite">まだ確認していません。</div>
-<button class="primary" id="restore" type="button" hidden>以前の端末登録で同期を再開する</button>
-<button id="undo" type="button" hidden>端末登録の切替を取り消す</button>
+<p><small>この段階では端末登録を変更しません。確認結果の画面をそのまま送ってください。</small></p>
 <a class="go" href="./">セントログに戻る</a>
 <small>別のログイン先・別案件のデータは移し替えません。端末IDが一致しないだけで、以前の登録が現在も有効な場合に限って切替候補を表示します。復旧後も未同期記録の反映完了は別途確認が必要です。</small>
 </main>
@@ -34,12 +33,11 @@ small{display:block;color:#667085;font-size:12px;line-height:1.5}
 'use strict';
 const DB='surveyFieldNoteDB',CONTROL='sentlog_delta_control_v1';
 const SESSION='sentlogCloudSessionV1',DEVICE='sentlogCloudDeviceV1';
-const UNDO='sentlogDeviceRecoveryPreviousV230';
 const API='https://wiulvaqixphuobdielyy.supabase.co';
 const PUBLIC='sb_publishable_4pCeFn-wPsEYzFLhCMCINw_VEUfxz0-';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const $=id=>document.getElementById(id);
-let processing=false,plan=null;
+let processing=false;
 function show(message,level='normal'){$('status').textContent=message;$('status').dataset.level=level;}
 function safeJson(key){try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null;}}
 function session(){
@@ -127,51 +125,17 @@ async function inspect(){
  if(Number.isFinite(last)&&last>Date.now()-5*60*1000)
    return {kind:'recent',message:'以前の登録が直近5分以内に使われています。別端末との重複を避けるため、自動切替はできません。'};
  return {kind:'ready',owner,current,oldId,count:bindings.length,
-  message:'以前の端末登録と現在の登録が異なることを確認しました。\nログイン先と案件の共有先は一致し、以前の端末登録も有効です。\n対象：'+bindings.length+'案件。\n「以前の端末登録で同期を再開する」を押すと、登録IDのみを戻します。記録・写真・図面は変更しません。'};
+  message:'以前の端末登録と現在の登録が異なることを確認しました。\nログイン先と案件の共有先は一致し、以前の端末登録も有効です。\n対象：'+bindings.length+'案件。\n以前のID末尾：'+oldId.slice(-6)+' ／ 現在のID末尾：'+current.slice(-6)+'\n端末IDはまだ変更していません。この結果を共有してください。'};
 }
 async function runCheck(){
- if(processing)return;processing=true;plan=null;$('restore').hidden=true;$('inspect').disabled=true;
+ if(processing)return;processing=true;$('inspect').disabled=true;
  show('端末内の保存先と登録情報を照合しています…');
- try{const result=await inspect();plan=result.kind==='ready'?result:null;
+ try{const result=await inspect();
   show(result.message,result.kind==='ready'?'ready':result.kind==='matched'?'normal':'error');
-  $('restore').hidden=!plan;
  }catch(error){show(error?.message||'照合に失敗しました。保存内容は変更していません。','error')}
- finally{processing=false;$('inspect').disabled=false;refreshUndo();}
-}
-async function restore(){
- if(processing||!plan)return;processing=true;$('restore').disabled=true;
- try{
-   const latest=await inspect();
-   if(latest.kind!=='ready'||latest.current!==plan.current||latest.oldId!==plan.oldId||latest.owner!==plan.owner)
-    throw Error('確認中に登録情報が変わりました。切替せず再確認してください。');
-   if(!confirm('このiPhoneで以前利用していた端末登録に戻します。\n登録IDだけを戻し、写真・PDF・損傷記録・未送信履歴・クラウドデータは変更しません。\n別の端末でその登録を使用していないことを確認しましたか？'))return;
-   if(localStorage.getItem(DEVICE)!==latest.current||session().user.id!==latest.owner)
-     throw Error('確認後に端末またはログインが変わりました。切替を止めました。');
-   localStorage.setItem(UNDO,JSON.stringify({owner:latest.owner,previous:latest.current,restored:latest.oldId,at:Date.now()}));
-   localStorage.setItem(DEVICE,latest.oldId);
-   if(localStorage.getItem(DEVICE)!==latest.oldId)throw Error('端末登録IDの保存を確認できません。');
-   plan=null;$('restore').hidden=true;
-   show('以前の端末登録に切り替えました。\n保存済みの写真・図面・損傷記録・未送信履歴には触れていません。\n「セントログに戻る」を押し、同期画面で反映状況を確認してください。','ready');
- }catch(error){show(error?.message||'切替を確認できませんでした。','error')}
- finally{processing=false;$('restore').disabled=false;refreshUndo();}
-}
-function refreshUndo(){
- const entry=safeJson(UNDO),auth=safeJson(SESSION);
- $('undo').hidden=!(entry&&entry.owner===auth?.user?.id&&entry.restored===localStorage.getItem(DEVICE)&&
-   UUID.test(String(entry.previous||''))&&Date.now()-entry.at<24*3600*1000);
-}
-function undo(){
- const entry=safeJson(UNDO),auth=safeJson(SESSION);
- if(!entry||entry.owner!==auth?.user?.id||entry.restored!==localStorage.getItem(DEVICE)||!UUID.test(String(entry.previous||'')))return;
- if(!confirm('端末登録IDだけを直前の登録に戻しますか？'))return;
- localStorage.setItem(DEVICE,entry.previous);
- show('端末登録を直前の状態に戻しました。写真・図面・損傷記録は変更していません。','ready');
- refreshUndo();$('restore').hidden=true;plan=null;
+ finally{processing=false;$('inspect').disabled=false;}
 }
 $('inspect').addEventListener('click',runCheck);
-$('restore').addEventListener('click',restore);
-$('undo').addEventListener('click',undo);
-refreshUndo();
 })();
 </script>
 </body>
