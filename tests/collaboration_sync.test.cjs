@@ -519,6 +519,23 @@ test('iPhone idle startup serializes all projects and preserves each file pass',
     const idle=await h.api.sync();assert.equal(idle.started,false,'recent complete audit remains quiet');
   }finally{h.stop();}
 });
+test('iPhone unattended audit skips permanently quarantined old projects and syncs newer work',async()=>{
+  for(const kind of ['metadata','files']){
+    const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});
+    const failures=vm.runInContext('({metadata:collaborationMetadataFailures,files:collaborationFileFailures})',h.context);
+    const original=h.data.get(DP+'d1'),marker={retryable:false,retryAt:Infinity,code:'COLLAB_PROJECT_BINDING_PROTECTED',message:'旧記録を保護'};
+    failures[kind].set('p1',marker);
+    try{
+      h.api.files.request(['*']);await h.time.tick(0);
+      assert.deepEqual(h.fileCalls,['cloud-p2'],kind+': unrelated work may proceed without old project file loads');
+      assert.equal(h.api.auditQueue.has('p1'),false,'old project must not be queued for unattended retry');
+      assert.equal(failures[kind].get('p1'),marker,'original diagnostic failure remains visible');
+      assert.equal(h.data.get(DP+'d1'),original,'old project records remain byte-identical');
+      await h.time.tick(5000);
+      assert.equal(h.fileCalls.includes('cloud-p1'),false,'repeating startup audit does not hydrate old project');
+    }finally{h.stop();}
+  }
+});
 test('iPhone manual scoped sync can preempt the paced background queue without losing it',async()=>{
   const h=fixture({userAgent:'iPhone'});addFixtureProject(h,'p2',{existing:true});addFixtureProject(h,'p3',{existing:true});
   try{
