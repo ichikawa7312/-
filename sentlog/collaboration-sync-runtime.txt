@@ -151,7 +151,13 @@ async function collaborationEnsureDevice(){
       // A missing localStorage device marker must never silently create a new
       // server identity while this PWA still holds protected edit journals.
       // A fresh PWA without bindings can register normally.
-      const savedBindings=window.SentlogRecords?.deltaJournal?.listBindingStatesSync?.();
+      // The cached binding list is authoritative only after the journal
+      // database finished initializing. A login/startup race must not create
+      // a new identity while legacy WAL is still loading.
+      if(window.SentlogRecords?.ready!==true)
+        throw Object.assign(Error('端末内の保存履歴の読み込みが完了していません。新しい端末登録はせず記録を保持しました。'),
+          {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
+      const savedBindings=window.SentlogRecords.deltaJournal?.listBindingStatesSync?.();
       if(!Array.isArray(savedBindings))
         throw Object.assign(Error('端末内の変更履歴を安全に確認できないため、新規端末登録を中止しました。記録は保持しています。'),
           {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
