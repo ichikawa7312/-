@@ -281,7 +281,20 @@
       await store.write(clone(next));active();state=next;snapshotToken=Object.freeze({});
     }
     function emit(fn,value){if(closed)return;try{fn(value);}catch{/* UI observers cannot undo a committed save. */}}
-    function conflictCount(){return state?Object.values(state.records).reduce((n,r)=>n+C.view(r).conflicts.length,0):0;}
+    // A no-change reconciliation runs every minute on an iPhone. C.view()
+    // materializes potentially long revision graphs: running it twice per
+    // status and again on every empty poll creates avoidable memory peaks.
+    // The immutable replica snapshotToken changes ONLY after a durable write.
+    // Cache the scalar count for that exact token, never the full state.
+    let conflictToken=null,conflictTotal=0;
+    function conflictCount(){
+      if(!state)return 0;
+      if(conflictToken!==snapshotToken){
+        const count=Object.values(state.records).reduce((n,r)=>n+C.view(r).conflicts.length,0);
+        conflictTotal=count;conflictToken=snapshotToken;
+      }
+      return conflictTotal;
+    }
     function blockedCount(){return state?.blockedOutbox?.length||0;}
     function status(level,description){emit(onStatus,{scope:clone(scope),snapshotToken,level,message:description,pending:state?.outbox?.length||0,
       pendingEvents:state?.outbox?.reduce((n,e)=>n+eventsOf(e).length,0)||0,

@@ -20,6 +20,26 @@
       'JOURNAL_CONFIG','変更履歴を再開する保存先と共有先を確認できません');
     const ownBridge=!bridge;bridge=bridge||B.createBridge({replica,scope,localProjectId,currentScope,metadata});
     let closed=false,flight=null,projectFlight=null,lastClaim=null,acknowledged=0;
+    // A full iPhone project reconstruction may deep-copy thousands of record
+    // revisions. Reuse ONLY a successfully applied exact replica+raw-record
+    // projection, and invalidate it for every new local or remote edit.
+    const ua=String(root.navigator?.userAgent||'');
+    const mobile=/iPhone|iPad|iPod/.test(ua)||/Macintosh/.test(ua)&&Number(root.navigator?.maxTouchPoints)>1;
+    let confirmedProjection=null;
+    function recordRevision(){
+      // This monotonic counter advances on every durable editor record
+      // transaction including projection/restore; it retains no record text.
+      const value=records?.recordRevision;
+      return Number.isSafeInteger(value)&&value>=0?value:null;
+    }
+    function projectionStillCurrent(){
+      const rev=recordRevision();
+      return !!(mobile&&confirmedProjection&&rev!==null&&
+        !records.pending&&!records.recordPending&&
+        rev===confirmedProjection.revision&&
+        (bindingState()?.ackedSeq||0)===confirmedProjection.ackedSeq&&
+        replica.isSnapshotCurrent(confirmedProjection.token));
+    }
     let view={phase:'idle',pendingIntents:0,acknowledged:0,lastError:null,deferred:false};
     function active(){insist(!closed,'JOURNAL_CLOSED','この案件の保存接続は終了しています');
       insist(sameScope(scope,currentScope()),'JOURNAL_SCOPE','利用者・案件・端末が切り替わりました');
@@ -39,6 +59,11 @@
       if(projectionDeferred())return {applied:false,deferred:true};
       projectFlight=(async()=>{
         await records.settled();active();if(projectionDeferred())return {applied:false,deferred:true};
+        if(projectionStillCurrent()){
+          // No new durable editor input, changed remote state or WAL replay:
+          // do not deep-clone the full project and replica a second time.
+          status({deferred:false});return {applied:true,unchanged:true};
+        }
         const template=observedSnapshot();
         const keys=new Set([WS,...template.project.drawings.map(d=>DRAW+d.id)]),expectedRecords=[...keys].map(k=>[k,records.getItem(k)]);
         const before=await replica.snapshotWithStatus();active();
@@ -58,7 +83,15 @@
           const writes=[[WS,JSON.stringify(workspace)],...projection.drawings.map(d=>[DRAW+d.meta.id,JSON.stringify(d.state)])];
           result=await journal.applyProjection({...context,writes});
         }
-        active();status({deferred:result?.applied!==true});return result||{applied:false,deferred:true};
+        active();
+        if(mobile&&result?.applied===true&&!records.pending&&!records.recordPending&&
+           recordRevision()!==null&&replica.isSnapshotCurrent(before.snapshotToken)){
+          // Keep only numeric and tiny proof fields. Never retain an entire
+          // drawing string after the lazy record store evicts the project.
+          confirmedProjection={token:before.snapshotToken,
+            revision:recordRevision(),ackedSeq:bindingState()?.ackedSeq||0};
+        }else confirmedProjection=null;
+        status({deferred:result?.applied!==true});return result||{applied:false,deferred:true};
       })();
       try{return await projectFlight;}finally{projectFlight=null;}
     }
@@ -135,7 +168,7 @@
       })();
       flight=flight.finally(()=>{flight=null;});return flight;
     }
-    return {drain,project,status,getScope:()=>copy(scope),close(){closed=true;if(ownBridge)bridge.close();status({phase:'closed'});}};
+    return {drain,project,status,getScope:()=>copy(scope),close(){closed=true;confirmedProjection=null;if(ownBridge)bridge.close();status({phase:'closed'});}};
   }
   const api={version:1,createController};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogDeltaAppJournal=api;

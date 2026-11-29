@@ -351,6 +351,8 @@ jobs:
           node tests/iphone_delta_photo_batch.test.cjs
           python3 scripts/build_ios_memory_inventory_release.py
           node tests/ios_targeted_inventory_and_photo_clone.test.cjs
+          python3 scripts/build_ios_projection_memory_release.py
+          node tests/ios_projection_nochange_memory.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:

@@ -1,0 +1,30 @@
+name: iOS verified unchanged delta projection memory (quick)
+on:
+  pull_request:
+    paths:
+      - 'sentlog/delta-sync-app-journal.js'
+      - 'sentlog/record-store.js'
+      - 'sentlog/delta-sync-core.js'
+      - 'tests/ios_projection_nochange_memory.test.cjs'
+      - 'tests/delta_conflict_cache_memory.test.cjs'
+      - '.github/workflows/ios-projection-memory-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify the real durable journal's no-op projection safety
+        run: |
+          node --check sentlog/delta-sync-app-journal.js
+          node --check sentlog/record-store.js
+          node --check sentlog/delta-sync-core.js
+          node tests/ios_projection_nochange_memory.test.cjs
+          node tests/delta_conflict_cache_memory.test.cjs
