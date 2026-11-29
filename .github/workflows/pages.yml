@@ -357,6 +357,7 @@ jobs:
           node tests/collaboration_sync.test.cjs
           python3 scripts/build_device_scope_diagnostics_release.py
           node tests/device_scope_diagnostics.test.cjs
+          node tests/iphone_binding_scope_guard.test.cjs
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
