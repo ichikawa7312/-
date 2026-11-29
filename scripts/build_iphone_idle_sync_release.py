@@ -32,12 +32,12 @@ cloud=CLOUD.read_text(encoding='utf-8')
 if any(marker not in source or marker not in cloud for marker in required):
     raise RuntimeError('The tested iPhone paced synchronization source was not compiled')
 index=INDEX.read_text(encoding='utf-8')
-versions=re.findall(r'cloud-sync\\.js\\?v=([A-Za-z0-9._-]+)',index)
+versions=re.findall(r'cloud-sync\.js\?v=([A-Za-z0-9._-]+)',index)
 if len(versions)!=2 or len(set(versions))!=1:
     raise RuntimeError('Cloud loader and actual module URLs must match exactly')
 prior='cloud-sync.js?v='+versions[0]
 revised='cloud-sync.js?v='+TOKEN
-checks=re.findall(r"\\['"+re.escape(prior)+r"','([^']+)'\\]",index)
+checks=re.findall(r"\['"+re.escape(prior)+r"','([^']+)'\]",index)
 if len(checks)!=1 or index.count(prior)!=2:
     raise RuntimeError('Cloud runtime preflight identity changed unexpectedly')
 if checks[0] not in cloud:
@@ -56,8 +56,8 @@ for path in (ROOT/'tests').iterdir():
         continue
     old=path.read_text(encoding='utf-8')
     new=old.replace(prior,revised).replace(
-        prior.replace('.','\\.').replace('?','\\?'),
-        revised.replace('.','\\.').replace('?','\\?'))
+        prior.replace('.','\.').replace('?','\?'),
+        revised.replace('.','\.').replace('?','\?'))
     new=new.replace(OLD_CACHE,NEW_CACHE)
     new=new.replace("['phone-runtime.js?v=222','v2.28']","['phone-runtime.js?v=222','v2.29']")
     if new!=old:pending[path]=new
