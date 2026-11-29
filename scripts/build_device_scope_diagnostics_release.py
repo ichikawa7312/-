@@ -12,9 +12,9 @@ INDEX=ROOT/'sentlog/index.html'
 CLOUD=ROOT/'sentlog/cloud-sync.js'
 SW=ROOT/'sentlog/sw.js'
 REPORT=ROOT/'sentlog/device-scope-recovery.html'
-TOKEN='20261130-device-scope-details-231'
+TOKEN='20261130-iphone-binding-fence-232'
 OLD_CACHE='sentlog-pwa-v271'
-NEW_CACHE='sentlog-pwa-v273'
+NEW_CACHE='sentlog-pwa-v274'
 OLD_URL='cloud-sync.js?v=20261129-iphone-idle-budget-229'
 NEW_URL='cloud-sync.js?v='+TOKEN
 
