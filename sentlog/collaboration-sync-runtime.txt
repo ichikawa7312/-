@@ -155,7 +155,7 @@ async function collaborationEnsureDevice(){
       if(!Array.isArray(savedBindings))
         throw Object.assign(Error('端末内の変更履歴を安全に確認できないため、新規端末登録を中止しました。記録は保持しています。'),
           {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
-      if(savedBindings.some(binding=>binding&&binding.phase!=='detached'))
+      if(savedBindings.length>0)
         throw Object.assign(Error('以前の端末登録に保存した記録があります。新しい端末IDは作成せず保護しました。端末登録の照合を確認してください。'),
           {code:'COLLAB_DEVICE_BINDING_PROTECTED',retryable:false});
       id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',
