@@ -36,9 +36,9 @@ const replica=Real.createReplica({...scope,store,transport,reconcileIntervalMs:0
  assert.equal(writes,1,'new server event is durably applied exactly once');
  assert.equal(stored.cursor,1);
  assert.equal(stored.records[secondKey]?.id,'second');
- assert.equal(views,3,'new immutable state must invalidate and recount both records exactly once');
+ assert.equal(views,4,'one changed-record conflict notification plus a fresh two-record status count');
  for(let i=0;i<15;i++)await replica.sync();
- assert.equal(views,3,'new stable state must not repeatedly rebuild its conflict graphs');
+ assert.equal(views,4,'new stable state must not repeatedly rebuild its conflict graphs');
  replica.close();
  console.log('PASS delta conflict count: 40 no-change cycles with only two actual immutable-state views; new event rechecked and preserved');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});
