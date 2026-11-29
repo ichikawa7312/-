@@ -23,7 +23,7 @@ small{display:block;color:#667085;font-size:12px;line-height:1.5}
 <p>この画面は、iPhoneに残っている同期先情報を読み取り専用で調べます。写真・図面・損傷記録・未送信履歴を削除したり、共有先へ送ったりしません。</p>
 <button class="primary" id="inspect" type="button">この端末の保存先を確認</button>
 <div id="status" role="status" aria-live="polite">まだ確認していません。</div>
-<p><small>この段階では端末登録を変更しません。確認結果の画面をそのまま送ってください。</small></p>
+<p><small>案件ごとの端末IDは末尾6文字だけを表示します。登録ID・写真・損傷記録は変更しません。確認結果の画面をそのまま送ってください。</small></p>
 <a class="go" href="./">セントログに戻る</a>
 <small>これは保存時の端末IDを確認するだけの画面です。登録の変更・削除・共有先への送信はできません。結果を確認した後に復旧方法を判断します。未送信履歴や写真の完全性は、この照合だけでは確定しません。</small>
 </main>
@@ -138,7 +138,8 @@ async function inspect(){
     const cp=byLocal.get(b.localProjectId),device=cloudDevices.get(b.scope.deviceId);
     const state=b.scope.deviceId===current?'現在の登録':'別の登録';
     const active=device?.owner_id===owner?(device.active===true?'有効':device.active===false?'停止':'状態不明'):'クラウド未確認';
-    return '・'+simpleName(cp?.name||b.localProjectId)+'：'+state+'（ID末尾'+b.scope.deviceId.slice(-6)+'／'+active+'）';
+    const type=device?.owner_id===owner?({'iphone':'iPhone','ipad':'iPad','pc':'PC','browser':'ブラウザ'}[device.device_type]||'端末種別未確認'):'端末種別未確認';
+    return '・'+simpleName(cp?.name||b.localProjectId)+'：'+state+'（ID末尾'+b.scope.deviceId.slice(-6)+'／'+type+'／'+active+'）';
   });
   const hidden=bindings.length-display.length;
   return {kind:'mixed',message:
