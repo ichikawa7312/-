@@ -11,6 +11,12 @@ assert(!/localStorage\.(?:setItem|removeItem)\s*\(/.test(script),'must not chang
 assert(!/indexedDB\.(?:deleteDatabase)|(?:\.put|\.delete|\.clear)\s*\(/.test(script),'must not mutate user or cutoff data');
 assert(/method:'GET'/.test(script),'cloud access must be read-only');
 const cloud=fs.readFileSync('sentlog/cloud-sync.js','utf8');
+const earlyJournalFence=cloud.indexOf('const bindingBeforeHydration=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);');
+const lazyProjectHydration=cloud.indexOf('if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);');
+assert(earlyJournalFence>0&&lazyProjectHydration>earlyJournalFence,
+  'a mismatched old iPhone journal must be blocked before loading large project records');
+assert(cloud.slice(earlyJournalFence,lazyProjectHydration).includes("code:'COLLAB_PROJECT_BINDING_PROTECTED'"),
+  'early journal fence must retain a non-retryable data-preserving error');
 const index=fs.readFileSync('sentlog/index.html','utf8');
 const worker=fs.readFileSync('sentlog/sw.js','utf8');
 assert(cloud.includes("scopeLink.href='./device-scope-recovery.html'"),'app modal must keep users in their installed PWA storage');
