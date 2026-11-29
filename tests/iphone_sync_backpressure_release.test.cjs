@@ -95,6 +95,12 @@ const context={
    const after=u.searchParams.get('id')?.slice(3)||'';
    return new Response(JSON.stringify(data.filter(x=>x.id>after).slice(0,Number(u.searchParams.get('limit')||400))),{status:200});
   }
+  if(u.pathname.endsWith('/sentlog_pdf_requests')){
+   return new Response(JSON.stringify(photoRequests.map(id=>({
+     asset_id:id,device_id:'phone',expected_sha256:'0'.repeat(64),
+     requested_at:new Date(clock).toISOString()
+   }))),{status:200});
+  }
   if(u.pathname.endsWith('/sentlog_projects'))return new Response(JSON.stringify([{id:'project'}]),{status:200});
   if(u.pathname.endsWith('/rpc/sentlog_request_photo')){
    const body=JSON.parse(options.body||'{}');photoRequests.push(body.p_asset_id);
