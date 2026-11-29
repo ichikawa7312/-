@@ -144,52 +144,19 @@ async function sentlogDeltaRecoverSharedOriginal(cp,item,options={}){
   return rebuilt;
 }
 // A protected journal keeps the original registered device identity.
-// Validate the old and current registrations with authenticated GET requests;
-// never rewrite a binding, WAL, photo or the device marker.
-const sentlogBoundDeviceProofs=new Map(),sentlogBoundDeviceFlights=new Map();
-function sentlogBoundScope(cp){
-  const owner=session?.user?.id,current=localStorage.getItem(DEVICE_KEY);
-  const binding=cp?.client_key?window.SentlogRecords?.deltaJournal?.bindingStateFor?.(cp.client_key):null;
-  const old=binding?.scope?.deviceId;
-  return {owner,current,binding,old,key:JSON.stringify([owner,sessionGuard.generation(),current,old])};
-}
+// A read-only registration inventory cannot prove exclusive physical-device
+// ownership. Two independent iPhones can pass the same timestamp check.
+// Until a trustworthy ownership/recovery protocol exists, keep historic
+// mismatches quarantined. Do not change the current marker or protected WAL.
 function sentlogScopedDeviceId(cp){
-  const state=sentlogBoundScope(cp);
-  if(!state.binding||state.old===state.current)return state.current;
-  if(state.binding.scope?.ownerId!==state.owner||state.binding.scope?.projectId!==cp.id)
-    return state.current; // The ordinary owner/project fence will stop this.
-  return sentlogBoundDeviceProofs.has(state.key)?state.old:state.current;
+  return localStorage.getItem(DEVICE_KEY);
 }
 async function sentlogAuthorizeScopedDevice(cp){
-  const state=sentlogBoundScope(cp);
-  if(!state.binding||state.old===state.current)return state.current;
-  const blocked=message=>Object.assign(Error(message),{code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
-  if(!state.owner||!state.current||!state.old||state.binding.phase==='detached'||
-    state.binding.scope?.ownerId!==state.owner||state.binding.scope?.projectId!==cp.id)
-    throw blocked('以前の変更履歴と現在のログイン・案件が一致しません。保存内容を保持しました。');
-  if(sentlogBoundDeviceProofs.has(state.key))return state.old;
-  if(sentlogBoundDeviceFlights.has(state.key))return sentlogBoundDeviceFlights.get(state.key);
-  const check=(async()=>{
-    await ensureSession();
-    const keys='('+[state.old,state.current].map(enc).join(',')+')';
-    const rows=await rest('/rest/v1/sentlog_devices?id=in.'+keys+
-      '&select=id,owner_id,device_type,active,last_seen_at,created_at');
-    const latest=sentlogBoundScope(cp);
-    if(latest.key!==state.key||latest.binding?.scope?.projectId!==cp.id)
-      throw blocked('照合中に端末登録またはログインが変わりました。変更履歴は保持しています。');
-    const old=rows?.find(row=>row.id===state.old),now=rows?.find(row=>row.id===state.current);
-    // A different phone still using the old ID after the new registration
-    // is evidence of possible concurrent writers. Fail closed in that case.
-    const prior=Date.parse(old?.last_seen_at||''),created=Date.parse(now?.created_at||'');
-    if(!old||!now||old.owner_id!==state.owner||now.owner_id!==state.owner||
-      old.active!==true||now.active!==true||
-      old.device_type!=='iphone'||now.device_type!=='iphone'||
-      !Number.isFinite(prior)||!Number.isFinite(created)||prior>created)
-      throw blocked('旧端末IDの利用状態を安全に確認できません。同期せず写真・記録を保持しています。');
-    sentlogBoundDeviceProofs.set(state.key,true);return state.old;
-  })();
-  sentlogBoundDeviceFlights.set(state.key,check);
-  try{return await check;}finally{if(sentlogBoundDeviceFlights.get(state.key)===check)sentlogBoundDeviceFlights.delete(state.key);}
+  const current=sentlogScopedDeviceId(cp);
+  const binding=cp?.client_key?window.SentlogRecords?.deltaJournal?.bindingStateFor?.(cp.client_key):null;
+  if(!binding||binding.scope?.deviceId===current)return current;
+  throw Object.assign(Error('以前の端末登録を別のiPhoneが使用していないことを確認できません。この案件の同期を停止し、写真・記録・未送信の変更を保持しています。'),
+    {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
 }
 
 const sentlogDeltaApp=window.SentlogDeltaAppRuntime.createRuntime({
