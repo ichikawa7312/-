@@ -83,6 +83,38 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
   return {...receipt,localProjectId,oldReplicaRevision:first.envelope.revision,oldReplicaSha256:first.sha256,
     oldReplicaReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
 }
+// Compare durable source and target without producing a writable merged replica.
+function compareReplicas(source,target){
+  const a=source.state,b=target.state;
+  need(baselineKeys.every(k=>source.provenance.baseline[k]===target.provenance.baseline[k]),
+    'RECOVERY_EVIDENCE_TARGET_BASELINE','Current replica installation proof refers to another baseline');
+  const collect=state=>{
+    const events=new Set(),groups=new Set(),records=new Set();
+    for(const unit of [...state.outbox,...(state.blockedOutbox||[]).map(x=>x.event)]){
+      if(unit.kind==='atomic-group')groups.add(unit.groupId);
+      for(const e of D.eventsOf(unit)){events.add(e.eventId);records.add(D.keyOf(e.drawingId,e.recordId));}
+      need(events.size<=200000,'RECOVERY_LIMIT','Replica comparison exceeds event budget');
+    }
+    return {events,groups,records};
+  };
+  const x=collect(a),y=collect(b);
+  const overlaps=(l,r)=>[...l].filter(k=>r.has(k)).length;
+  const eventIdOverlaps=overlaps(x.events,y.events),groupIdOverlaps=overlaps(x.groups,y.groups);
+  const pendingRecordOverlaps=overlaps(x.records,y.records);
+  let sharedRecords=0,conflictingRecords=0,invalidMerges=0;
+  need(Object.keys(a.records).length+Object.keys(b.records).length<=200000,
+    'RECOVERY_LIMIT','Replica comparison exceeds record budget');
+  for(const key of Object.keys(a.records)){
+    if(!Object.prototype.hasOwnProperty.call(b.records,key))continue;
+    sharedRecords++;
+    const joined=C.mergeRecords(a.records[key],b.records[key]);
+    if(!joined.ok)invalidMerges++;
+    else if(joined.conflicts.length)conflictingRecords++;
+  }
+  return {eventIdOverlaps,groupIdOverlaps,pendingRecordOverlaps,sharedRecords,conflictingRecords,invalidMerges,
+    reviewRequired:!!(eventIdOverlaps||groupIdOverlaps||pendingRecordOverlaps||conflictingRecords||invalidMerges||(b.blockedOutbox||[]).length),
+    mergeAuthorized:false};
+}
 // Read-only cross-store evidence bracket. Each individual scanner checks
 // its own stable snapshot; this coordinator detects intervening committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
@@ -117,12 +149,15 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     (targetBefore!==null&&targetAfter!==null&&targetBefore.envelope.revision===targetAfter.envelope.revision&&
       targetBefore.sha256===targetAfter.sha256),
     'RECOVERY_EVIDENCE_TARGET_CHANGED','Current registration replica appeared, disappeared or changed');
+  const replicaComparison=targetAfter===null?null:compareReplicas(last.envelope,targetAfter.envelope);
+  if(targetAfter!==null)need(targetAfter.envelope.state.cursor<=disk.headSeq,
+    'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is ahead of authenticated head');
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
     oldScope:old,currentScope:current,disk,retainedWal:after,crossStoreObservationsMatched:true,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
-    serverHeadRechecked:true,
+    serverHeadRechecked:true,replicaComparison,
     atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
     deviceOwnershipVerified:false,readyForReplay:false};
 }

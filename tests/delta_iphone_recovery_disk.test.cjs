@@ -42,6 +42,7 @@ async function writeWal(f,bytes,create=false){
  const evidence=await fixture(both).evidence();
  assert.equal(evidence.crossStoreObservationsMatched,true);
  assert.equal(evidence.serverHeadRechecked,true);
+ assert.equal(evidence.replicaComparison,null);
  assert.deepEqual(evidence.targetReplica,{present:false});
  const targetKey=JSON.stringify(Object.values(now));
  const targetEvent=D.diffRecord(null,C.upgrade({id:'target-record',memo:'new registration pending',photos:[]}),
@@ -56,6 +57,28 @@ async function writeWal(f,bytes,create=false){
  assert.deepEqual(await read(both,targetKey),target);
  const withTarget=await fixture(both).evidence();
  assert.deepEqual(withTarget.targetReplica,{present:true,revision:1,sha256:hash(target),pendingUnits:1,blockedUnits:0});
+ assert.deepEqual(withTarget.replicaComparison,{eventIdOverlaps:0,groupIdOverlaps:0,pendingRecordOverlaps:0,sharedRecords:0,conflictingRecords:0,invalidMerges:0,reviewRequired:false,mergeAuthorized:false});
+ const conflictingEvent={...event,deviceId:now.deviceId};
+ const conflictingState={...targetState,records:{[D.keyOf('d','r')]:event.record},outbox:[conflictingEvent]};
+ const conflictingTarget={...target,state:conflictingState,provenance:{...target.provenance,initialStateSha256:hash(conflictingState)}};
+ await write(both,conflictingTarget,false,targetKey);
+ const overlap=await fixture(both).evidence();
+ assert.equal(overlap.replicaComparison.eventIdOverlaps,1);
+ assert.equal(overlap.replicaComparison.pendingRecordOverlaps,1);
+ assert.equal(overlap.replicaComparison.sharedRecords,1);
+ assert.equal(overlap.replicaComparison.reviewRequired,true);
+ assert.equal(overlap.replicaComparison.mergeAuthorized,false);
+ assert.deepEqual(await read(both,targetKey),conflictingTarget);
+ const differentBaseline={...target,provenance:{...target.provenance,baseline:{...baseline,manifestSha256:'e'.repeat(64)}}};
+ await write(both,differentBaseline,false,targetKey);
+ await assert.rejects(fixture(both).evidence(),{code:'RECOVERY_EVIDENCE_TARGET_BASELINE'});
+ assert.deepEqual(await read(both,targetKey),differentBaseline);
+ const aheadState={...targetState,cursor:1};
+ const ahead={...target,revision:2,state:aheadState};
+ await write(both,ahead,false,targetKey);
+ await assert.rejects(fixture(both).evidence(),{code:'RECOVERY_EVIDENCE_TARGET_HEAD'});
+ await write(both,target,false,targetKey);
+ console.log('PASS target pending-ID overlap, conflicting baseline and ahead-of-head cursor cannot authorize a merge; both replicas retained');
  const targetEdit=fixture(both);
  targetEdit.onInspect(async n=>{if(n===3)await write(both,{...target,revision:2},false,targetKey);});
  await assert.rejects(targetEdit.evidence(),{code:'RECOVERY_EVIDENCE_TARGET_CHANGED'});
