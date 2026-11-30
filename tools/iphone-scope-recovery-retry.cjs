@@ -54,10 +54,23 @@ function open(factory,create){
 async function access(factory,current,candidate){
   const db=await open(factory,!!candidate);if(!db)return null;
   try{return await new Promise((resolve,reject)=>{
-    const tx=db.transaction(STORE,candidate?'readwrite':'readonly'),store=tx.objectStore(STORE),key=identity(current);
+    let tx;
+    try{
+      tx=candidate?db.transaction(STORE,'readwrite',{durability:'strict'}):db.transaction(STORE,'readonly');
+    }catch(e){
+      if(candidate)throw Object.assign(Error('RETRY_DURABILITY',{cause:e}),{code:'RETRY_DURABILITY'});
+      throw e;
+    }
     let result=null,error=null;
     tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(error||tx.error||Error('RETRY_ABORT'));
-    const q=store.get(key);
+    // An engine silently ignoring transaction options must not be treated
+    // as having durably retained a request before a hypothetical send.
+    // Abort before reading or adding the row; never fall back to relaxed.
+    if(candidate&&tx.durability!=='strict'){
+      error=Object.assign(Error('RETRY_DURABILITY'),{code:'RETRY_DURABILITY'});
+      tx.abort();return;
+    }
+    const store=tx.objectStore(STORE),key=identity(current),q=store.get(key);
     q.onsuccess=()=>{try{
       if(q.result!==undefined){
         result=validate(q.result,current);

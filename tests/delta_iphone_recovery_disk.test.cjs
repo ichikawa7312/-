@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('node:assert/strict');
-const {IDBFactory}=require('fake-indexeddb');
+const {IDBFactory,IDBDatabase,IDBObjectStore}=require('fake-indexeddb');
 const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
@@ -81,6 +81,43 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  const retryOptions={indexedDB:both,currentScope:now};
  assert.equal(await readFrozenRequest(retryOptions),null);
  assert.equal((await both.databases()).some(d=>d.name===retryDB),false);
+ // Reject engines that ignore the requested durability option. Only the
+ // isolated journal may be created; no request row may be committed.
+ const durabilityFactory=new IDBFactory(),durabilityOptions={indexedDB:durabilityFactory,currentScope:now};
+ const nativeTransaction=IDBDatabase.prototype.transaction;
+ let strictRequested=false;
+ try{
+   IDBDatabase.prototype.transaction=function(stores,mode,options){
+     if(this.name===retryDB&&mode==='readwrite'){
+       strictRequested=options?.durability==='strict';
+       return nativeTransaction.call(this,stores,mode,{durability:'relaxed'});
+     }
+     return nativeTransaction.call(this,stores,mode,options);
+   };
+   await assert.rejects(retainFrozenRequest({...durabilityOptions,evidence:batch}),{code:'RETRY_DURABILITY'});
+   assert.equal(strictRequested,true);
+ }finally{IDBDatabase.prototype.transaction=nativeTransaction;}
+ assert.equal(await readFrozenRequest(durabilityOptions),null);
+ // Simulate a failure after the add request succeeds but before the
+ // containing transaction commits. A successful add is not a durable ACK.
+ const nativeAdd=IDBObjectStore.prototype.add;
+ let addReached=false;
+ try{
+   IDBObjectStore.prototype.add=function(...args){
+     const req=nativeAdd.apply(this,args);
+     if(this.transaction.db.name===retryDB){
+       const tx=this.transaction;
+       req.addEventListener('success',()=>{addReached=true;tx.abort();});
+     }
+     return req;
+   };
+   await assert.rejects(retainFrozenRequest({...durabilityOptions,evidence:batch}));
+   assert.equal(addReached,true);
+ }finally{IDBObjectStore.prototype.add=nativeAdd;}
+ assert.equal(await readFrozenRequest(durabilityOptions),null);
+ const recovered=await retainFrozenRequest({...durabilityOptions,evidence:batch});
+ assert.deepEqual(await readFrozenRequest(durabilityOptions),recovered);
+ console.log('PASS strict retry transaction required; abort after add leaves no request and permits exact preparation again');
  const [frozen,duplicate]=await Promise.all([retainFrozenRequest({...retryOptions,evidence:batch}),
    retainFrozenRequest({...retryOptions,evidence:batch})]);
  assert.deepEqual(frozen,duplicate);
