@@ -281,3 +281,179 @@ BEGIN
   'independently accepted alternate does not acquire a source reservation or recovery receipt');
 END $$;
 COMMIT;
+
+
+-- CI-only: commit a complete ordered recovery plan or none of it. A durable
+-- batch receipt, not a reconstructed list of individual receipts, is the retry
+-- authority. This does NOT authorize real device recovery.
+BEGIN;
+CREATE TABLE sentlog_delta_private.test_recovery_batches(
+ owner_id uuid NOT NULL,
+ batch_id text NOT NULL,
+ project_id uuid NOT NULL,
+ old_device uuid NOT NULL,
+ current_device uuid NOT NULL,
+ baseline_id uuid NOT NULL,
+ units jsonb NOT NULL,
+ acknowledgement jsonb NOT NULL,
+ PRIMARY KEY(owner_id,batch_id)
+);
+ALTER TABLE sentlog_delta_private.test_recovery_batches ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON sentlog_delta_private.test_recovery_batches FROM PUBLIC,anon,authenticated;
+CREATE FUNCTION sentlog_delta_private.test_recovery_batch(
+ pid uuid,old_did uuid,new_did uuid,bid uuid,pinned_head bigint,
+ batch_key text,plan_units jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+DECLARE
+ u uuid; h sentlog_delta_private.heads%ROWTYPE;
+ prior sentlog_delta_private.test_recovery_batches%ROWTYPE;
+ item jsonb; reply jsonb; receipts jsonb:='[]'::jsonb; ack jsonb;
+ next_head bigint;
+BEGIN
+ u:=sentlog_delta_private.baseline_authorize(pid,new_did);
+ IF old_did IS NULL OR old_did=new_did OR
+    sentlog_delta_private.baseline_authorize(pid,old_did) IS DISTINCT FROM u THEN
+   RAISE EXCEPTION 'RECOVERY_SCOPE' USING ERRCODE='42501';
+ END IF;
+ IF batch_key IS NULL OR batch_key !~ '^recovery-batch-v1:[0-9a-f]{64}$' OR
+    jsonb_typeof(plan_units) IS DISTINCT FROM 'array' THEN
+   RAISE EXCEPTION 'RECOVERY_BATCH_SHAPE' USING ERRCODE='22023';
+ END IF;
+ IF jsonb_array_length(plan_units) NOT BETWEEN 1 AND 64 OR
+    octet_length(plan_units::text)>8388608 THEN
+   RAISE EXCEPTION 'RECOVERY_BATCH_SIZE' USING ERRCODE='22023';
+ END IF;
+ FOR item IN SELECT value FROM jsonb_array_elements(plan_units) LOOP
+   IF jsonb_typeof(item) IS DISTINCT FROM 'object' OR
+      jsonb_typeof(item->'source') IS DISTINCT FROM 'object' OR
+      jsonb_typeof(item->'target') IS DISTINCT FROM 'object' OR
+      item-ARRAY['source','target']<>'{}'::jsonb THEN
+     RAISE EXCEPTION 'RECOVERY_BATCH_SHAPE' USING ERRCODE='22023';
+   END IF;
+ END LOOP;
+ -- Same lock order as single replay and ordinary append; no visibility
+ -- between units, including a group followed by a dependent operation.
+ SELECT * INTO h FROM sentlog_delta_private.heads WHERE project_id=pid AND owner_id=u FOR UPDATE;
+ IF NOT FOUND OR NOT h.enabled THEN RAISE EXCEPTION 'RECOVERY_HEAD' USING ERRCODE='55000'; END IF;
+ PERFORM 1 FROM sentlog_delta_private.baselines WHERE id=bid AND project_id=pid AND owner_id=u AND state='active' FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'RECOVERY_BASELINE' USING ERRCODE='55000'; END IF;
+ SELECT b.* INTO prior FROM sentlog_delta_private.test_recovery_batches b
+ WHERE b.owner_id=u AND b.batch_id=batch_key;
+ IF FOUND THEN
+   IF prior.project_id IS DISTINCT FROM pid OR prior.old_device IS DISTINCT FROM old_did OR
+      prior.current_device IS DISTINCT FROM new_did OR prior.baseline_id IS DISTINCT FROM bid OR
+      prior.units IS DISTINCT FROM plan_units THEN
+     RAISE EXCEPTION 'RECOVERY_BATCH_CONFLICT' USING ERRCODE='23505';
+   END IF;
+   RETURN jsonb_build_object('status','exact-retry','ack',prior.acknowledgement);
+ END IF;
+ IF pinned_head IS DISTINCT FROM h.last_seq THEN
+   RAISE EXCEPTION 'RECOVERY_STALE_HEAD' USING ERRCODE='55000';
+ END IF;
+ next_head:=h.last_seq;
+ FOR item IN SELECT value FROM jsonb_array_elements(plan_units) LOOP
+   reply:=sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,next_head,item->'source',item->'target');
+   -- Do not adopt an individual receipt into a new batch or silently skip a
+   -- duplicate unit in the plan. Such a plan requires fresh reconciliation.
+   IF reply->>'status' IS DISTINCT FROM 'committed' THEN
+     RAISE EXCEPTION 'RECOVERY_BATCH_PRIOR_UNIT' USING ERRCODE='23505';
+   END IF;
+   receipts:=receipts||jsonb_build_array(reply->'ack');
+   SELECT last_seq INTO STRICT next_head FROM sentlog_delta_private.heads WHERE project_id=pid;
+ END LOOP;
+ ack:=jsonb_build_object('startSeq',h.last_seq+1,'endSeq',next_head,'receipts',receipts);
+ INSERT INTO sentlog_delta_private.test_recovery_batches VALUES(u,batch_key,pid,old_did,new_did,bid,plan_units,ack);
+ RETURN jsonb_build_object('status','committed','ack',ack);
+END $$;
+REVOKE ALL ON FUNCTION sentlog_delta_private.test_recovery_batch(uuid,uuid,uuid,uuid,bigint,text,jsonb) FROM PUBLIC,anon,authenticated;
+COMMIT;
+
+-- Roll back all test fixtures so the existing separate-connection race suite
+-- still starts at the original committed head and receipt count.
+BEGIN;
+SELECT set_config('request.jwt.claim.sub','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',true);
+DO $$
+DECLARE
+ pid constant uuid:='77777777-1111-4111-8111-111111111111';
+ old_did constant uuid:='aaaaaaaa-0000-4000-8000-000000000001';
+ new_did constant uuid:='aaaaaaaa-0000-4000-8000-000000000071';
+ other_did constant uuid:='aaaaaaaa-0000-4000-8000-000000000072';
+ bid constant uuid:='77777777-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ key1 constant text:='recovery-batch-v1:'||repeat('1',64);
+ key2 constant text:='recovery-batch-v1:'||repeat('2',64);
+ a jsonb:=sentlog_delta_private.test_recovery_event('batch-a');
+ b jsonb:=sentlog_delta_private.test_recovery_event('batch-b');
+ c jsonb:=sentlog_delta_private.test_recovery_event('batch-c');
+ d jsonb:=sentlog_delta_private.test_recovery_event('batch-d');
+ e jsonb:=sentlog_delta_private.test_recovery_event('batch-e');
+ g jsonb; alt_g jsonb; plan jsonb; broken jsonb; receipt jsonb; retry jsonb;
+ before_ids bigint; before_events bigint; before_receipts bigint;
+BEGIN
+ PERFORM sentlog_delta_private.test_recovery_check(
+  NOT has_function_privilege('authenticated','sentlog_delta_private.test_recovery_batch(uuid,uuid,uuid,uuid,bigint,text,jsonb)','EXECUTE') AND
+  NOT has_function_privilege('anon','sentlog_delta_private.test_recovery_batch(uuid,uuid,uuid,uuid,bigint,text,jsonb)','EXECUTE') AND
+  NOT has_table_privilege('authenticated','sentlog_delta_private.test_recovery_batches','SELECT,INSERT,UPDATE,DELETE'),
+  'batch recovery receipt is private to disposable CI');
+ g:=sentlog_delta_private.test_recovery_group('batch-group',jsonb_build_array(b,c));
+ alt_g:=sentlog_delta_private.test_recovery_group('recovery-v1:'||repeat('3',64),jsonb_build_array(
+  sentlog_delta_private.test_recovery_alternate(b),sentlog_delta_private.test_recovery_alternate(c)),new_did);
+ plan:=jsonb_build_array(jsonb_build_object('source',a,'target',sentlog_delta_private.test_recovery_alternate(a)),
+                         jsonb_build_object('source',g,'target',alt_g));
+ SELECT count(*) INTO before_ids FROM sentlog_delta_private.test_recovery_ids;
+ SELECT count(*) INTO before_events FROM public.sentlog_delta_events WHERE project_id=pid;
+ SELECT count(*) INTO before_receipts FROM sentlog_delta_private.test_recovery_receipts WHERE project_id=pid;
+ -- First unit would be valid. Second is rejected for changed immutable text.
+ broken:=jsonb_set(plan,'{1,target,events,1,record,collab,comments,comment,revisions,0,text}','"changed"');
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,4,key1,broken);
+  RAISE EXCEPTION 'invalid second unit should abort entire batch';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+ PERFORM sentlog_delta_private.test_recovery_check(
+  (SELECT last_seq=4 FROM sentlog_delta_private.heads WHERE project_id=pid) AND
+  (SELECT count(*)=before_ids FROM sentlog_delta_private.test_recovery_ids) AND
+  (SELECT count(*)=before_events FROM public.sentlog_delta_events WHERE project_id=pid) AND
+  (SELECT count(*)=before_receipts FROM sentlog_delta_private.test_recovery_receipts WHERE project_id=pid) AND
+  (SELECT count(*)=0 FROM sentlog_delta_private.test_recovery_batches),
+  'failed later recovery unit rolls back every earlier unit and receipt');
+ receipt:=sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,4,key1,plan);
+ PERFORM sentlog_delta_private.test_recovery_check(
+  receipt->>'status'='committed' AND receipt#>>'{ack,startSeq}'='5' AND receipt#>>'{ack,endSeq}'='7' AND
+  jsonb_array_length(receipt#>'{ack,receipts}')=2 AND
+  receipt#>>'{ack,receipts,1,startSeq}'='6' AND receipt#>>'{ack,receipts,1,endSeq}'='7',
+  'one atomic recovery batch commits solo and complete group in original order');
+ -- Simulate unrelated writer and loss of the original response.
+ PERFORM sentlog_delta_private.append(pid,old_did,d->>'eventId',d->>'drawingId',d->>'recordId',d);
+ retry:=sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,4,key1,plan);
+ PERFORM sentlog_delta_private.test_recovery_check(
+  retry->>'status'='exact-retry' AND retry->'ack'=receipt->'ack' AND
+  (SELECT last_seq=8 FROM sentlog_delta_private.heads WHERE project_id=pid),
+  'lost batch response retries exact durable receipt after unrelated append');
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,8,key1,jsonb_build_array(plan->1,plan->0));
+  RAISE EXCEPTION 'reordered batch should conflict';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_batch(pid,old_did,other_did,bid,8,key1,plan);
+  RAISE EXCEPTION 'different destination should conflict';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,7,key2,
+   jsonb_build_array(jsonb_build_object('source',e,'target',sentlog_delta_private.test_recovery_alternate(e))));
+  RAISE EXCEPTION 'stale new batch should stop';
+ EXCEPTION WHEN object_not_in_prerequisite_state THEN NULL; END;
+ -- A new batch with a new first unit and an already mapped second unit must
+ -- roll back the new first unit rather than adopt an individual receipt.
+ SELECT count(*) INTO before_ids FROM sentlog_delta_private.test_recovery_ids;
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_batch(pid,old_did,new_did,bid,8,key2,
+   jsonb_build_array(jsonb_build_object('source',e,'target',sentlog_delta_private.test_recovery_alternate(e)),plan->0));
+  RAISE EXCEPTION 'new batch must not adopt prior single-unit receipt';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
+ PERFORM sentlog_delta_private.test_recovery_check(
+  (SELECT last_seq=8 FROM sentlog_delta_private.heads WHERE project_id=pid) AND
+  (SELECT count(*)=1 FROM sentlog_delta_private.test_recovery_batches) AND
+  (SELECT count(*)=before_ids FROM sentlog_delta_private.test_recovery_ids) AND
+  NOT EXISTS(SELECT 1 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='batch-e'),
+  'changed destination, reordered units, stale head and prior-unit adoption do not write');
+END $$;
+ROLLBACK;
