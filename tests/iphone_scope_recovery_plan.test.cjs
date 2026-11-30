@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const D=require('../sentlog/delta-sync-core.js');
 const C=require('../sentlog/record-collaboration.js');
-const {inspectPending}=require('../tools/iphone-scope-recovery-plan.cjs');
+const {inspectPending,inspectReplayDraft}=require('../tools/iphone-scope-recovery-plan.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'previous'},current={...old,deviceId:'current'},baselineId='base';
 const event=(id,deviceId=old.deviceId)=>D.diffRecord(null,C.upgrade({id:'record-'+id,memo:id,point:{x:1,y:2},photos:[]}),
   {eventId:id,projectId:old.projectId,drawingId:'drawing',deviceId});
@@ -24,6 +24,7 @@ function fixture(entries,state){
       Object.defineProperties(page,{headSeq:{value:head},hasMore:{value:page.length>0&&(page[0].endSeq||page[0].seq)<head}});return page;},
     push(){throw Error('inspection must never push')},pushGroup(){throw Error('inspection must never push groups')}};
   return {state,transport,inspect:options=>inspectPending({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
+    draft:options=>inspectReplayDraft({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
     changeHead:()=>head++,changeBaseline:()=>{baseline.manifestSha256='d'.repeat(64)},changeScope:()=>{scope={...scope,deviceId:'third'}},
     onInspect:fn=>{beforeInspect=fn},onList:fn=>{beforeList=fn}};
 }
@@ -86,5 +87,37 @@ function fixture(entries,state){
   gap.transport.list=async(...args)=>{const page=await list(...args);page[0].seq=2;return page;};
   await assert.rejects(gap.inspect(),{code:'RECOVERY_SEQUENCE'});
   console.log('PASS changed head, baseline manifest, scope, records, pending queue, duplicate receipts, abort, foreign project and sequence gap fail closed');
+  const draftGroup=group('draft-group',[b,c]),draftSource=local([a,draftGroup,d]);
+  const untouched=clone(draftSource),draftFixture=fixture([solo(a)],draftSource);
+  const report=await draftFixture.draft(),draft=report.replayDraft;
+  assert.equal(draft.reviewRequired,false);assert.equal(draft.authorized,false);
+  assert.equal(draft.sourceAbsenceOwnerWideVerified,false);assert.equal(draft.serverAtomicMigrationVerified,false);
+  assert.equal(report.readyForReplay,false);assert.equal(draft.units.length,2);
+  assert.deepEqual(draft.units.map(x=>x.sourceEventIds),[['b','c'],['d']]);
+  assert.equal(draft.units[0].sourceGroupId,'draft-group');assert.equal(draft.units[1].sourceGroupId,null);
+  const candidate=draft.units[0].candidate;
+  assert.equal(candidate.deviceId,current.deviceId);assert.notEqual(candidate.groupId,draftGroup.groupId);
+  assert.equal(candidate.events.length,2);
+  candidate.events.forEach((e,i)=>{
+    assert.notEqual(e.eventId,draftGroup.events[i].eventId);
+    assert.deepEqual({...e,eventId:draftGroup.events[i].eventId,deviceId:old.deviceId},draftGroup.events[i]);
+  });
+  assert.deepEqual({...draft.units[1].candidate,eventId:d.eventId,deviceId:old.deviceId},d);
+  assert.deepEqual(draftSource,untouched);
+  assert.deepEqual((await draftFixture.draft()).replayDraft,draft);
+  // A new server head must not generate different retry identifiers.
+  assert.deepEqual((await fixture([solo(a),solo(event('other','another'))],draftSource).draft()).replayDraft,draft);
+  // Never infer a successful migration merely because an alternate ID is visible.
+  const retry=await fixture([solo(a),grouped(candidate)],draftSource).draft();
+  assert.equal(retry.replayDraft.reviewRequired,true);assert.deepEqual(retry.replayDraft.units,[]);
+  assert.deepEqual(retry.replayDraft.observedAlternateUnits,['draft-group']);
+  const partialAlternate=await fixture([solo(candidate.events[0])],draftSource).draft();
+  assert.equal(partialAlternate.replayDraft.reviewRequired,true);assert.deepEqual(partialAlternate.replayDraft.units,[]);
+  const oldSent=await fixture([solo(a),grouped(draftGroup)],draftSource).draft();
+  assert.deepEqual(oldSent.replayDraft.units.map(x=>x.sourceEventIds),[['d']]);
+  const conflict=await h.draft();assert.equal(conflict.replayDraft.reviewRequired,true);assert.deepEqual(conflict.replayDraft.units,[]);
+  const blocked=await fixture([],local([a],[{event:b,reason:{message:'review'}}])).draft();
+  assert.equal(blocked.replayDraft.reviewRequired,true);assert.deepEqual(blocked.replayDraft.units,[]);
+  console.log('PASS isolated replay drafts preserve complete atomic groups and immutable revisions; retry IDs are stable, observed alternatives and unresolved dependencies block all drafts');
   console.log('RELEASE BLOCKER: no device migration, replay authorization, WAL or original-file verification is supplied by this development-only planner.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

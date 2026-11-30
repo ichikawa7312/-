@@ -45,7 +45,23 @@ function recordsSha(state){
   }
   return hasher.digest('hex');
 }
-async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal}={}){
+// Deterministic alternate envelopes for an ISOLATED recovery experiment.
+// Only envelope routing IDs change. Revision IDs, actors, parents and payloads
+// must not be rewritten. The ordinary append RPC is NOT a migration protocol:
+// it cannot atomically check that a different physical device has not already
+// sent the original IDs. This output is deliberately never send-authorized.
+function draftUnit(entry,old,current,baselineId){
+  const grouped=entry.kind==='atomic-group';
+  const seed=hash(canon(['sentlog-recovery-draft-v1',old,current,baselineId,entry]));
+  const alternate=(event,index)=>({...event,deviceId:current.deviceId,
+    eventId:'recovery-v1:'+hash(canon([seed,'event',index]))});
+  const candidate=grouped?{...entry,deviceId:current.deviceId,groupId:'recovery-v1:'+hash(canon([seed,'group'])),
+    events:entry.events.map(alternate)}:alternate(entry,0);
+  D.validateOutboxEntry(candidate);
+  return {sourceSha256:hash(canon(entry)),sourceEventIds:D.eventsOf(entry).map(e=>e.eventId),
+    sourceGroupId:grouped?entry.groupId:null,candidate};
+}
+async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false}={}){
   need(oldState?.scope&&scope&&fields.every(k=>valid(oldState.scope[k])&&valid(scope[k]))&&
     oldState.scope.ownerId===scope.ownerId&&oldState.scope.projectId===scope.projectId&&
     oldState.scope.deviceId!==scope.deviceId&&valid(baselineId),
@@ -64,6 +80,18 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   units.forEach(({event},i)=>{
     for(const e of D.eventsOf(event))byEvent.set(e.eventId,i);
     if(event.kind==='atomic-group')byGroup.set(event.groupId,i);
+  });
+  const proposals=experimentalDraft?units.map(({event})=>draftUnit(event,oldScope,current,baselineId)):[];
+  const proposedEvents=new Map(),proposedGroups=new Map(),observedProposals=new Set();
+  proposals.forEach(({candidate},i)=>{
+    for(const e of D.eventsOf(candidate)){
+      need(!byEvent.has(e.eventId)&&!proposedEvents.has(e.eventId),'RECOVERY_DRAFT_COLLISION','Alternate event ID overlaps a local unit');
+      proposedEvents.set(e.eventId,i);
+    }
+    if(candidate.kind==='atomic-group'){
+      need(!byGroup.has(candidate.groupId)&&!proposedGroups.has(candidate.groupId),'RECOVERY_DRAFT_COLLISION','Alternate group ID overlaps a local unit');
+      proposedGroups.set(candidate.groupId,i);
+    }
   });
   const inspect=async()=>{
     check();const mode=await transport.inspect({signal});check();
@@ -102,6 +130,10 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
         need(!seenGroups.has(entry.groupId),'RECOVERY_DUPLICATE_RECEIPT','Server history repeats a group ID');
         seenGroups.add(entry.groupId);
       }
+      // Any observation of a proposed ID is ambiguous without a durable
+      // server-side source-to-target migration receipt, even on exact match.
+      for(const e of D.eventsOf(entry))if(proposedEvents.has(e.eventId))observedProposals.add(proposedEvents.get(e.eventId));
+      if(grouped&&proposedGroups.has(entry.groupId))observedProposals.add(proposedGroups.get(entry.groupId));
       history.update(canon(row)+'\n');
       const affected=new Set(D.eventsOf(entry).map(e=>byEvent.get(e.eventId)).filter(i=>i!==undefined));
       if(grouped&&byGroup.has(entry.groupId))affected.add(byGroup.get(entry.groupId));
@@ -123,7 +155,17 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   check();
   need(same(oldState.scope,oldScope)&&oldState.cursor===cursorAtStart&&queue(oldState)===snapshot&&recordsSha(oldState)===recordSha256,
     'RECOVERY_LOCAL_CHANGED','Local pending queue changed; retain it and start over');
+  const reviewRequired=result.some(r=>r.previouslyBlocked||r.state==='collision-or-partial')||observedProposals.size>0;
+  // Withhold ALL draft units on any unresolved dependency or observed
+  // alternate ID. Keep FIFO order and original atomic groups intact.
+  const replayDraft=experimentalDraft?{
+    kind:'isolated-replay-draft-v1',reviewRequired,
+    observedAlternateUnits:[...observedProposals].sort((a,b)=>a-b).map(i=>result[i].id),
+    units:reviewRequired?[]:proposals.filter((_,i)=>result[i].state==='not-in-project-head'),
+    sourceAbsenceOwnerWideVerified:false,serverAtomicMigrationVerified:false,authorized:false
+  }:null;
   return {version:1,kind:'old-device-receipt-inspection',baselineId,headSeq:head,
+    ...(replayDraft?{replayDraft}:{}),
     oldScope,currentScope:current,queueSha256:hash(snapshot),recordSha256,
     baselineSha256:pinned.baselineSha256,historySha256:history.digest('hex'),units:result,
     counts:{acceptedExact:result.filter(r=>r.state==='accepted-exact').length,
@@ -136,4 +178,6 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
     // ownership must be verified separately before any migration can apply.
     walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
 }
-module.exports={inspectPending};
+// Only the development test harness requests an alternate-envelope draft.
+function inspectReplayDraft(options){return inspectPending({...options,experimentalDraft:true});}
+module.exports={inspectPending,inspectReplayDraft};
