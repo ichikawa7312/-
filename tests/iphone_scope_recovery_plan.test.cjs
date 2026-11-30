@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const D=require('../sentlog/delta-sync-core.js');
 const C=require('../sentlog/record-collaboration.js');
-const {inspectPending,inspectReplayDraft}=require('../tools/iphone-scope-recovery-plan.cjs');
+const {inspectPending,inspectReplayDraft,inspectBatchDraft}=require('../tools/iphone-scope-recovery-plan.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'previous'},current={...old,deviceId:'current'},baselineId='base';
 const event=(id,deviceId=old.deviceId)=>D.diffRecord(null,C.upgrade({id:'record-'+id,memo:id,point:{x:1,y:2},photos:[]}),
   {eventId:id,projectId:old.projectId,drawingId:'drawing',deviceId});
@@ -25,6 +25,7 @@ function fixture(entries,state){
     push(){throw Error('inspection must never push')},pushGroup(){throw Error('inspection must never push groups')}};
   return {state,transport,inspect:options=>inspectPending({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
     draft:options=>inspectReplayDraft({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
+    batch:options=>inspectBatchDraft({oldState:state,scope:current,baselineId,transport,currentScope:()=>scope,...options}),
     changeHead:()=>head++,changeBaseline:()=>{baseline.manifestSha256='d'.repeat(64)},changeScope:()=>{scope={...scope,deviceId:'third'}},
     onInspect:fn=>{beforeInspect=fn},onList:fn=>{beforeList=fn}};
 }
@@ -131,5 +132,33 @@ function fixture(entries,state){
   const blocked=await fixture([],local([a],[{event:b,reason:{message:'review'}}])).draft();
   assert.equal(blocked.replayDraft.reviewRequired,true);assert.deepEqual(blocked.replayDraft.units,[]);
   console.log('PASS isolated replay drafts preserve complete atomic groups and immutable revisions; retry IDs are stable, observed alternatives and unresolved dependencies block all drafts');
+  const batchReport=await draftFixture.batch(),batch=batchReport.batchDraft;
+  assert.equal(batch.authorized,false);assert.equal(batchReport.readyForReplay,false);
+  assert.equal(batch.reason,null);
+  assert.deepEqual(batch.request.plan_units.map(x=>x.source),[draftGroup,d]);
+  assert.deepEqual(batch.request.plan_units.map(x=>x.target),draft.units.map(x=>x.candidate));
+  assert.deepEqual([batch.request.pid,batch.request.old_did,batch.request.new_did,batch.request.bid],
+    [old.projectId,old.deviceId,current.deviceId,baselineId]);
+  assert.match(batch.request.batch_key,/^recovery-batch-v1:[0-9a-f]{64}$/);
+  const newer=(await fixture([solo(a),solo(event('unrelated','another'))],draftSource).batch()).batchDraft;
+  assert.equal(newer.request.pinned_head,2);assert.equal(batch.request.pinned_head,1);
+  assert.equal(newer.request.batch_key,batch.request.batch_key);
+  assert.deepEqual(newer.request.plan_units,batch.request.plan_units);
+  const reordered=(await fixture([solo(a)],local([a,d,draftGroup])).batch()).batchDraft;
+  assert.notEqual(reordered.request.batch_key,batch.request.batch_key);
+  for(const bad of [h,fixture([solo(candidate.events[0])],draftSource),fixture([],local([a],[{event:b,reason:{message:'review'}}]))]){
+    const rejected=(await bad.batch()).batchDraft;
+    assert.equal(rejected.reason,'review-required');assert.equal(rejected.request,null);
+  }
+  const empty=(await fixture([solo(a)],local([a])).batch()).batchDraft;
+  assert.equal(empty.reason,'nothing-to-replay');assert.equal(empty.request,null);
+  const max=Array.from({length:64},(_,i)=>event('batch-'+i));
+  assert.equal((await fixture([],local(max)).batch()).batchDraft.request.plan_units.length,64);
+  const over=local([...max,event('batch-extra')]),overBefore=clone(over);
+  const oversized=(await fixture([],over).batch()).batchDraft;
+  assert.equal(oversized.reason,'batch-limit');assert.equal(oversized.request,null);
+  assert.deepEqual(over,overBefore);assert.deepEqual(draftSource,untouched);
+  assert.equal((await draftFixture.inspect()).batchDraft,undefined);
+  console.log('PASS isolated ordered SQL batch request, stable retry key across head changes, conflict and size withholding without splitting or writes');
   console.log('RELEASE BLOCKER: no device migration, replay authorization, WAL or original-file verification is supplied by this development-only planner.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

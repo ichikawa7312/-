@@ -61,7 +61,30 @@ function draftUnit(entry,old,current,baselineId){
   return {sourceSha256:hash(canon(entry)),sourceEventIds:D.eventsOf(entry).map(e=>e.eventId),
     sourceGroupId:grouped?entry.groupId:null,candidate};
 }
-async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false,targetCursor=null}={}){
+// Exact ordered request shape for the disposable PostgreSQL experiment.
+// Never split an oversized plan or authorize it. Retry identity excludes
+// the mutable head; a lost response requires retaining the original request.
+function batchDraft(units,result,proposals,reviewRequired,old,current,baselineId,head){
+  const withheld=reason=>({kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false});
+  if(reviewRequired)return withheld('review-required');
+  const plan=proposals.flatMap(({candidate,sourceSha256},i)=>{
+    if(result[i].state!=='not-in-project-head')return [];
+    const source=units[i].event;
+    need(hash(canon(source))===sourceSha256,'RECOVERY_BATCH_SOURCE','Draft source changed');
+    return [{source,target:candidate}];
+  });
+  if(!plan.length)return withheld('nothing-to-replay');
+  // Local budgets leave headroom for jsonb serialization; server limits
+  // remain independent and must be enforced there.
+  if(plan.length>64||plan.some(({source,target})=>D.eventsOf(source).length>500||
+    bytes(canon(source))>2*1024*1024||bytes(canon(target))>2*1024*1024)||
+    bytes(canon(plan))>4*1024*1024)return withheld('batch-limit');
+  const batchKey='recovery-batch-v1:'+hash(canon(['sentlog-recovery-batch-v1',old,current,baselineId,plan]));
+  return {kind:'isolated-recovery-batch-v1',reason:null,authorized:false,request:{
+    pid:current.projectId,old_did:old.deviceId,new_did:current.deviceId,bid:baselineId,
+    pinned_head:head,batch_key:batchKey,plan_units:plan}};
+}
+async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false,experimentalBatch=false,targetCursor=null}={}){
   need(oldState?.scope&&scope&&fields.every(k=>valid(oldState.scope[k])&&valid(scope[k]))&&
     oldState.scope.ownerId===scope.ownerId&&oldState.scope.projectId===scope.projectId&&
     oldState.scope.deviceId!==scope.deviceId&&valid(baselineId),
@@ -81,7 +104,7 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
     for(const e of D.eventsOf(event))byEvent.set(e.eventId,i);
     if(event.kind==='atomic-group')byGroup.set(event.groupId,i);
   });
-  const proposals=experimentalDraft?units.map(({event})=>draftUnit(event,oldScope,current,baselineId)):[];
+  const proposals=(experimentalDraft||experimentalBatch)?units.map(({event})=>draftUnit(event,oldScope,current,baselineId)):[];
   const proposedEvents=new Map(),proposedGroups=new Map(),observedProposals=new Set();
   proposals.forEach(({candidate},i)=>{
     for(const e of D.eventsOf(candidate)){
@@ -174,6 +197,7 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   }:null;
   return {version:1,kind:'old-device-receipt-inspection',baselineId,headSeq:head,
     ...(replayDraft?{replayDraft}:{}),
+    ...(experimentalBatch?{batchDraft:batchDraft(units,result,proposals,reviewRequired,oldScope,current,baselineId,head)}:{}),
     oldScope,currentScope:current,queueSha256:hash(snapshot),recordSha256,
     baselineSha256:pinned.baselineSha256,historySha256:history.digest('hex'),units:result,
     counts:{acceptedExact:result.filter(r=>r.state==='accepted-exact').length,
@@ -188,4 +212,5 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
 }
 // Only the development test harness requests an alternate-envelope draft.
 function inspectReplayDraft(options){return inspectPending({...options,experimentalDraft:true});}
-module.exports={inspectPending,inspectReplayDraft};
+function inspectBatchDraft(options){return inspectPending({...options,experimentalBatch:true});}
+module.exports={inspectPending,inspectReplayDraft,inspectBatchDraft};
