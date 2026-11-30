@@ -29,9 +29,9 @@ COMMIT;
 SQL
 }
 recovery() {
-  local id=$1 head=$2 hold=$3 app=$4
+  local id=$1 head=$2 hold=$3 app=$4 destination=${5:-$new}
   PGAPPNAME="$app" stdbuf -oL psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
-    -v eid="$id" -v owner="$owner" -v pid="$p1" -v old="$old" -v new="$new" -v base="$base" \
+    -v eid="$id" -v owner="$owner" -v pid="$p1" -v old="$old" -v new="$destination" -v base="$base" \
     -v head="$head" -v hold="$hold" <<'SQL'
 BEGIN;
 SELECT set_config('request.jwt.claim.sub',:'owner',true);
@@ -104,4 +104,33 @@ SELECT sentlog_delta_private.test_recovery_check(
 SELECT sentlog_delta_private.test_recovery_check(
  (SELECT last_seq=5 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111'),
  'retry did not advance the sequence');
+SQL
+
+# Two recovery clients race against the same original, rather than against
+# the ordinary writer. Both start with the same pinned head. An exact retry
+# on the same destination must return the first receipt after waiting; another
+# destination must reject the conflicting mapping and never allocate a seq.
+other=aaaaaaaa-0000-4000-8000-000000000072
+recovery double-recovery 5 8 test-recovery-double-first >"$dir/double-first" 2>&1 & a=$!
+written "$dir/double-first"
+recovery double-recovery 5 0 test-recovery-double-retry >"$dir/double-retry" 2>&1 & b=$!
+recovery double-recovery 5 0 test-recovery-double-other "$other" >"$dir/double-other" 2>&1 & c=$!
+if ! blocked test-recovery-double-retry || ! blocked test-recovery-double-other; then
+  cat "$dir/double-first" "$dir/double-retry" "$dir/double-other"
+  wait "$a" || true; wait "$b" || true; wait "$c" || true; exit 1
+fi
+wait "$a" || { cat "$dir/double-first"; exit 1; }
+wait "$b" || { cat "$dir/double-retry"; exit 1; }
+if wait "$c"; then cat "$dir/double-other"; echo 'different destination accepted duplicate recovery' >&2; exit 1; fi
+grep -q '23505.*RECOVERY_RECEIPT_CONFLICT' "$dir/double-other" || { cat "$dir/double-other"; exit 1; }
+grep -q '"status": "committed"' "$dir/double-first"
+grep -q '"status": "exact-retry"' "$dir/double-retry"
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=6 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
+ (SELECT count(*)=1 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='double-recovery') AND
+ (SELECT current_device='aaaaaaaa-0000-4000-8000-000000000071'::uuid FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='double-recovery') AND
+ (SELECT count(*)=1 FROM public.sentlog_delta_events WHERE event_id=(SELECT target_unit->>'eventId' FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='double-recovery')) AND
+ (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id='double-recovery'),
+ 'three concurrent recovery clients: exact retry, different-destination rejection and one committed mapping');
 SQL
