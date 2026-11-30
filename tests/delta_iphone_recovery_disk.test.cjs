@@ -38,12 +38,44 @@ async function writeWal(f,bytes,create=false){
    t.objectStore(WF).put(new Blob([bytes]),'photo:d:p');t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}
  finally{db.close();}
 }
+const ODB='sentlog-original-photos-v1';
+async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
+ const db=await new Promise((resolve,reject)=>{const q=f.open(ODB,1);
+   q.onupgradeneeded=()=>{if(create){q.result.createObjectStore('photos');q.result.createObjectStore('meta',{keyPath:'key'});}else q.transaction.abort();};
+   q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+ try{await new Promise((resolve,reject)=>{const t=db.transaction(['photos','meta'],'readwrite');
+   const blob=new Blob([bytes],{type:'image/jpeg'});t.objectStore('photos').put(blob,key);
+   if(withMeta)t.objectStore('meta').put({key,drawingId:'d',photoId:key.slice(2),size:blob.size,projectId:localProjectId,originalRevision:'original-v1'});
+   t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}finally{db.close();}
+}
 (async()=>{
  const both=new IDBFactory(),stable=make();await write(both,stable,true);await writeWal(both,'ABC',true);
  const evidence=await fixture(both).evidence();
  assert.equal(evidence.crossStoreObservationsMatched,true);
  assert.equal(evidence.serverHeadRechecked,true);
  assert.equal(evidence.replicaComparison,null);
+ assert.deepEqual(evidence.cameraOriginalStore,{present:false,sha256:null,originalFilesVerified:false});
+ assert.equal((await both.databases()).some(d=>d.name===ODB),false);
+ await writeOriginal(both,'CAMERA',true);
+ const camera=await fixture(both).evidence();
+ assert.equal(camera.cameraOriginalStore.present,true);
+ assert.equal(camera.cameraOriginalStore.pairedRows,1);
+ assert.equal(camera.cameraOriginalStore.blobBytes,6);
+ assert.equal(camera.cameraOriginalStore.originalFilesVerified,false);
+ assert.equal(camera.retainedWal.sha256,evidence.retainedWal.sha256);
+ const originalRace=fixture(both);let originalReplaced=false;
+ originalRace.onInspect(async()=>{if(!originalReplaced){originalReplaced=true;await writeOriginal(both,'CAMER!');}});
+ await assert.rejects(originalRace.evidence(),{code:'RECOVERY_EVIDENCE_ORIGINAL_CHANGED'});
+ const replacedCamera=await fixture(both).evidence();
+ assert.notEqual(replacedCamera.cameraOriginalStore.sha256,camera.cameraOriginalStore.sha256);
+ assert.equal(replacedCamera.retainedWal.sha256,evidence.retainedWal.sha256);
+ await writeOriginal(both,'ORPHAN',false,'d:orphan',false);
+ const orphan=await fixture(both).evidence();
+ assert.equal(orphan.cameraOriginalStore.photoRows,2);
+ assert.equal(orphan.cameraOriginalStore.metadataRows,1);
+ assert.equal(orphan.cameraOriginalStore.unmatchedRows,1);
+ assert.equal(orphan.readyForReplay,false);
+ console.log('PASS separate camera originals and associations are fingerprinted, missing store not created, same-size replacement detected, unpaired originals retained');
  assert.deepEqual(evidence.targetReplica,{present:false});
  const targetKey=JSON.stringify(Object.values(now));
  const targetEvent=D.diffRecord(null,C.upgrade({id:'target-record',memo:'new registration pending',photos:[]}),
