@@ -292,6 +292,7 @@ jobs:
       - name: Verify isolated old-device recovery transaction and owner-wide write races
         run: |
           psql -v ON_ERROR_STOP=1 -f tests/delta_iphone_recovery_server.sql
+          node tests/delta_iphone_recovery_planner_sql.cjs
           bash tests/delta_iphone_recovery_server_races.sh
 
   native-activation:
