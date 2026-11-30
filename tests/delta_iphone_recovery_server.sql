@@ -65,6 +65,7 @@ CREATE FUNCTION sentlog_delta_private.test_recovery_replay(
   pid uuid,old_did uuid,new_did uuid,bid uuid,pinned_head bigint,
   source_unit jsonb,target_unit jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$
+<<recovery>>
 DECLARE
   u uuid; h sentlog_delta_private.heads%ROWTYPE;
   prior sentlog_delta_private.test_recovery_receipts%ROWTYPE;
@@ -126,7 +127,7 @@ BEGIN
   PERFORM 1 FROM sentlog_delta_private.baselines WHERE id=bid AND project_id=pid AND owner_id=u AND state='active' FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'RECOVERY_BASELINE' USING ERRCODE='55000'; END IF;
   SELECT r.* INTO prior FROM sentlog_delta_private.test_recovery_receipts r
-    WHERE r.owner_id=u AND r.source_kind=test_recovery_replay.source_kind AND r.source_id=test_recovery_replay.source_id;
+    WHERE r.owner_id=u AND r.source_kind=recovery.source_kind AND r.source_id=recovery.source_id;
   IF FOUND THEN
     IF prior.project_id IS DISTINCT FROM pid OR prior.old_device IS DISTINCT FROM old_did OR
        prior.current_device IS DISTINCT FROM new_did OR prior.baseline_id IS DISTINCT FROM bid OR
