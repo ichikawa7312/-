@@ -121,7 +121,8 @@ async function snapshot(factory,old,localProjectId,check){
     for(let i=0;i<captured.blobs.length;i++){
       const blob=captured.blobs[i],b=createHash('sha256');
       for(let start=0;start<blob.size;start+=1024*1024){
-        check();const bytes=await blob.slice(start,start+1024*1024).arrayBuffer();check();
+        check();const end=Math.min(start+1024*1024,blob.size),bytes=await blob.slice(start,end).arrayBuffer();check();
+        need(bytes.byteLength===end-start,'WAL_READ','Incomplete retained byte read');
         b.update(Buffer.from(bytes));
       }
       h.update(JSON.stringify([i,b.digest('hex')])+'\n');
@@ -148,4 +149,71 @@ async function inspectRetainedWal({indexedDB,oldScope,scope,localProjectId,curre
   return {...a,kind:'retained-wal-inspection',oldScope:old,currentScope:current,localProjectId,
     retainedRowsReadVerified:true,editorFileRowsReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
 }
-module.exports={inspectRetainedWal};
+// The editor's photo: keys can contain lightweight sharing copies. Actual
+// camera originals and their association metadata live in a DIFFERENT DB.
+// Do not open via the app's helper (it creates missing databases/stores).
+async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal}={}){
+  const check=()=>need(!signal?.aborted&&same(scope,currentScope?.()),'WAL_SCOPE_CHANGED','Current recovery scope changed');
+  const name='sentlog-original-photos-v1',stores=['photos','meta'];
+  check();
+  need(typeof factory?.databases==='function','ORIGINAL_UNAVAILABLE','Cannot inspect existing original store safely');
+  const found=(await factory.databases()).find(d=>d.name===name);check();
+  if(!found)return {present:false,sha256:null,originalFilesVerified:false};
+  need(found.version===1,'ORIGINAL_VERSION','Unrecognized original store version');
+  const db=await new Promise((resolve,reject)=>{
+    let failed=false;const q=factory.open(name,1);
+    const fail=e=>{failed=true;reject(e);};
+    q.onupgradeneeded=()=>{try{q.transaction.abort();}catch{}fail(Object.assign(Error('Original DB changed'),{code:'ORIGINAL_CHANGED'}));};
+    q.onblocked=()=>fail(Object.assign(Error('Original DB blocked'),{code:'ORIGINAL_CHANGED'}));
+    q.onerror=()=>fail(q.error||Error('Original DB read failed'));
+    q.onsuccess=()=>{const d=q.result;if(failed){d.close();return;}
+      if(!stores.every(s=>d.objectStoreNames.contains(s))){d.close();fail(Object.assign(Error('Missing original store'),{code:'ORIGINAL_FORMAT'}));return;}
+      d.onversionchange=()=>d.close();resolve(d);};
+  });
+  try{
+    check();
+    const captured=await new Promise((resolve,reject)=>{
+      const tx=db.transaction(stores,'readonly'),budget={rows:0,text:0,blob:0,objects:0},rows=[],blobs=[],photos=new Map(),meta=new Map();
+      let error;
+      function scan(index){
+        const store=stores[index],q=tx.objectStore(store).openCursor();
+        q.onsuccess=()=>{try{
+          check();const item=q.result;
+          if(!item){if(index+1<stores.length)scan(index+1);return;}
+          const key=item.key,value=item.value;
+          need(valid(key)&&++budget.rows<=limits.rows,'ORIGINAL_FORMAT','Invalid or excessive original rows');
+          if(store==='photos')photos.set(key,value instanceof Blob?value.size:null);
+          else meta.set(key,{valid:value?.key===key&&valid(value.drawingId)&&valid(value.photoId)&&
+            key===value.drawingId+':'+value.photoId&&Number.isSafeInteger(value.size)&&value.size>=0,size:value?.size});
+          rows.push([store,capture(key,budget,blobs),capture(value,budget,blobs)]);
+          item.continue();
+        }catch(e){error=e;try{tx.abort();}catch{}}};
+      }
+      tx.oncomplete=()=>resolve({rows,blobs,budget,photos,meta});
+      tx.onabort=()=>reject(error||tx.error||Error('Original store read aborted'));
+      tx.onerror=()=>{};
+      scan(0);
+    });
+    const h=createHash('sha256');
+    for(const row of captured.rows){check();h.update(JSON.stringify(row)+'\n');}
+    for(let i=0;i<captured.blobs.length;i++){
+      const blob=captured.blobs[i],b=createHash('sha256');
+      for(let start=0;start<blob.size;start+=1024*1024){
+        check();const end=Math.min(start+1024*1024,blob.size),data=await blob.slice(start,end).arrayBuffer();check();
+        need(data.byteLength===end-start,'ORIGINAL_READ','Incomplete original byte read');
+        b.update(Buffer.from(data));
+      }
+      h.update(JSON.stringify([i,b.digest('hex')])+'\n');
+    }
+    let unmatched=0,paired=0;
+    for(const key of new Set([...captured.photos.keys(),...captured.meta.keys()])){
+      const row=captured.meta.get(key),size=captured.photos.get(key);
+      if(row?.valid&&Number.isSafeInteger(size)&&size>0&&row.size===size)paired++;
+      else unmatched++;
+    }
+    check();
+    return {present:true,sha256:h.digest('hex'),photoRows:captured.photos.size,metadataRows:captured.meta.size,
+      pairedRows:paired,unmatchedRows:unmatched,blobBytes:captured.budget.blob,originalFilesVerified:false};
+  }finally{db.close();}
+}
+module.exports={inspectRetainedWal,inspectOriginalStore};
