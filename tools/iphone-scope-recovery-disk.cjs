@@ -31,6 +31,30 @@ async function openExisting(factory){
       db.onversionchange=()=>db.close();resolve(db);};
   });
 }
+// A valid envelope and matching hash do not prove that its pending edits are
+// present in the durable record graph. Check every member, including blocked
+// groups, without persisting a merge or using the queue to rebuild records.
+// Reapplying an already-covered immutable event must add no revisions.
+function verifyPendingCoverage(state){
+  let checked=0,work=0;
+  for(const unit of [...state.outbox,...(state.blockedOutbox||[]).map(x=>x.event)]){
+    for(const event of D.eventsOf(unit)){
+      const key=D.keyOf(event.drawingId,event.recordId);
+      need(Object.prototype.hasOwnProperty.call(state.records,key),
+        'RECOVERY_DISK_PENDING_COVERAGE','Pending event has no durable record; retain both stores');
+      const record=state.records[key];
+      work+=Buffer.byteLength(canon(record))+Buffer.byteLength(canon(event));
+      need(++checked<=200000&&work<=128*1024*1024,'RECOVERY_LIMIT','Pending record coverage exceeds inspection budget');
+      const original=C.upgrade(record);
+      let combined;
+      try{combined=D.combine(original,event);}catch{
+        need(false,'RECOVERY_DISK_PENDING_COVERAGE','Pending immutable revisions conflict with durable record; retain both stores');
+      }
+      need(C.equal(original.collab,combined.collab),'RECOVERY_DISK_PENDING_COVERAGE',
+        'Pending immutable revisions are missing from durable record; retain both stores');
+    }
+  }
+}
 async function readExisting(factory,scope,{allowAbsent=false}={}){
   need(keys.every(k=>valid(scope?.[k])),'RECOVERY_SCOPE','Invalid old scope');
   const key=JSON.stringify(keys.map(k=>scope[k])),db=await openExisting(factory);
@@ -56,6 +80,7 @@ async function readExisting(factory,scope,{allowAbsent=false}={}){
       'RECOVERY_DISK_PROVENANCE','Old replica provenance not confirmed');
     if(envelope.revision===1)need(hash(canon(envelope.state))===p.initialStateSha256&&
       envelope.state.cursor===(p.accepted?.headSeq??0),'RECOVERY_DISK_PROVENANCE','Initial replica differs from its installation proof');
+    verifyPendingCoverage(envelope.state);
     const encoded=canon(envelope);
     need(Buffer.byteLength(encoded)<=72*1024*1024,'RECOVERY_LIMIT','Replica exceeds inspection budget');
     return {envelope,sha256:hash(encoded)};

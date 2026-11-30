@@ -130,6 +130,26 @@ async function writeWal(f,bytes,create=false){
  assert.equal(result.units[0].state,'not-in-project-head');assert.equal(result.readyForReplay,false);
  assert.deepEqual(await read(f),envelope);
  console.log('PASS absent database remains absent; stored replica and pending events are read without writes');
+ // Even a well-shaped revision-2 envelope can have lost materialized edits.
+ const missingRecord={...envelope,revision:2,state:{...envelope.state,records:{}}};
+ await write(f,missingRecord);
+ await assert.rejects(fixture(f).inspect(),{code:'RECOVERY_DISK_PENDING_COVERAGE'});
+ assert.deepEqual(await read(f),missingRecord);
+ const otherEvent=D.diffRecord(null,C.upgrade({id:'r2',memo:'second member',photos:[]}),
+   {eventId:'e2',projectId:old.projectId,deviceId:old.deviceId,drawingId:'d'});
+ const partial={...envelope,revision:2,state:{...envelope.state,outbox:[],
+   blockedOutbox:[{event:{schema:1,kind:'atomic-group',groupId:'partial',projectId:old.projectId,
+      deviceId:old.deviceId,events:[event,otherEvent]},reason:{message:'review'}}]}};
+ await write(f,partial);
+ await assert.rejects(fixture(f).inspect(),{code:'RECOVERY_DISK_PENDING_COVERAGE'});
+ assert.deepEqual(await read(f),partial);
+ const different=C.upgrade({id:'r',memo:'different pending history',photos:[]});
+ const divergent={...envelope,revision:2,state:{...envelope.state,records:{[D.keyOf('d','r')]:different}}};
+ await write(f,divergent);
+ await assert.rejects(fixture(f).inspect(),{code:'RECOVERY_DISK_PENDING_COVERAGE'});
+ assert.deepEqual(await read(f),divergent);
+ await write(f,envelope);
+ console.log('PASS durable pending-record coverage rejects missing records, incomplete blocked groups and divergent revisions without reconstructing or writing records');
  h.changeBaseline();await assert.rejects(h.inspect(),{code:'RECOVERY_DISK_PROVENANCE'});
  await assert.rejects(fixture(f).inspect({localProjectId:'other'}),{code:'RECOVERY_DISK_PROVENANCE'});
  const invalid=make();invalid.state.cursor=1;await write(f,invalid);
