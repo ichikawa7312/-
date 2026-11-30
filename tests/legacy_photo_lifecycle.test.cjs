@@ -37,7 +37,13 @@ async function verifyPhotoReceiveLifecycle(){
    downloads.push(u.pathname);throw Error('unexpected network request');}
  };
  ctx.window=ctx;vm.createContext(ctx);vm.runInContext(photo,ctx);
- const waitRead=async n=>{for(let i=0;i<100&&reads.length<n;i++)await new Promise(setImmediate);assert.equal(reads.length,n,'expected one next reader');return reads[n-1];};
+ // WebCrypto completes on a worker, not within a fixed number of event-loop
+ // turns. Keep a real deadline and the exact reader-count assertion.
+ const waitRead=async n=>{
+  const deadline=Date.now()+5000;
+  while(reads.length<n&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.equal(reads.length,n,'expected one next reader');return reads[n-1];
+ };
  for(const kind of ['offline','pagehide','hidden']){
   const start=reads.length,cycle=ctx.sentlogCheckPhotoRecovery();const reader=await waitRead(start+1);
   const late=reader.onload;
