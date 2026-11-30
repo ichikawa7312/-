@@ -5,7 +5,7 @@
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {createHash}=require('node:crypto');
-const {inspectPending}=require('./iphone-scope-recovery-plan.cjs');
+const {inspectPending,inspectBatchDraft}=require('./iphone-scope-recovery-plan.cjs');
 const {inspectRetainedWal,inspectOriginalStore}=require('./iphone-scope-recovery-wal.cjs');
 const DB='sentlog-delta-v1',STORE='replicas';
 const keys=['ownerId','projectId','deviceId'];
@@ -86,7 +86,7 @@ async function readExisting(factory,scope,{allowAbsent=false}={}){
     return {envelope,sha256:hash(encoded)};
   }finally{db.close();}
 }
-async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null}={}){
+async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null,experimentalBatch=false}={}){
   need(same(scope,currentScope?.())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]])),current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId),
@@ -99,7 +99,8 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
       need(baselineKeys.every(k=>mode?.baseline?.[k]===b[k]),'RECOVERY_DISK_PROVENANCE','Server baseline differs from old installation proof');
       return mode;
     }};
-  const receipt=await inspectPending({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
+  const planner=experimentalBatch?inspectBatchDraft:inspectPending;
+  const receipt=await planner({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
     transport:readOnlyTransport,currentScope,signal,targetCursor});
   const second=await readExisting(indexedDB,old);
   need(first.envelope.revision===second.envelope.revision&&first.sha256===second.sha256,
@@ -144,7 +145,7 @@ function compareReplicas(source,target){
 // its own stable snapshot; this coordinator detects intervening committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
 // completeness proof, and must never authorize replay or an ACK.
-async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,signal}={}){
+async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,signal,experimentalBatch=false}={}){
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]]));
   const current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&
@@ -158,7 +159,9 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const originalsBefore=await inspectOriginalStore(options);check();
   const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
   const before=await inspectRetainedWal(options);check();
-  const disk=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null});check();
+  const inspected=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null,experimentalBatch});check();
+  // Never expose the raw draft through the evidence report before all brackets pass.
+  const {batchDraft,...disk}=inspected;
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
   const after=await inspectRetainedWal(options);check();
   need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
@@ -181,7 +184,21 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const replicaComparison=targetAfter===null?null:compareReplicas(last.envelope,targetAfter.envelope);
   if(targetAfter!==null)need(targetAfter.envelope.state.cursor<=disk.headSeq,
     'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is ahead of authenticated head');
+  const targetPending=targetAfter!==null&&(targetAfter.envelope.state.outbox.length>0||
+    (targetAfter.envelope.state.blockedOutbox||[]).length>0);
+  const reason=replicaComparison?.reviewRequired?'target-review-required':targetPending?'target-pending-order-unverified':
+    originalsAfter.unmatchedRows>0?'original-association-unverified':null;
+  // A fingerprint binds the experiment to the observations, not to a lock.
+  // It cannot prove physical ownership, complete WAL/file coverage or authorize a sender.
+  const batchEvidence=experimentalBatch?{
+    kind:'isolated-disk-batch-evidence-v1',authorized:false,
+    observationSha256:hash(canon([old,current,baselineId,localProjectId,disk.oldReplicaSha256,
+      targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
+      batchDraft])),
+    draft:reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft
+  }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
+    ...(batchEvidence?{batchEvidence}:{}),
     oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,crossStoreObservationsMatched:true,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
@@ -190,4 +207,6 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
     deviceOwnershipVerified:false,readyForReplay:false};
 }
-module.exports={inspectDiskPending,inspectRecoveryEvidence};
+// Only the isolated test harness asks for a draft derived from durable rows.
+function inspectRecoveryBatchEvidence(options){return inspectRecoveryEvidence({...options,experimentalBatch:true});}
+module.exports={inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence};

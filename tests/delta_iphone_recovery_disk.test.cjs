@@ -4,7 +4,7 @@ const {IDBFactory}=require('fake-indexeddb');
 const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
-const {inspectDiskPending,inspectRecoveryEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
+const {inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -23,6 +23,7 @@ function fixture(f){let hook=null,current={...now},server={...baseline},head=0,i
    Object.defineProperties(page,{headSeq:{value:head},hasMore:{value:false}});return page;},push(){throw Error('Never push');}};
  return {inspect:options=>inspectDiskPending({indexedDB:f,oldScope:old,scope:now,localProjectId,transport,currentScope:()=>current,...options}),
  evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
+ batch:options=>inspectRecoveryBatchEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
  onInspect:fn=>{hook=fn;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
@@ -63,18 +64,39 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal(camera.cameraOriginalStore.blobBytes,6);
  assert.equal(camera.cameraOriginalStore.originalFilesVerified,false);
  assert.equal(camera.retainedWal.sha256,evidence.retainedWal.sha256);
+ const batch=await fixture(both).batch();
+ assert.equal(batch.batchEvidence.authorized,false);
+ assert.equal(batch.batchEvidence.draft.authorized,false);
+ assert.equal(batch.batchEvidence.draft.request.plan_units.length,1);
+ assert.deepEqual(batch.batchEvidence.draft.request.plan_units[0].source,event);
+ assert.equal(batch.batchEvidence.draft.request.plan_units[0].target.deviceId,now.deviceId);
+ assert.equal(batch.disk.batchDraft,undefined);
+ assert.equal(batch.readyForReplay,false);
+ assert.deepEqual(await read(both),stable);
+ assert.equal((await fixture(both).batch()).batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ const accepted=fixture(both);accepted.setHistory([{seq:1,event}]);
+ const acceptedBatch=await accepted.batch();
+ assert.equal(acceptedBatch.batchEvidence.draft.reason,'nothing-to-replay');
+ assert.equal(acceptedBatch.batchEvidence.draft.request,null);
+ assert.deepEqual(await read(both),stable);
  const originalRace=fixture(both);let originalReplaced=false;
  originalRace.onInspect(async()=>{if(!originalReplaced){originalReplaced=true;await writeOriginal(both,'CAMER!');}});
  await assert.rejects(originalRace.evidence(),{code:'RECOVERY_EVIDENCE_ORIGINAL_CHANGED'});
  const replacedCamera=await fixture(both).evidence();
  assert.notEqual(replacedCamera.cameraOriginalStore.sha256,camera.cameraOriginalStore.sha256);
  assert.equal(replacedCamera.retainedWal.sha256,evidence.retainedWal.sha256);
+ const changedBatch=await fixture(both).batch();
+ assert.notEqual(changedBatch.batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ assert.equal(changedBatch.batchEvidence.draft.request.batch_key,batch.batchEvidence.draft.request.batch_key);
  await writeOriginal(both,'ORPHAN',false,'d:orphan',false);
  const orphan=await fixture(both).evidence();
  assert.equal(orphan.cameraOriginalStore.photoRows,2);
  assert.equal(orphan.cameraOriginalStore.metadataRows,1);
  assert.equal(orphan.cameraOriginalStore.unmatchedRows,1);
  assert.equal(orphan.readyForReplay,false);
+ const orphanBatch=await fixture(both).batch();
+ assert.equal(orphanBatch.batchEvidence.draft.reason,'original-association-unverified');
+ assert.equal(orphanBatch.batchEvidence.draft.request,null);
  console.log('PASS separate camera originals and associations are fingerprinted, missing store not created, same-size replacement detected, unpaired originals retained');
  assert.deepEqual(evidence.targetReplica,{present:false});
  const targetKey=JSON.stringify(Object.values(now));
@@ -89,6 +111,10 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  await assert.rejects(targetRace.evidence(),{code:'RECOVERY_EVIDENCE_TARGET_CHANGED'});
  assert.deepEqual(await read(both,targetKey),target);
  const withTarget=await fixture(both).evidence();
+ const targetBatch=await fixture(both).batch();
+ assert.equal(targetBatch.batchEvidence.draft.reason,'target-pending-order-unverified');
+ assert.equal(targetBatch.batchEvidence.draft.request,null);
+ assert.equal(targetBatch.disk.batchDraft,undefined);
  assert.deepEqual(withTarget.targetReplica,{present:true,revision:1,sha256:hash(target),pendingUnits:1,blockedUnits:0});
  assert.deepEqual(withTarget.replicaComparison,{eventIdOverlaps:0,groupIdOverlaps:0,pendingRecordOverlaps:0,sharedRecords:0,conflictingRecords:0,invalidMerges:0,reviewRequired:false,mergeAuthorized:false});
  const conflictingEvent={...event,deviceId:now.deviceId};
@@ -101,6 +127,9 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal(overlap.replicaComparison.sharedRecords,1);
  assert.equal(overlap.replicaComparison.reviewRequired,true);
  assert.equal(overlap.replicaComparison.mergeAuthorized,false);
+ const overlapBatch=await fixture(both).batch();
+ assert.equal(overlapBatch.batchEvidence.draft.reason,'target-review-required');
+ assert.equal(overlapBatch.batchEvidence.draft.request,null);
  assert.deepEqual(await read(both,targetKey),conflictingTarget);
  const differentBaseline={...target,provenance:{...target.provenance,baseline:{...baseline,manifestSha256:'e'.repeat(64)}}};
  await write(both,differentBaseline,false,targetKey);
