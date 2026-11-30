@@ -30,6 +30,7 @@ on:
       - 'tests/file_database_compat.test.cjs'
       - 'sentlog/session-guard.js'
       - 'tests/delta_*'
+      - 'tools/iphone-scope-recovery-*.cjs'
       - 'tests/record_file_guard*'
       - 'tests/pdf_handover_guard.test.cjs'
       - 'tests/session_guard.test.cjs'
@@ -102,6 +103,7 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/sentlog-prototype-deps/node_modules"
           node tests/delta_sync_protocol.test.cjs
+          node tests/delta_iphone_recovery_disk.test.cjs
           node tests/blob_sha256.test.cjs
           node tests/blob_hash_integration.test.cjs
           node tests/delta_sync_adversarial.test.cjs

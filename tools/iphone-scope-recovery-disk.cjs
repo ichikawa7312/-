@@ -1,0 +1,84 @@
+/* Development only. Read a pre-existing old replica without creating a DB,
+ * adopting its revision for writing, changing device identity or replaying.
+ * No application integration or authorization to migrate. */
+'use strict';
+const C=require('../sentlog/record-collaboration.js');
+const D=require('../sentlog/delta-sync-core.js');
+const {createHash}=require('node:crypto');
+const {inspectPending}=require('./iphone-scope-recovery-plan.cjs');
+const DB='sentlog-delta-v1',STORE='replicas';
+const keys=['ownerId','projectId','deviceId'];
+const baselineKeys=['baselineId','ownerId','projectId','clientProjectId','snapshotRevision','snapshotSha256','manifestSha256','metadataManifestSha256'];
+const valid=x=>typeof x==='string'&&x.length>0&&x.length<=512;
+const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const same=(a,b)=>!!a&&!!b&&keys.every(k=>a[k]===b[k]);
+const canon=x=>JSON.stringify(C.canonical(x));
+const hash=x=>createHash('sha256').update(x).digest('hex');
+function need(ok,code,message){if(!ok)throw Object.assign(Error(message),{code});}
+async function openExisting(factory){
+  need(typeof factory?.databases==='function','RECOVERY_DISK_UNAVAILABLE','Cannot verify that the database exists without creating it');
+  const databases=await factory.databases();
+  need(databases.some(x=>x.name===DB&&x.version===1),'RECOVERY_DISK_MISSING','Existing replica database/version not confirmed');
+  return new Promise((resolve,reject)=>{
+    let failed=false;const q=factory.open(DB,1);
+    const fail=error=>{failed=true;reject(error);};
+    q.onupgradeneeded=()=>{try{q.transaction.abort();}catch{}fail(Object.assign(Error('Database changed before read'),{code:'RECOVERY_DISK_CHANGED'}));};
+    q.onerror=()=>fail(q.error||Error('Cannot open replica database'));
+    q.onblocked=()=>fail(Object.assign(Error('Database open blocked'),{code:'RECOVERY_DISK_CHANGED'}));
+    q.onsuccess=()=>{const db=q.result;if(failed){db.close();return;}
+      if(!db.objectStoreNames.contains(STORE)){db.close();fail(Object.assign(Error('Replica store absent'),{code:'RECOVERY_DISK_MISSING'}));return;}
+      db.onversionchange=()=>db.close();resolve(db);};
+  });
+}
+async function readExisting(factory,scope){
+  need(keys.every(k=>valid(scope?.[k])),'RECOVERY_SCOPE','Invalid old scope');
+  const key=JSON.stringify(keys.map(k=>scope[k])),db=await openExisting(factory);
+  try{
+    const envelope=await new Promise((resolve,reject)=>{
+      const tx=db.transaction(STORE,'readonly');let result;
+      const q=tx.objectStore(STORE).get(key);
+      q.onsuccess=()=>{result=q.result;};
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(tx.error||Error('Replica read aborted'));
+      tx.onerror=()=>{};
+    });
+    need(envelope?.storageVersion===1&&Number.isSafeInteger(envelope.revision)&&envelope.revision>0&&same(envelope.scope,scope),
+      'RECOVERY_DISK_MISSING','Existing scoped replica not confirmed');
+    D.validateState(envelope.state,scope,true);
+    const p=envelope.provenance,b=p?.baseline,s=p?.source;
+    need(p?.version===1&&same(p.scope,scope)&&b?.schema===1&&b.state==='active'&&b.deltaEnabled===true&&
+      b.ownerId===scope.ownerId&&b.projectId===scope.projectId&&valid(b.baselineId)&&valid(b.clientProjectId)&&
+      Number.isSafeInteger(b.snapshotRevision)&&b.snapshotRevision>=1&&
+      ['snapshotSha256','manifestSha256','metadataManifestSha256'].every(k=>digest(b[k]))&&
+      s?.localProjectId===b.clientProjectId&&digest(s.fingerprint)&&digest(p.initialStateSha256),
+      'RECOVERY_DISK_PROVENANCE','Old replica provenance not confirmed');
+    if(envelope.revision===1)need(hash(canon(envelope.state))===p.initialStateSha256&&
+      envelope.state.cursor===(p.accepted?.headSeq??0),'RECOVERY_DISK_PROVENANCE','Initial replica differs from its installation proof');
+    const encoded=canon(envelope);
+    need(Buffer.byteLength(encoded)<=72*1024*1024,'RECOVERY_LIMIT','Replica exceeds inspection budget');
+    return {envelope,sha256:hash(encoded)};
+  }finally{db.close();}
+}
+async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal}={}){
+  need(same(scope,currentScope?.())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
+  const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]])),current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
+  need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId),
+    'RECOVERY_SCOPE','Old and current registrations must belong to the same account and project');
+  const first=await readExisting(indexedDB,old),b=first.envelope.provenance.baseline;
+  need(b.clientProjectId===localProjectId,'RECOVERY_DISK_PROVENANCE','Local project does not match old replica provenance');
+  const readOnlyTransport={getScope:()=>transport.getScope(),list:(...args)=>transport.list(...args),
+    async inspect(options){
+      const mode=await transport.inspect(options);
+      need(baselineKeys.every(k=>mode?.baseline?.[k]===b[k]),'RECOVERY_DISK_PROVENANCE','Server baseline differs from old installation proof');
+      return mode;
+    }};
+  const receipt=await inspectPending({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
+    transport:readOnlyTransport,currentScope,signal});
+  const second=await readExisting(indexedDB,old);
+  need(first.envelope.revision===second.envelope.revision&&first.sha256===second.sha256,
+    'RECOVERY_DISK_CHANGED','Durable replica changed during receipt inspection; preserve it and retry');
+  need(same(current,currentScope())&&same(current,transport.getScope())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
+  return {...receipt,localProjectId,oldReplicaRevision:first.envelope.revision,oldReplicaSha256:first.sha256,
+    oldReplicaReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
+}
+module.exports={inspectDiskPending};
