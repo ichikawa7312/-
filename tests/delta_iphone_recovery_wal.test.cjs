@@ -27,8 +27,29 @@ const inspect=(f,more={})=>inspectRetainedWal({indexedDB:f,oldScope:old,scope:no
  assert.equal(await (await read(f,J,1)).files[0].after.text(),'ABC');
  await assert.rejects(inspect(f,{baselineId:'other'}),{code:'WAL_SCOPE'});
  await assert.rejects(inspect(f,{currentScope:()=>({...now,deviceId:'third'})}),{code:'WAL_SCOPE_CHANGED'});
+ // Real retention rows are not pending app-intent rows and must not be
+ // discarded or rejected merely because they no longer contain changes.
+ const retained={version:1,kind:'sentlog-file-retention',id:'retained:2',seq:2,projectIds:[],drawingIds:['d'],
+   resolvedProjectIds:[localProjectId],proofs:[],files:[{key:'photo:d:old',before:new Blob(['RET']),after:null}]};
+ await write(f,[[C,'clock',2],[J,2,retained],[F,'background:d',new Blob(['PDF'],{type:'application/pdf'})],
+   [F,'photo:d:p',new Blob(['ORIGINAL'],{type:'image/jpeg'})],[F,'__sentlog_record__:workspace',{projects:[]}],
+   [F,'photo:unrelated:x',new Blob(['OTHER'])],[F,'dxf:d','legacy data']]);
+ const originals=await inspect(f);
+ assert.equal(originals.walRows,1);assert.equal(originals.retentionRows,1);assert.equal(originals.fileRows,5);
+ assert.equal(originals.originalBlobRows,3);assert.equal(originals.originalOtherRows,1);assert.equal(originals.originalBlobBytes,16);
+ assert.equal(originals.editorFileRowsReadVerified,true);assert.equal(originals.originalFilesVerified,false);assert.equal(originals.readyForReplay,false);
+ assert.equal(await (await read(f,F,'photo:d:p')).text(),'ORIGINAL');
+ assert.equal(await (await read(f,J,2)).files[0].before.text(),'RET');
+ // Equal-sized replacement of original photo must change the fingerprint.
+ await write(f,[[F,'photo:d:p',new Blob(['ORIGINA!'],{type:'image/jpeg'})]]);
+ assert.notEqual((await inspect(f)).sha256,originals.sha256);
+ let fileOpens=0;const fileRace={open:(...args)=>f.open(...args),async databases(){
+   if(++fileOpens===2)await write(f,[[F,'photo:d:p',new Blob(['ORIGINAL'],{type:'image/jpeg'})]]);return f.databases();}};
+ await assert.rejects(inspect(fileRace),{code:'WAL_CHANGED'});
+ assert.equal((await inspect(f)).sha256,originals.sha256);
+ assert.equal(await (await read(f,F,'photo:d:p')).text(),'ORIGINAL');
  const abort=new AbortController();abort.abort();await assert.rejects(inspect(f,{signal:abort.signal}),{code:'WAL_SCOPE_CHANGED'});
  await write(f,[[C,'clock',2],[J,2,{...row,seq:2}]]);
  await assert.rejects(inspect(f),{code:'WAL_FORMAT'});
- console.log('PASS readonly retained WAL scan, Blob byte fingerprint, concurrent change, scope and duplicate ID rejection; no replay permission');
+ console.log('PASS readonly WAL, retained-file rows and live editor-file fingerprint, same-size replacement, concurrent change, scope and duplicate ID rejection; no replay permission');
 })().catch(e=>{console.error(e);process.exitCode=1;});

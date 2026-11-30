@@ -1,6 +1,7 @@
 /* Development-only WAL evidence scanner. No app wiring or migration.
- * Scan every physically retained WAL/control row, including unrelated/ambiguous
- * project rows (no destructive ownership inference). Return fingerprints only.
+ * Scan every physically retained WAL/control/editor file row, including
+ * unrelated/ambiguous project rows (no destructive ownership inference).
+ * Return fingerprints and counts only; not a file completeness certificate.
  * Blob content is hashed in bounded slices after the readonly transaction.
  * A second snapshot detects changes. This is not an atomic cross-DB proof.
  */
@@ -39,7 +40,7 @@ function capture(value,budget,blobs,depth=0){
   if(value===null||typeof value==='boolean'||typeof value==='string'||typeof value==='number'){
     need(typeof value!=='number'||Number.isFinite(value),'WAL_FORMAT','Nonfinite WAL number');
     if(typeof value==='string'){budget.text+=Buffer.byteLength(value);need(budget.text<=limits.text,'WAL_LIMIT','WAL text exceeds inspection limit');}
-    return [typeof value,value];
+    return [typeof value,typeof value==='number'&&Object.is(value,-0)?'-0':value];
   }
   need(value&&typeof value==='object','WAL_FORMAT','Unsupported WAL data type');
   if(Array.isArray(value)){
@@ -58,7 +59,7 @@ async function snapshot(factory,old,localProjectId,check){
     const captured=await new Promise((resolve,reject)=>{
       const tx=db.transaction([JOURNAL,CONTROL,FILES],'readonly');
       const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set();
-      let binding,claim,clock,prevSeq=0,walRows=0,error;
+      let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
       const fail=e=>{error=e;try{tx.abort();}catch{}};
       function add(store,key,value){
         need(++budget.rows<=limits.rows,'WAL_LIMIT','Too many retained rows');
@@ -67,6 +68,20 @@ async function snapshot(factory,old,localProjectId,check){
       }
       // Sequential cursors produce deterministic order, independent of callback interleaving.
       const control=tx.objectStore(CONTROL),log=tx.objectStore(JOURNAL);
+      function scanFiles(){
+        const q=tx.objectStore(FILES).openCursor();
+        q.onsuccess=()=>{try{
+          check();const item=q.result;if(!item)return;
+          fileRows++;const value=item.value;
+          // No ownership inference from a drawing identifier. Include ALL
+          // file-store rows, also workspace metadata and unknown key formats.
+          if(typeof item.key==='string'&&/^(?:background:|photo:|dxf:)/.test(item.key)){
+            if(value instanceof Blob){originalBlobRows++;originalBlobBytes+=value.size;}
+            else originalOtherRows++;
+          }
+          add(FILES,item.key,value);item.continue();
+        }catch(e){fail(e);}};
+      }
       const a=control.openCursor();
       a.onsuccess=()=>{try{
         check();const item=a.result;
@@ -79,13 +94,16 @@ async function snapshot(factory,old,localProjectId,check){
             valid(claim.id)&&Array.isArray(claim.rowIds),'WAL_SCOPE','Claim is not bound to old scope');
           const q=log.openCursor();
           q.onsuccess=()=>{try{
-            check();const item=q.result;if(!item)return;
+            check();const item=q.result;if(!item){scanFiles();return;}
             const row=item.value;
-            need(row?.kind==='sentlog-app-intent'&&row.version===1&&valid(row.id)&&!ids.has(row.id)&&
+            const intent=row?.kind==='sentlog-app-intent',retention=row?.kind==='sentlog-file-retention';
+            need((intent||retention)&&row.version===1&&valid(row.id)&&!ids.has(row.id)&&
               Number.isSafeInteger(row.seq)&&row.seq===item.key&&row.seq>prevSeq&&row.seq<=clock&&
-              Array.isArray(row.projectIds)&&Array.isArray(row.drawingIds)&&Array.isArray(row.changes)&&Array.isArray(row.files),
+              Array.isArray(row.projectIds)&&Array.isArray(row.drawingIds)&&Array.isArray(row.files)&&
+              (intent?Array.isArray(row.changes):Array.isArray(row.resolvedProjectIds)&&Array.isArray(row.proofs)),
               'WAL_FORMAT','Invalid or duplicate retained intent');
-            prevSeq=row.seq;ids.add(row.id);walRows++;add(JOURNAL,item.key,row);item.continue();
+            prevSeq=row.seq;ids.add(row.id);if(intent)walRows++;else retentionRows++;
+            add(JOURNAL,item.key,row);item.continue();
           }catch(e){fail(e);}};
           return;
         }
@@ -94,7 +112,7 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,walRows,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
     });
@@ -109,7 +127,9 @@ async function snapshot(factory,old,localProjectId,check){
       h.update(JSON.stringify([i,b.digest('hex')])+'\n');
     }
     check();
-    return {sha256:h.digest('hex'),walRows:captured.walRows,rows:captured.budget.rows,blobBytes:captured.budget.blob,
+    return {sha256:h.digest('hex'),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
+      originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
+      rows:captured.budget.rows,blobBytes:captured.budget.blob,
       blobCount:captured.blobs.length,bindingId:captured.bindingId,baselineId:captured.baselineId,
       clock:captured.clock,ackedSeq:captured.ackedSeq,claimId:captured.claimId};
   }finally{db.close();}
@@ -126,6 +146,6 @@ async function inspectRetainedWal({indexedDB,oldScope,scope,localProjectId,curre
   need(a.sha256===b.sha256,'WAL_CHANGED','Retained WAL or control rows changed');
   check();
   return {...a,kind:'retained-wal-inspection',oldScope:old,currentScope:current,localProjectId,
-    retainedRowsReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
+    retainedRowsReadVerified:true,editorFileRowsReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
 }
 module.exports={inspectRetainedWal};
