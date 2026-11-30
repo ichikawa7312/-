@@ -6,7 +6,7 @@ const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {createHash}=require('node:crypto');
 const {inspectPending}=require('./iphone-scope-recovery-plan.cjs');
-const {inspectRetainedWal}=require('./iphone-scope-recovery-wal.cjs');
+const {inspectRetainedWal,inspectOriginalStore}=require('./iphone-scope-recovery-wal.cjs');
 const DB='sentlog-delta-v1',STORE='replicas';
 const keys=['ownerId','projectId','deviceId'];
 const baselineKeys=['baselineId','ownerId','projectId','clientProjectId','snapshotRevision','snapshotSha256','manifestSha256','metadataManifestSha256'];
@@ -155,12 +155,16 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope,signal};
   check();
   // Observe existing new-registration work, never initialize or replace it.
+  const originalsBefore=await inspectOriginalStore(options);check();
   const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
   const before=await inspectRetainedWal(options);check();
   const disk=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null});check();
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
   const after=await inspectRetainedWal(options);check();
   need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
+  const originalsAfter=await inspectOriginalStore(options);check();
+  need(originalsBefore.present===originalsAfter.present&&originalsBefore.sha256===originalsAfter.sha256,
+    'RECOVERY_EVIDENCE_ORIGINAL_CHANGED','Camera-original database changed during inspection; retain all bytes');
   // Server changes during the long file scan invalidate earlier observations.
   const finalMode=await transport.inspect({signal});check();
   need(same(finalMode,current)&&finalMode.enabled===true&&finalMode.headSeq===disk.headSeq&&
@@ -178,7 +182,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   if(targetAfter!==null)need(targetAfter.envelope.state.cursor<=disk.headSeq,
     'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is ahead of authenticated head');
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
-    oldScope:old,currentScope:current,disk,retainedWal:after,crossStoreObservationsMatched:true,
+    oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,crossStoreObservationsMatched:true,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
