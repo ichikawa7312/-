@@ -213,4 +213,69 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
 // Only the development test harness requests an alternate-envelope draft.
 function inspectReplayDraft(options){return inspectPending({...options,experimentalDraft:true});}
 function inspectBatchDraft(options){return inspectPending({...options,experimentalBatch:true});}
-module.exports={inspectPending,inspectReplayDraft,inspectBatchDraft};
+// Development-only supplied-evidence check; no network, local ACK or writes.
+// An alternate ID or a successful reply alone cannot confirm a batch.
+function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply,page}={}){
+  need(old&&current&&fields.every(k=>valid(old[k])&&valid(current[k]))&&
+    old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&
+    r?.pid===current.projectId&&r.old_did===old.deviceId&&r.new_did===current.deviceId&&valid(r.bid)&&
+    Number.isSafeInteger(r.pinned_head)&&r.pinned_head>=0&&Array.isArray(r.plan_units)&&
+    r.plan_units.length>0&&r.plan_units.length<=64,'RECOVERY_READBACK_SCOPE','Invalid request or scope');
+  need(bytes(canon(r.plan_units))<=4*1024*1024,'RECOVERY_READBACK_LIMIT','Request too large');
+  const events=new Set(),groups=new Set();let expectedEnd=r.pinned_head;
+  for(const {source,target} of r.plan_units){
+    D.validateOutboxEntry(source);D.validateOutboxEntry(target);
+    need(source.projectId===old.projectId&&source.deviceId===old.deviceId&&
+      C.equal(draftUnit(source,old,current,r.bid).candidate,target),
+      'RECOVERY_READBACK_REQUEST','Target is not the exact deterministic alternate');
+    for(const unit of [source,target]){
+      for(const e of D.eventsOf(unit)){
+        need(!events.has(e.eventId),'RECOVERY_READBACK_REQUEST','Repeated event');events.add(e.eventId);
+      }
+      if(unit.kind==='atomic-group'){
+        need(!groups.has(unit.groupId),'RECOVERY_READBACK_REQUEST','Repeated group');groups.add(unit.groupId);
+      }
+    }
+    expectedEnd+=D.eventsOf(target).length;
+  }
+  need(Number.isSafeInteger(expectedEnd)&&r.batch_key==='recovery-batch-v1:'+
+    hash(canon(['sentlog-recovery-batch-v1',old,current,r.bid,r.plan_units])),
+    'RECOVERY_READBACK_REQUEST','Request identity mismatch');
+  const ack=reply?.ack;
+  need(['committed','exact-retry'].includes(reply?.status)&&ack?.startSeq===r.pinned_head+1&&
+    ack.endSeq===expectedEnd&&Array.isArray(ack.receipts)&&ack.receipts.length===r.plan_units.length,
+    'RECOVERY_READBACK_ACK','Receipt range or count mismatch');
+  need(same(page,current)&&Number.isSafeInteger(page.headSeq)&&page.headSeq>=expectedEnd&&
+    Array.isArray(page.events)&&page.events.length<=100&&typeof page.hasMore==='boolean',
+    'RECOVERY_READBACK_HISTORY','Readback scope, head or page invalid');
+  const rows=page.events;let cursor=rows[0]?.seq-1,index=0,total=0;
+  need(Number.isSafeInteger(cursor)&&cursor>=0&&cursor<=r.pinned_head,
+    'RECOVERY_READBACK_HISTORY','Readback begins after required sequence');
+  for(const row of rows){
+    const grouped=own(row,'group'),entry=grouped?row.group:row.event;
+    D.validateOutboxEntry(entry);
+    const end=grouped?row.endSeq:row.seq;
+    total+=bytes(canon(row));
+    need(total<=64*1024*1024&&row.seq===cursor+1&&entry.projectId===current.projectId&&end<=page.headSeq&&
+      (grouped?(entry.kind==='atomic-group'&&!own(row,'event')&&end===row.seq+entry.events.length-1):
+        (entry.kind!=='atomic-group'&&!own(row,'endSeq')&&!own(row,'groupId'))),
+      'RECOVERY_READBACK_HISTORY','Incomplete or malformed history');
+    if(row.seq>r.pinned_head&&row.seq<=expectedEnd){
+      const target=r.plan_units[index]?.target,unitAck=ack.receipts[index];
+      need(target&&end<=expectedEnd&&C.equal(entry,target)&&unitAck?.duplicate===false&&
+        (grouped?(unitAck.startSeq===row.seq&&unitAck.endSeq===end):unitAck.seq===row.seq),
+        'RECOVERY_READBACK_MISMATCH','Receipt or immutable target differs from request');index++;
+    }else{
+      need(end<=r.pinned_head||row.seq>expectedEnd,'RECOVERY_READBACK_HISTORY','Boundary splits atomic group');
+      need(!D.eventsOf(entry).some(e=>events.has(e.eventId))&&(!grouped||!groups.has(entry.groupId)),
+        'RECOVERY_READBACK_MISMATCH','Source or alternate observed outside expected batch');
+    }
+    cursor=end;
+  }
+  need(index===r.plan_units.length&&cursor>=expectedEnd&&page.hasMore===(cursor<page.headSeq),
+    'RECOVERY_READBACK_HISTORY','Complete batch readback not supplied');
+  return {kind:'isolated-batch-readback-v1',requestSha256:hash(canon(r)),replySha256:hash(canon(reply)),
+    historySha256:hash(canon(rows)),startSeq:ack.startSeq,endSeq:ack.endSeq,matchedUnits:index,
+    exactReadbackObserved:true,authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
+}
+module.exports={inspectPending,inspectReplayDraft,inspectBatchDraft,inspectBatchReadback};

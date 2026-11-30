@@ -3,7 +3,7 @@
 // No live account, device or original bytes. All changes are rolled back.
 const assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
-const {inspectBatchDraft}=require('../tools/iphone-scope-recovery-plan.cjs');
+const {inspectBatchDraft,inspectBatchReadback}=require('../tools/iphone-scope-recovery-plan.cjs');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 assert.equal(process.env.GITHUB_ACTIONS,'true');
@@ -68,6 +68,26 @@ function transport(snapshot){
   assert(C.equal(received[0].event,request.plan_units[0].target));
   assert(C.equal(received[1].group,request.plan_units[1].target));
   assert.equal(received[1].seq,6);assert.equal(received[1].endSeq,7);
+  // The same request must match the native receipt and exact history.
+  const verify=(reply=observed.first,page=observed.page,r=request)=>inspectBatchReadback({
+    request:r,oldScope:old,currentScope:current,reply,page});
+  const checked=verify();
+  assert.equal(checked.matchedUnits,2);assert.equal(checked.exactReadbackObserved,true);
+  assert.equal(checked.ackAuthorized,false);assert.equal(checked.readyForReplay,false);
+  assert.equal(verify(observed.retry).requestSha256,checked.requestSha256);
+  const badReply=structuredClone(observed.first);badReply.ack.receipts.pop();
+  assert.throws(()=>verify(badReply),{code:'RECOVERY_READBACK_ACK'});
+  const badUnit=structuredClone(observed.first);badUnit.ack.receipts[1].endSeq--;
+  assert.throws(()=>verify(badUnit),{code:'RECOVERY_READBACK_MISMATCH'});
+  const missing=structuredClone(observed.page);missing.events.pop();
+  assert.throws(()=>verify(observed.first,missing),{code:'RECOVERY_READBACK_HISTORY'});
+  const changed=structuredClone(observed.page);
+  changed.events.at(-1).group.events[1].eventId='different-event';
+  assert.throws(()=>verify(observed.first,changed),{code:'RECOVERY_READBACK_MISMATCH'});
+  assert.throws(()=>verify(observed.first,{...observed.page,deviceId:old.deviceId}),{code:'RECOVERY_READBACK_HISTORY'});
+  const tampered=structuredClone(request);tampered.batch_key='recovery-batch-v1:'+'0'.repeat(64);
+  assert.throws(()=>verify(observed.first,observed.page,tampered),{code:'RECOVERY_READBACK_REQUEST'});
+  console.log('PASS exact native batch receipt/readback verification; incomplete or changed evidence rejected; no ACK authorized');
   // A fresh scan of alternate history cannot authorize another draft or ACK.
   const later=await plan(observed.page);
   assert.equal(later.batchDraft.reason,'review-required');assert.equal(later.batchDraft.request,null);
