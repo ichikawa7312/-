@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# CI-only, two independent PostgreSQL connections. No live endpoints.
+set -euo pipefail
+test "$(printenv PGDATABASE)" = sentlog_delta_test || { echo "unsafe database target" >&2; exit 1; }
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+owner=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+p1=77777777-1111-4111-8111-111111111111
+p2=77777777-2222-4222-8222-222222222222
+old=aaaaaaaa-0000-4000-8000-000000000001
+new=aaaaaaaa-0000-4000-8000-000000000071
+base=77777777-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+
+# Build the synthetic payload before switching to the normal authenticated RPC.
+# The alternate project is deliberate: a per-project lock alone cannot exclude
+# an owner-wide source event ID collision from this independent writer.
+normal() {
+  local id=$1 hold=$2 app=$3
+  PGAPPNAME="$app" stdbuf -oL psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+    -v eid="$id" -v owner="$owner" -v pid="$p2" -v did="$old" -v hold="$hold" <<'SQL'
+BEGIN;
+SELECT sentlog_delta_private.test_recovery_event(:'eid',:'pid',:'did') AS payload \gset
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub',:'owner',true);
+SELECT public.sentlog_delta_append_v1(:'pid',:'did',:'eid','recovery-drawing','rec-'||:'eid',:'payload'::jsonb);
+\echo WRITTEN
+SELECT pg_sleep(:'hold'::double precision);
+COMMIT;
+SQL
+}
+recovery() {
+  local id=$1 head=$2 hold=$3 app=$4
+  PGAPPNAME="$app" stdbuf -oL psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+    -v eid="$id" -v owner="$owner" -v pid="$p1" -v old="$old" -v new="$new" -v base="$base" \
+    -v head="$head" -v hold="$hold" <<'SQL'
+BEGIN;
+SELECT set_config('request.jwt.claim.sub',:'owner',true);
+SELECT sentlog_delta_private.test_recovery_replay(:'pid',:'old',:'new',:'base',:'head'::bigint,e,
+  sentlog_delta_private.test_recovery_alternate(e,:'new'))
+FROM (SELECT sentlog_delta_private.test_recovery_event(:'eid') e) q;
+\echo WRITTEN
+SELECT pg_sleep(:'hold'::double precision);
+COMMIT;
+SQL
+}
+written() {
+  local logfile=$1
+  for _ in $(seq 1 100); do
+    if grep -q '^WRITTEN$' "$logfile"; then return 0; fi
+    sleep .05
+  done
+  cat "$logfile"; echo 'first transaction did not reach commit barrier' >&2; return 1
+}
+blocked() {
+  local app=$1
+  for _ in $(seq 1 60); do
+    if test "$(psql -XqAt -v ON_ERROR_STOP=1 -v app="$app" <<'SQL'
+SELECT count(*) FROM pg_stat_activity WHERE application_name=:'app' AND wait_event_type='Lock';
+SQL
+)" = 1; then return 0; fi
+    sleep .05
+  done
+  echo 'contender did not overlap the open transaction' >&2; return 1
+}
+expect_collision() {
+  local pid=$1 logfile=$2
+  if wait "$pid"; then cat "$logfile"; echo 'both transactions accepted the same original ID' >&2; return 1; fi
+  # Distinguish a real reservation conflict from timeout, setup, or SQL error.
+  grep -q '23505' "$logfile" && grep -q 'test_recovery_ids_pkey' "$logfile" || { cat "$logfile"; return 1; }
+}
+
+normal old-wins 5 test-recovery-old-first >"$dir/old-first" 2>&1 & a=$!
+written "$dir/old-first"
+recovery old-wins 4 0 test-recovery-old-contender >"$dir/old-contender" 2>&1 & b=$!
+if ! blocked test-recovery-old-contender; then cat "$dir/old-first" "$dir/old-contender"; wait "$a" || true; wait "$b" || true; exit 1; fi
+wait "$a" || { cat "$dir/old-first"; exit 1; }
+expect_collision "$b" "$dir/old-contender"
+
+recovery new-wins 4 5 test-recovery-new-first >"$dir/new-first" 2>&1 & a=$!
+written "$dir/new-first"
+normal new-wins 0 test-recovery-new-contender >"$dir/new-contender" 2>&1 & b=$!
+if ! blocked test-recovery-new-contender; then cat "$dir/new-first" "$dir/new-contender"; wait "$a" || true; wait "$b" || true; exit 1; fi
+wait "$a" || { cat "$dir/new-first"; exit 1; }
+expect_collision "$b" "$dir/new-contender"
+
+# New connection after both commits: exact same group mapping survives a lost
+# response/process restart; no further sequence or notification is allocated.
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT set_config('request.jwt.claim.sub','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',false);
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=5 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
+ (SELECT last_seq=1 FROM sentlog_delta_private.heads WHERE project_id='77777777-2222-4222-8222-222222222222') AND
+ (SELECT count(*)=1 FROM public.sentlog_delta_events WHERE event_id='old-wins') AND
+ (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id='new-wins') AND
+ (SELECT count(*)=0 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='old-wins') AND
+ (SELECT count(*)=1 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='new-wins') AND
+ (SELECT count(*)=1 FROM public.sentlog_delta_events WHERE event_id=(SELECT target_unit->>'eventId' FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='new-wins')),
+ 'both race directions: exactly one commit, dense project sequences, durable source-to-target mapping');
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT sentlog_delta_private.test_recovery_replay(project_id,old_device,current_device,baseline_id,1,source_unit,target_unit)
+   =jsonb_build_object('status','exact-retry','ack',acknowledgement)
+   FROM sentlog_delta_private.test_recovery_receipts WHERE source_id='whole'),
+ 'a fresh connection recovers the entire existing group receipt without replay');
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=5 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111'),
+ 'retry did not advance the sequence');
+SQL
