@@ -4,7 +4,7 @@ const {IDBFactory}=require('fake-indexeddb');
 const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
-const {inspectDiskPending}=require('../tools/iphone-scope-recovery-disk.cjs');
+const {inspectDiskPending,inspectRecoveryEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -21,9 +21,51 @@ function fixture(f){let hook=null,current={...now},server={...baseline};
  const transport={getScope:()=>current,inspect:async()=>{await hook?.();return {...current,enabled:true,headSeq:0,baseline:server};},
  list(){throw Error('No events at head zero');},push(){throw Error('Never push');}};
  return {inspect:options=>inspectDiskPending({indexedDB:f,oldScope:old,scope:now,localProjectId,transport,currentScope:()=>current,...options}),
+ evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
  onInspect:fn=>{hook=fn;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
+const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
+async function writeWal(f,bytes,create=false){
+ const db=await new Promise((resolve,reject)=>{const q=f.open(WDB,2);
+   q.onupgradeneeded=()=>{if(create)for(const n of [WJ,WC,WF])q.result.createObjectStore(n);else q.transaction.abort();};
+   q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+ try{await new Promise((resolve,reject)=>{const t=db.transaction([WJ,WC,WF],'readwrite');
+   if(create){t.objectStore(WC).put({version:1,kind:'binding',id:'binding',scope:old,localProjectId,
+     baselineId:baseline.baselineId,phase:'active',ackedSeq:0,cutoffSeq:0},'binding:'+localProjectId);
+     t.objectStore(WC).put(1,'clock');t.objectStore(WJ).put({version:1,kind:'sentlog-app-intent',
+       id:'wal:1',seq:1,projectIds:[localProjectId],drawingIds:['d'],changes:[],files:[]},1);}
+   t.objectStore(WF).put(new Blob([bytes]),'photo:d:p');t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}
+ finally{db.close();}
+}
 (async()=>{
+ const both=new IDBFactory(),stable=make();await write(both,stable,true);await writeWal(both,'ABC',true);
+ const evidence=await fixture(both).evidence();
+ assert.equal(evidence.crossStoreObservationsMatched,true);
+ assert.equal(evidence.disk.oldReplicaSha256,hash(stable));
+ assert.equal(evidence.retainedWal.originalBlobBytes,3);
+ for(const flag of ['atomicCrossDatabaseSnapshot','walVerified','originalFilesVerified','deviceOwnershipVerified','readyForReplay'])assert.equal(evidence[flag],false);
+ assert.deepEqual(await read(both),stable);
+ // Same-sized replacement during server scan: each individual store can
+ // appear stable, but the bracket must reject the combined evidence.
+ const walRace=fixture(both);let replaced=false;
+ walRace.onInspect(async()=>{if(!replaced){replaced=true;await writeWal(both,'ABD');}});
+ await assert.rejects(walRace.evidence(),{code:'RECOVERY_EVIDENCE_CHANGED'});
+ assert.notEqual((await fixture(both).evidence()).retainedWal.sha256,evidence.retainedWal.sha256);
+ await writeWal(both,'ABC');
+ let walOpens=0;
+ const wrapper={databases:()=>both.databases(),open:(name,...args)=>{
+   // Inject a durable replica update before the last replica read,
+   // without mutating any WAL or file row.
+   if(name===WDB)walOpens++;
+   return both.open(name,...args);
+ }};
+ // A separate committed replica edit at the final scanner boundary.
+ let scans=0;const boundary={open:(...args)=>wrapper.open(...args),async databases(){
+   if(++scans===6)await write(both,{...stable,revision:2});return both.databases();
+ }};
+ await assert.rejects(fixture(both).evidence({indexedDB:boundary}),{code:'RECOVERY_EVIDENCE_CHANGED'});
+ assert.equal((await read(both)).revision,2);
+ console.log('PASS cross-store recovery evidence rejects same-size original replacement and late replica edits; never authorizes replay');
  const empty=new IDBFactory();await assert.rejects(fixture(empty).inspect(),{code:'RECOVERY_DISK_MISSING'});
  assert.equal((await empty.databases()).length,0);
  const f=new IDBFactory(),envelope=make();await write(f,envelope,true);

@@ -6,6 +6,7 @@ const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {createHash}=require('node:crypto');
 const {inspectPending}=require('./iphone-scope-recovery-plan.cjs');
+const {inspectRetainedWal}=require('./iphone-scope-recovery-wal.cjs');
 const DB='sentlog-delta-v1',STORE='replicas';
 const keys=['ownerId','projectId','deviceId'];
 const baselineKeys=['baselineId','ownerId','projectId','clientProjectId','snapshotRevision','snapshotSha256','manifestSha256','metadataManifestSha256'];
@@ -81,4 +82,31 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
   return {...receipt,localProjectId,oldReplicaRevision:first.envelope.revision,oldReplicaSha256:first.sha256,
     oldReplicaReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
 }
-module.exports={inspectDiskPending};
+// Read-only cross-store evidence bracket. Each individual scanner checks
+// its own stable snapshot; this coordinator detects intervening committed
+// edits across the receipt scan as well. It is NOT a cross-DB lock or
+// completeness proof, and must never authorize replay or an ACK.
+async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,signal}={}){
+  const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]]));
+  const current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
+  need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&
+    old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId)&&valid(baselineId),
+    'RECOVERY_SCOPE','Invalid evidence scope');
+  const check=()=>need(!signal?.aborted&&same(current,currentScope?.())&&same(current,transport?.getScope?.()),
+    'RECOVERY_SCOPE_CHANGED','Recovery registration changed');
+  const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope,signal};
+  check();
+  const before=await inspectRetainedWal(options);check();
+  const disk=await inspectDiskPending(options);check();
+  need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
+  const after=await inspectRetainedWal(options);check();
+  need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
+  const last=await readExisting(indexedDB,old);check();
+  need(last.envelope.revision===disk.oldReplicaRevision&&last.sha256===disk.oldReplicaSha256,
+    'RECOVERY_EVIDENCE_CHANGED','Replica changed during final WAL scan');
+  return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
+    oldScope:old,currentScope:current,disk,retainedWal:after,crossStoreObservationsMatched:true,
+    atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
+    deviceOwnershipVerified:false,readyForReplay:false};
+}
+module.exports={inspectDiskPending,inspectRecoveryEvidence};
