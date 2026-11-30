@@ -104,6 +104,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/sentlog-prototype-deps/node_modules"
           node tests/delta_sync_protocol.test.cjs
           node tests/delta_iphone_recovery_disk.test.cjs
+          node tests/delta_iphone_recovery_wal.test.cjs
           node tests/blob_sha256.test.cjs
           node tests/blob_hash_integration.test.cjs
           node tests/delta_sync_adversarial.test.cjs
