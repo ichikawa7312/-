@@ -15,14 +15,14 @@ const make=()=>{const state={version:2,scope:{...old},cursor:0,records:{[D.keyOf
  return {storageVersion:1,revision:1,scope:{...old},state,provenance:{version:1,scope:{...old},baseline:{...baseline},
  source:{localProjectId,fingerprint:'d'.repeat(64)},initialStateSha256:hash(state)}};};
 const open=(f,create=false)=>new Promise((resolve,reject)=>{const q=f.open(dbName,1);q.onupgradeneeded=()=>{if(create)q.result.createObjectStore(store);else q.transaction.abort();};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
-async function write(f,value,create=false){const db=await open(f,create);try{await new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value,key);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}finally{db.close();}}
-async function read(f){const db=await open(f);try{return await new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),q=t.objectStore(store).get(key);t.oncomplete=()=>resolve(q.result);t.onabort=()=>reject(t.error);});}finally{db.close();}}
-function fixture(f){let hook=null,current={...now},server={...baseline};
- const transport={getScope:()=>current,inspect:async()=>{await hook?.();return {...current,enabled:true,headSeq:0,baseline:server};},
+async function write(f,value,create=false,rowKey=key){const db=await open(f,create);try{await new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value,rowKey);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}finally{db.close();}}
+async function read(f,rowKey=key){const db=await open(f);try{return await new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),q=t.objectStore(store).get(rowKey);t.oncomplete=()=>resolve(q.result);t.onabort=()=>reject(t.error);});}finally{db.close();}}
+function fixture(f){let hook=null,current={...now},server={...baseline},head=0,inspections=0;
+ const transport={getScope:()=>current,inspect:async()=>{await hook?.(++inspections);return {...current,enabled:true,headSeq:head,baseline:server};},
  list(){throw Error('No events at head zero');},push(){throw Error('Never push');}};
  return {inspect:options=>inspectDiskPending({indexedDB:f,oldScope:old,scope:now,localProjectId,transport,currentScope:()=>current,...options}),
  evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
- onInspect:fn=>{hook=fn;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
+ onInspect:fn=>{hook=fn;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
 async function writeWal(f,bytes,create=false){
@@ -41,6 +41,31 @@ async function writeWal(f,bytes,create=false){
  const both=new IDBFactory(),stable=make();await write(both,stable,true);await writeWal(both,'ABC',true);
  const evidence=await fixture(both).evidence();
  assert.equal(evidence.crossStoreObservationsMatched,true);
+ assert.equal(evidence.serverHeadRechecked,true);
+ assert.deepEqual(evidence.targetReplica,{present:false});
+ const targetKey=JSON.stringify(Object.values(now));
+ const targetEvent=D.diffRecord(null,C.upgrade({id:'target-record',memo:'new registration pending',photos:[]}),
+   {eventId:'target-event',projectId:now.projectId,deviceId:now.deviceId,drawingId:'d'});
+ const targetState={version:2,scope:{...now},cursor:0,
+   records:{[D.keyOf('d','target-record')]:targetEvent.record},outbox:[targetEvent]};
+ const target={...make(),scope:{...now},state:targetState,
+   provenance:{...make().provenance,scope:{...now},initialStateSha256:hash(targetState)}};
+ const targetRace=fixture(both);
+ targetRace.onInspect(async n=>{if(n===3)await write(both,target,false,targetKey);});
+ await assert.rejects(targetRace.evidence(),{code:'RECOVERY_EVIDENCE_TARGET_CHANGED'});
+ assert.deepEqual(await read(both,targetKey),target);
+ const withTarget=await fixture(both).evidence();
+ assert.deepEqual(withTarget.targetReplica,{present:true,revision:1,sha256:hash(target),pendingUnits:1,blockedUnits:0});
+ const targetEdit=fixture(both);
+ targetEdit.onInspect(async n=>{if(n===3)await write(both,{...target,revision:2},false,targetKey);});
+ await assert.rejects(targetEdit.evidence(),{code:'RECOVERY_EVIDENCE_TARGET_CHANGED'});
+ assert.equal((await read(both,targetKey)).revision,2);
+ const headRace=fixture(both);headRace.onInspect(n=>{if(n===3)headRace.changeHead();});
+ await assert.rejects(headRace.evidence(),{code:'RECOVERY_EVIDENCE_HEAD_CHANGED'});
+ const lateBaseline=fixture(both);lateBaseline.onInspect(n=>{if(n===3)lateBaseline.changeBaseline();});
+ await assert.rejects(lateBaseline.evidence(),{code:'RECOVERY_EVIDENCE_HEAD_CHANGED'});
+ assert.deepEqual(await read(both),stable);
+ console.log('PASS current replica appearance and edit, late server head and baseline changes block recovery evidence; both replicas untouched by inspector');
  assert.equal(evidence.disk.oldReplicaSha256,hash(stable));
  assert.equal(evidence.retainedWal.originalBlobBytes,3);
  for(const flag of ['atomicCrossDatabaseSnapshot','walVerified','originalFilesVerified','deviceOwnershipVerified','readyForReplay'])assert.equal(evidence[flag],false);
@@ -61,7 +86,7 @@ async function writeWal(f,bytes,create=false){
  }};
  // A separate committed replica edit at the final scanner boundary.
  let scans=0;const boundary={open:(...args)=>wrapper.open(...args),async databases(){
-   if(++scans===6)await write(both,{...stable,revision:2});return both.databases();
+   if(++scans===7)await write(both,{...stable,revision:2});return both.databases();
  }};
  await assert.rejects(fixture(both).evidence({indexedDB:boundary}),{code:'RECOVERY_EVIDENCE_CHANGED'});
  assert.equal((await read(both)).revision,2);

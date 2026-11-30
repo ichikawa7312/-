@@ -31,7 +31,7 @@ async function openExisting(factory){
       db.onversionchange=()=>db.close();resolve(db);};
   });
 }
-async function readExisting(factory,scope){
+async function readExisting(factory,scope,{allowAbsent=false}={}){
   need(keys.every(k=>valid(scope?.[k])),'RECOVERY_SCOPE','Invalid old scope');
   const key=JSON.stringify(keys.map(k=>scope[k])),db=await openExisting(factory);
   try{
@@ -43,6 +43,7 @@ async function readExisting(factory,scope){
       tx.onabort=()=>reject(tx.error||Error('Replica read aborted'));
       tx.onerror=()=>{};
     });
+    if(envelope===undefined&&allowAbsent)return null;
     need(envelope?.storageVersion===1&&Number.isSafeInteger(envelope.revision)&&envelope.revision>0&&same(envelope.scope,scope),
       'RECOVERY_DISK_MISSING','Existing scoped replica not confirmed');
     D.validateState(envelope.state,scope,true);
@@ -96,16 +97,32 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     'RECOVERY_SCOPE_CHANGED','Recovery registration changed');
   const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope,signal};
   check();
+  // Observe existing new-registration work, never initialize or replace it.
+  const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
   const before=await inspectRetainedWal(options);check();
   const disk=await inspectDiskPending(options);check();
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
   const after=await inspectRetainedWal(options);check();
   need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
+  // Server changes during the long file scan invalidate earlier observations.
+  const finalMode=await transport.inspect({signal});check();
+  need(same(finalMode,current)&&finalMode.enabled===true&&finalMode.headSeq===disk.headSeq&&
+    hash(canon(finalMode.baseline))===disk.baselineSha256,
+    'RECOVERY_EVIDENCE_HEAD_CHANGED','Server head or baseline changed after receipt inspection');
   const last=await readExisting(indexedDB,old);check();
   need(last.envelope.revision===disk.oldReplicaRevision&&last.sha256===disk.oldReplicaSha256,
     'RECOVERY_EVIDENCE_CHANGED','Replica changed during final WAL scan');
+  const targetAfter=await readExisting(indexedDB,current,{allowAbsent:true});check();
+  need((targetBefore===null&&targetAfter===null)||
+    (targetBefore!==null&&targetAfter!==null&&targetBefore.envelope.revision===targetAfter.envelope.revision&&
+      targetBefore.sha256===targetAfter.sha256),
+    'RECOVERY_EVIDENCE_TARGET_CHANGED','Current registration replica appeared, disappeared or changed');
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
     oldScope:old,currentScope:current,disk,retainedWal:after,crossStoreObservationsMatched:true,
+    targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
+      sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
+      blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
+    serverHeadRechecked:true,
     atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
     deviceOwnershipVerified:false,readyForReplay:false};
 }
