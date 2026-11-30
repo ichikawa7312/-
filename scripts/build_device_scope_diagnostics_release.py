@@ -81,3 +81,5 @@ for path,value in pending.items():path.write_text(value,encoding='utf-8')
 subprocess.run(['node','--check',str(CLOUD)],cwd=ROOT,check=True)
 subprocess.run(['node','tests/device_scope_diagnostics.test.cjs'],cwd=ROOT,check=True)
 print('PASS v2.31: in-PWA, strictly read-only registered-device diagnostic, exact cloud URL and versioned service worker')
+# Apply the final guarded photo receiver after the diagnostic's own regression.
+subprocess.run(['python3','scripts/build_legacy_photo_lifecycle.py'],cwd=ROOT,check=True)
