@@ -17,12 +17,13 @@ const make=()=>{const state={version:2,scope:{...old},cursor:0,records:{[D.keyOf
 const open=(f,create=false)=>new Promise((resolve,reject)=>{const q=f.open(dbName,1);q.onupgradeneeded=()=>{if(create)q.result.createObjectStore(store);else q.transaction.abort();};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
 async function write(f,value,create=false,rowKey=key){const db=await open(f,create);try{await new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value,rowKey);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}finally{db.close();}}
 async function read(f,rowKey=key){const db=await open(f);try{return await new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),q=t.objectStore(store).get(rowKey);t.oncomplete=()=>resolve(q.result);t.onabort=()=>reject(t.error);});}finally{db.close();}}
-function fixture(f){let hook=null,current={...now},server={...baseline},head=0,inspections=0;
+function fixture(f){let hook=null,current={...now},server={...baseline},head=0,inspections=0,history=[];
  const transport={getScope:()=>current,inspect:async()=>{await hook?.(++inspections);return {...current,enabled:true,headSeq:head,baseline:server};},
- list(){throw Error('No events at head zero');},push(){throw Error('Never push');}};
+ list:async(project,after)=>{assert.equal(project,old.projectId);const page=history.filter(r=>r.seq>after);
+   Object.defineProperties(page,{headSeq:{value:head},hasMore:{value:false}});return page;},push(){throw Error('Never push');}};
  return {inspect:options=>inspectDiskPending({indexedDB:f,oldScope:old,scope:now,localProjectId,transport,currentScope:()=>current,...options}),
  evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
- onInspect:fn=>{hook=fn;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
+ onInspect:fn=>{hook=fn;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
 async function writeWal(f,bytes,create=false){
@@ -77,6 +78,13 @@ async function writeWal(f,bytes,create=false){
  const ahead={...target,revision:2,state:aheadState};
  await write(both,ahead,false,targetKey);
  await assert.rejects(fixture(both).evidence(),{code:'RECOVERY_EVIDENCE_TARGET_HEAD'});
+ const atomic={schema:1,kind:'atomic-group',groupId:'remote-group',projectId:old.projectId,deviceId:old.deviceId,
+   events:[event,{...event,eventId:'e2'}]};
+ const split=fixture(both);split.setHistory([{seq:1,endSeq:2,group:atomic}]);
+ await assert.rejects(split.evidence(),{code:'RECOVERY_EVIDENCE_TARGET_CURSOR_PARTIAL'});
+ assert.deepEqual(await read(both,targetKey),ahead);
+ await write(both,{...ahead,state:{...aheadState,cursor:2}},false,targetKey);
+ assert.equal((await split.evidence()).readyForReplay,false);
  await write(both,target,false,targetKey);
  console.log('PASS target pending-ID overlap, conflicting baseline and ahead-of-head cursor cannot authorize a merge; both replicas retained');
  const targetEdit=fixture(both);

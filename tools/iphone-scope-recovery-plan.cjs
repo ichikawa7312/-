@@ -61,7 +61,7 @@ function draftUnit(entry,old,current,baselineId){
   return {sourceSha256:hash(canon(entry)),sourceEventIds:D.eventsOf(entry).map(e=>e.eventId),
     sourceGroupId:grouped?entry.groupId:null,candidate};
 }
-async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false}={}){
+async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false,targetCursor=null}={}){
   need(oldState?.scope&&scope&&fields.every(k=>valid(oldState.scope[k])&&valid(scope[k]))&&
     oldState.scope.ownerId===scope.ownerId&&oldState.scope.projectId===scope.projectId&&
     oldState.scope.deviceId!==scope.deviceId&&valid(baselineId),
@@ -105,6 +105,8 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   };
   const pinned=await inspect(),head=pinned.head;
   need(head>=cursorAtStart&&head<=200000,'RECOVERY_LIMIT','Head is outside the verified inspection range');
+  need(targetCursor===null||(Number.isSafeInteger(targetCursor)&&targetCursor>=0&&targetCursor<=head),
+    'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is outside the authenticated project head');
   let cursor=0,readBytes=0;
   const seenEvents=new Set(),seenGroups=new Set(),history=createHash('sha256');
   while(cursor<head){
@@ -120,6 +122,12 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
       need(grouped?(entry.kind==='atomic-group'&&!own(row,'event')&&end===row.seq+entry.events.length-1):
         (entry.kind!=='atomic-group'&&!own(row,'endSeq')&&!own(row,'groupId')),
         'RECOVERY_SEQUENCE','Partial or invalid atomic receipt');
+      // A durable replica advances its cursor only after the entire atomic group.
+      // A cursor inside a group signals incomplete or inconsistent local state.
+      need(!grouped||cursorAtStart<row.seq||cursorAtStart>=end,
+        'RECOVERY_CURSOR_PARTIAL','Old replica cursor splits an atomic server receipt');
+      need(!grouped||targetCursor===null||targetCursor<row.seq||targetCursor>=end,
+        'RECOVERY_EVIDENCE_TARGET_CURSOR_PARTIAL','Current replica cursor splits an atomic server receipt');
       need(entry.projectId===current.projectId&&end<=head,'RECOVERY_SCOPE','Foreign or unpinned receipt');
       readBytes+=bytes(canon(row));need(readBytes<=64*1024*1024,'RECOVERY_LIMIT','Receipt scan exceeds inspection budget');
       for(const e of D.eventsOf(entry)){

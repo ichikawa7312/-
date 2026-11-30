@@ -76,6 +76,18 @@ function fixture(entries,state){
   edited.onList(()=>edited.state.outbox.push(b));
   await assert.rejects(edited.inspect(),{code:'RECOVERY_LOCAL_CHANGED'});
   assert.deepEqual(edited.state.outbox,[a,b]);
+  const splitHistory=[solo(a),grouped(acceptedGroup),solo(d)];
+  for(const cursor of [0,1,3,4]){
+    const state={...local([a]),cursor};
+    const ok=await fixture(splitHistory,state).inspect({targetCursor:cursor});
+    assert.equal(ok.readyForReplay,false);
+  }
+  const splitSource={...local([a]),cursor:2},splitBefore=clone(splitSource);
+  await assert.rejects(fixture(splitHistory,splitSource).inspect(),{code:'RECOVERY_CURSOR_PARTIAL'});
+  assert.deepEqual(splitSource,splitBefore);
+  await assert.rejects(fixture(splitHistory,local([a])).draft({targetCursor:2}),{code:'RECOVERY_EVIDENCE_TARGET_CURSOR_PARTIAL'});
+  for(const targetCursor of [-1,1.5,5])await assert.rejects(fixture(splitHistory,local([a])).inspect({targetCursor}),{code:'RECOVERY_EVIDENCE_TARGET_HEAD'});
+  console.log('PASS source and target cursors must end at complete atomic receipts; no partial group replay draft');
   const noBaseline=fixture([],local([a]));
   await assert.rejects(noBaseline.inspect({baselineId:'wrong'}),{code:'RECOVERY_BASELINE'});
   const cancelled=new AbortController();cancelled.abort();

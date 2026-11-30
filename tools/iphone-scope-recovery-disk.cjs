@@ -61,7 +61,7 @@ async function readExisting(factory,scope,{allowAbsent=false}={}){
     return {envelope,sha256:hash(encoded)};
   }finally{db.close();}
 }
-async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal}={}){
+async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null}={}){
   need(same(scope,currentScope?.())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]])),current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId),
@@ -75,7 +75,7 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
       return mode;
     }};
   const receipt=await inspectPending({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
-    transport:readOnlyTransport,currentScope,signal});
+    transport:readOnlyTransport,currentScope,signal,targetCursor});
   const second=await readExisting(indexedDB,old);
   need(first.envelope.revision===second.envelope.revision&&first.sha256===second.sha256,
     'RECOVERY_DISK_CHANGED','Durable replica changed during receipt inspection; preserve it and retry');
@@ -132,7 +132,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   // Observe existing new-registration work, never initialize or replace it.
   const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
   const before=await inspectRetainedWal(options);check();
-  const disk=await inspectDiskPending(options);check();
+  const disk=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null});check();
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
   const after=await inspectRetainedWal(options);check();
   need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
