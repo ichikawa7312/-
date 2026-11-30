@@ -5,6 +5,7 @@ const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
+const {retainFrozenRequest,readFrozenRequest}=require('../tools/iphone-scope-recovery-retry.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -74,6 +75,24 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal(batch.readyForReplay,false);
  assert.deepEqual(await read(both),stable);
  assert.equal((await fixture(both).batch()).batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ // A separate experimental journal never creates a DB on inspection and
+ // persists exactly one unauthorized request, even after competing scans.
+ const retryDB='sentlog-isolated-recovery-retry-v1';
+ const retryOptions={indexedDB:both,currentScope:now};
+ assert.equal(await readFrozenRequest(retryOptions),null);
+ assert.equal((await both.databases()).some(d=>d.name===retryDB),false);
+ const [frozen,duplicate]=await Promise.all([retainFrozenRequest({...retryOptions,evidence:batch}),
+   retainFrozenRequest({...retryOptions,evidence:batch})]);
+ assert.deepEqual(frozen,duplicate);
+ assert.deepEqual(frozen.request,batch.batchEvidence.draft.request);
+ assert.equal(frozen.authorized,false);
+ const reopened=await readFrozenRequest(retryOptions);
+ assert.deepEqual(reopened,frozen);
+ reopened.request.pinned_head++;
+ assert.deepEqual(await readFrozenRequest(retryOptions),frozen);
+ await assert.rejects(readFrozenRequest({...retryOptions,currentScope:{...now,deviceId:'third'}}),{code:'RETRY_SCOPE'});
+ await assert.rejects(retainFrozenRequest({...retryOptions,evidence:{...batch,readyForReplay:true}}),{code:'RETRY_EVIDENCE'});
+ assert.deepEqual(await read(both),stable);
  const accepted=fixture(both);accepted.setHistory([{seq:1,event}]);
  const acceptedBatch=await accepted.batch();
  assert.equal(acceptedBatch.batchEvidence.draft.reason,'nothing-to-replay');
@@ -88,6 +107,10 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  const changedBatch=await fixture(both).batch();
  assert.notEqual(changedBatch.batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
  assert.equal(changedBatch.batchEvidence.draft.request.batch_key,batch.batchEvidence.draft.request.batch_key);
+ await assert.rejects(retainFrozenRequest({...retryOptions,evidence:changedBatch}),{code:'RETRY_ALREADY_FROZEN'});
+ assert.deepEqual(await readFrozenRequest(retryOptions),frozen);
+ assert.deepEqual(await read(both),stable);
+ console.log('PASS isolated retry request survives reopen, duplicate preparation, changed evidence and destination without replacing source');
  await writeOriginal(both,'ORPHAN',false,'d:orphan',false);
  const orphan=await fixture(both).evidence();
  assert.equal(orphan.cameraOriginalStore.photoRows,2);
