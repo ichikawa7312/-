@@ -128,4 +128,6 @@ for path,value in PENDING.items():
     (ROOT/path).write_text(value,encoding='utf-8')
 subprocess.run(['node','--check',photo],cwd=ROOT,check=True)
 subprocess.run(['node','tests/legacy_photo_lifecycle.test.cjs'],cwd=ROOT,check=True)
+# Recheck the read-only diagnostics against the FINAL cache identity, not only v275.
+subprocess.run(['node','tests/device_scope_diagnostics.test.cjs'],cwd=ROOT,check=True)
 print('PASS final legacy photo lifecycle: cancellable reads, same-cycle ACK fence, versioned static resources')

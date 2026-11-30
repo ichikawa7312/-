@@ -25,7 +25,9 @@ assert(cloud.slice(earlyJournalFence,lazyProjectHydration).includes("code:'COLLA
 const expected=['cloud','sync.js'].join('-')+'?v='+['20261130','iphone','scope','restore','233'].join('-');
 assert.deepEqual(cloudRefs,[expected,expected],
   'loader preflight and module URL must match the same compiled version');
-assert(worker.includes("'device-scope-recovery.html'")&&worker.includes('sentlog-pwa-v'+(270+5)),'diagnostics resource must be in versioned offline PWA cache');
+// Keep the exact cache token literal so the final release builder updates it atomically with the worker.
+assert(worker.includes("'device-scope-recovery.html'"),'diagnostics resource must be in the offline PWA asset list');
+assert(/\bconst\s+CACHE\s*=\s*['"]sentlog-pwa-v275['"]/.test(worker),'diagnostics resource must be in the exact versioned offline PWA cache');
 
 const OWNER='11111111-1111-4111-8111-111111111111';
 const OTHER='99999999-9999-4999-8999-999999999999';
