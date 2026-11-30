@@ -117,12 +117,12 @@ for path,count in [('sentlog/index.html',2),('sentlog-pc/index.html',1)]:
     value,n=re.subn(r'(?<!peer-)'+re.escape(old_url),new_url,value)
     if n!=count:raise RuntimeError(f'Legacy photo resource identity {path}: {n}/{count}')
     PENDING[path]=value
-replace('sentlog/sw.js','sentlog-pwa-v275','sentlog-pwa-v276')
+replace('sentlog/sw.js','sentlog-pwa-v275','sentlog-pwa-v277')
 for path in (ROOT/'tests').iterdir():
     if path.suffix not in ('.cjs','.py'):continue
     name=str(path.relative_to(ROOT));old=read(name)
     value=re.sub(r'(?<!peer-)'+re.escape(old_url),new_url,old)
-    value=value.replace('sentlog-pwa-v275','sentlog-pwa-v276')
+    value=value.replace('sentlog-pwa-v275','sentlog-pwa-v277')
     if value!=old:PENDING[name]=value
 for path,value in PENDING.items():
     (ROOT/path).write_text(value,encoding='utf-8')

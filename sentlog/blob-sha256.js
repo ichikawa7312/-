@@ -363,8 +363,10 @@ var SentlogBlobSha256Build = (() => {
     if (!Number.isSafeInteger(size) || size < 0 || typeof blob?.arrayBuffer !== "function" || typeof blob?.slice !== "function" || typeof validate !== "function" || signal !== void 0 && (!signal || typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) {
       return Promise.reject(failure("BLOB_HASH_CONFIG", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u3092\u7167\u5408\u3059\u308B\u65B9\u6CD5\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093"));
     }
+    let pageEnded = false;
+    let cancelRead;
     function check() {
-      if (signal?.aborted) throw failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError");
+      if (pageEnded || signal?.aborted) throw failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError");
       const result = validate();
       if (result && typeof result.then === "function") Promise.resolve(result).catch(() => {
       });
@@ -372,6 +374,39 @@ var SentlogBlobSha256Build = (() => {
         throw failure("BLOB_HASH_CONTEXT", "\u5185\u5BB9\u7167\u5408\u4E2D\u306B\u5BFE\u8C61\u304C\u5909\u308F\u308A\u307E\u3057\u305F\u3002\u5143\u306E\u30D5\u30A1\u30A4\u30EB\u3092\u4FDD\u6301\u3057\u3066\u3044\u307E\u3059");
       }
       if (blob.size !== size) throw failure("BLOB_HASH_CHANGED", "\u7167\u5408\u4E2D\u306B\u30D5\u30A1\u30A4\u30EB\u306E\u5BB9\u91CF\u304C\u5909\u308F\u308A\u307E\u3057\u305F");
+    }
+    function readBytes(part) {
+      check();
+      if (typeof FileReader !== "function" || typeof Blob !== "function" || !(part instanceof Blob)) return part.arrayBuffer();
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        let done = false;
+        const complete = (error, bytes) => {
+          if (done) return;
+          done = true;
+          cancelRead = void 0;
+          reader.onload = reader.onerror = reader.onabort = null;
+          if (error) reject(error);
+          else resolve(bytes);
+        };
+        const interrupted = () => failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError");
+        cancelRead = () => {
+          try {
+            if (reader.readyState === 1) reader.abort();
+          } catch {
+            return;
+          }
+          complete(interrupted());
+        };
+        reader.onload = () => complete(null, reader.result);
+        reader.onerror = () => complete(reader.error || failure("BLOB_HASH_READ", "\u30D5\u30A1\u30A4\u30EB\u306E\u8AAD\u307F\u53D6\u308A\u306B\u5931\u6557\u3057\u307E\u3057\u305F"));
+        reader.onabort = () => complete(interrupted());
+        try {
+          reader.readAsArrayBuffer(part);
+        } catch (error) {
+          complete(error);
+        }
+      });
     }
     try {
       check();
@@ -391,7 +426,15 @@ var SentlogBlobSha256Build = (() => {
         if (error) reject(error);
         else resolve(value);
       };
-      const abort = () => finish(failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError"));
+      const abort = () => {
+        finish(failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError"));
+        cancelRead?.();
+      };
+      const onPageHide = () => {
+        pageEnded = true;
+        abort();
+      };
+      globalThis.addEventListener?.("pagehide", onPageHide, { once: true });
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
       Promise.resolve(before).catch(() => {
@@ -403,7 +446,7 @@ var SentlogBlobSha256Build = (() => {
             if (typeof crypto?.subtle?.digest !== "function") {
               throw failure("BLOB_HASH_UNAVAILABLE", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u6A5F\u80FD\u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
             }
-            let bytes = await blob.arrayBuffer();
+            let bytes = await readBytes(blob);
             check();
             if (Object.prototype.toString.call(bytes) !== "[object ArrayBuffer]" || bytes.byteLength !== size) {
               throw failure("BLOB_HASH_BYTES", "\u30D5\u30A1\u30A4\u30EB\u306E\u8AAD\u53D6\u308A\u5BB9\u91CF\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
@@ -422,7 +465,7 @@ var SentlogBlobSha256Build = (() => {
             if (part?.size !== end - offset || typeof part.arrayBuffer !== "function") {
               throw failure("BLOB_HASH_BYTES", "\u5206\u5272\u3057\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u8AAD\u53D6\u308A\u5BB9\u91CF\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
             }
-            let bytes = await part.arrayBuffer();
+            let bytes = await readBytes(part);
             check();
             if (Object.prototype.toString.call(bytes) !== "[object ArrayBuffer]" || bytes.byteLength !== end - offset) {
               throw failure("BLOB_HASH_BYTES", "\u5206\u5272\u3057\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u8AAD\u53D6\u308A\u5BB9\u91CF\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
@@ -441,6 +484,7 @@ var SentlogBlobSha256Build = (() => {
         } finally {
           hasher?.destroy();
           signal?.removeEventListener("abort", abort);
+          globalThis.removeEventListener?.("pagehide", onPageHide);
           release();
         }
       });

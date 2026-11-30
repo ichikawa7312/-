@@ -84,5 +84,33 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     assert.equal(await context.window.SentlogBlobSha256.digest(new Blob(['browser 🌧️'])),native('browser 🌧️'));
     const blob=fake(CHUNK+3);assert.equal(await context.window.SentlogBlobSha256.digest(blob),expected(blob.size));
   });
+  await test('browser native reads abort on pagehide without accepting stale bytes; fresh offline hash remains valid',async()=>{
+    const reads=[],listeners=new Set();
+    class Reader{
+      readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
+      abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
+      async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
+    }
+    const context=vm.createContext({window:{},console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
+      navigator:{onLine:false},addEventListener(name,fn){if(name==='pagehide')listeners.add(fn);},
+      removeEventListener(name,fn){if(name==='pagehide')listeners.delete(fn);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256;
+    const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
+    const first=hash.digest(new Blob([pattern(0,CHUNK+1)])),queued=hash.digest(new Blob(['queued']));
+    const rejected=Promise.all([assert.rejects(first,e=>e.name==='AbortError'),assert.rejects(queued,e=>e.name==='AbortError')]);
+    const active=await waitRead(1),stale=active.onload;
+    for(const fn of [...listeners])fn();
+    assert.equal(active.aborted,true);
+    stale?.();await rejected;
+    const fresh=hash.digest(new Blob(['offline after reload']));
+    await (await waitRead(2)).complete();
+    assert.equal(await fresh,native('offline after reload'));
+    assert.equal(reads.length,2,'no cancelled queued or second-chunk read');
+    assert.equal(listeners.size,0);
+    const large=hash.digest(new Blob([pattern(0,CHUNK+1)]));
+    await (await waitRead(3)).complete();await (await waitRead(4)).complete();
+    assert.equal(await large,expected(CHUNK+1));assert.equal(listeners.size,0);
+  });
   console.log('PASS bounded Blob SHA-256:',passed,'groups; known vectors, boundaries, 100 MiB, serial reads, cancellation, offline browser');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});
