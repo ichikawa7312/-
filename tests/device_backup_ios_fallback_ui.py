@@ -3,6 +3,8 @@ No real device or customer data. One ZIP only; check original IndexedDB is uncha
 This tests the transport selection in WebKit/Chromium, NOT native iOS download UX.
 """
 import json
+import hashlib
+import zipfile
 import sys
 import tempfile
 import threading
@@ -24,7 +26,56 @@ IOS_UA = (
 )
 
 
-def run(engine):
+# 128 independently keyed 8 MiB originals = 1 GiB, without a 1 GiB JS array.
+NATIVE_LARGE = """async () => {
+ const r=indexedDB.open('surveyFieldNoteDB');
+ const db=await new Promise((resolve,reject)=>{
+  r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+ });
+ try{
+  for(let i=0;i<128;i++){
+   const bytes=new Uint8Array(8*1024*1024);
+   bytes[0]=i;
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction('files','readwrite');
+    tx.objectStore('files').put(new Blob([bytes],{type:'image/jpeg'}),
+      'photo:D1:NATIVE-'+String(i).padStart(3,'0'));
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+   });
+  }
+ }finally{db.close();}
+}"""
+
+
+def check_native_large(archive):
+    expected=set()
+    zeros=bytes(8*1024*1024-1)
+    for i in range(128):
+        h=hashlib.sha256(bytes([i]))
+        h.update(zeros)
+        expected.add(h.hexdigest())
+    with zipfile.ZipFile(archive) as zf:
+        actual=set()
+        for name in zf.namelist():
+            if not (name.startswith('databases/') and name.endswith('.json')):
+                continue
+            row=json.loads(zf.read(name))
+            # Compare the actual source fixture hash multiset, not just the
+            # archive's own manifest. Existing small fixtures have other sizes.
+            def walk(node):
+                if isinstance(node,dict):
+                    if node.get('tag') in ('blob','file','binary'):
+                        data=node['data']
+                        if data['size']==8*1024*1024:
+                            actual.add(data['sha256'])
+                    for value in node.values(): walk(value)
+                elif isinstance(node,list):
+                    for value in node: walk(value)
+            walk(row)
+        assert actual==expected, (len(actual),len(expected))
+
+
+def run(engine, native_large=False):
     server=ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     try:
@@ -43,7 +94,9 @@ def run(engine):
                 page.add_init_script('window.showSaveFilePicker=undefined')
                 page.goto(f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html')
                 page.evaluate(SEED)
-                if engine=='chromium':
+                if native_large:
+                    page.evaluate(NATIVE_LARGE)
+                elif engine=='chromium':
                     # Prove that the new iOS path is not subject to the stream's 24 MiB cap.
                     page.evaluate(ADDLARGE)
                 before=page.evaluate(READONLY)
@@ -53,26 +106,50 @@ def run(engine):
                 # A SW cross-window stream would never show this link. The
                 # iOS OPFS/memory exporter must expose ONE ZIP in the same page.
                 try:
-                    page.locator('#download').wait_for(state='visible', timeout=90000)
+                    page.locator('#download').wait_for(state='visible', timeout=600000 if native_large else 90000)
                 except Exception as error:
                     raise AssertionError('iOS single ZIP not ready: '+page.locator('#status').inner_text()) from error
                 assert 'ZIPの作成は完了しました' in page.locator('#status').inner_text()
+                if native_large:
+                    assert 'OPFS非対応' not in page.locator('#details').inner_text()
+                    print('Native large OPFS:',page.locator('#details').inner_text(),flush=True)
                 assert not page.locator('#status').inner_text().find('保存先が応答しません')>=0
                 scopes=page.evaluate("""async () =>
                     (await navigator.serviceWorker.getRegistrations()).map(x=>x.scope)""")
                 assert not any('/device-backup-download/' in x for x in scopes),scopes
-                with page.expect_download(timeout=40000) as download_info:
+                with page.expect_download(timeout=180000 if native_large else 40000) as download_info:
                     page.locator('#download').click()
                 with tempfile.TemporaryDirectory() as td:
                     archive=Path(td)/'ios-single.zip'
                     download_info.value.save_as(archive)
-                    summary=check_zip(archive)
+                    if native_large:
+                        assert archive.stat().st_size>1024**3
+                        check_native_large(archive)
+                    else:
+                        check_zip(archive)
                     integrity=verify(archive)
+                    if native_large:
+                        assert integrity['binaryFiles']>=132
+                        print('Native WebKit independent ZIP check:',integrity,flush=True)
                     assert integrity['valid_internal_checksums']
                     assert not integrity['safe_to_reset_device']
                     if engine=='chromium':
                         assert archive.stat().st_size>24*1024*1024,archive.stat().st_size
                 assert page.evaluate(READONLY)==before, 'Source IndexedDB changed'
+                if native_large:
+                    page.once('dialog',lambda dialog:dialog.accept())
+                    page.locator('#confirm').click()
+                    page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=60000)
+                    # Test-only probe, no deletion, in a disposable browser profile.
+                    remaining=page.evaluate("""async () => {
+                      const root=await navigator.storage.getDirectory();
+                      const dir=await root.getDirectoryHandle('sentlog-device-backup-temp-v1');
+                      const names=[];
+                      for await(const [name] of dir.entries())names.push(name);
+                      return names;
+                    }""")
+                    assert remaining==[],remaining
+                    assert page.evaluate(READONLY)==before
                 return {'engine':engine,'ios_transport':'local-staged-zip',
                         'integrity':'checked','originals':'unchanged'}
             finally:
@@ -87,4 +164,4 @@ def run(engine):
 if __name__=='__main__':
     engine=sys.argv[1] if len(sys.argv)>1 else 'chromium'
     assert engine in ('chromium','webkit')
-    print(json.dumps(run(engine),ensure_ascii=False))
+    print(json.dumps(run(engine, '--native-large' in sys.argv),ensure_ascii=False))
