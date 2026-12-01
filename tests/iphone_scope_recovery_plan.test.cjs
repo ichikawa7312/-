@@ -160,5 +160,38 @@ function fixture(entries,state){
   assert.deepEqual(over,overBefore);assert.deepEqual(draftSource,untouched);
   assert.equal((await draftFixture.inspect()).batchDraft,undefined);
   console.log('PASS isolated ordered SQL batch request, stable retry key across head changes, conflict and size withholding without splitting or writes');
+  // Receipt-only recovery still needs target convergence.
+  const acceptedSource={...local([a]),records:{[D.keyOf(a.drawingId,a.recordId)]:D.combine(null,a)}};
+  const idleTarget={version:2,scope:{...current},cursor:0,records:{},outbox:[]};
+  const matchingBefore=clone(acceptedSource),targetBefore=clone(idleTarget);
+  const receivedOnly=await fixture([solo(a)],acceptedSource).batch({targetCursor:0,targetState:idleTarget});
+  assert.equal(receivedOnly.batchDraft.reason,'nothing-to-replay');
+  assert.equal(receivedOnly.targetProjection.state,'matched-no-replay');
+  assert.equal(receivedOnly.targetProjection.sourceRecordsChecked,1);
+  assert.equal(receivedOnly.targetProjection.writeAuthorized,false);
+  assert.equal(receivedOnly.readyForReplay,false);
+  const extra=C.upgrade({id:'baseline-only',memo:'old durable revision',photos:[]});
+  const missingSource={...acceptedSource,records:{...acceptedSource.records,[D.keyOf('drawing',extra.id)]:extra}};
+  const missingBefore=clone(missingSource);
+  const missing=await fixture([solo(a)],missingSource).batch({targetCursor:0,targetState:idleTarget});
+  assert.equal(missing.batchDraft.reason,'target-projection-unverified');
+  assert.equal(missing.batchDraft.request,null);
+  assert.equal(missing.targetProjection.reason,'source-record-missing');
+  const claimed=await fixture([solo(a)],acceptedSource).batch({targetCursor:1,targetState:{...idleTarget,cursor:1}});
+  assert.equal(claimed.batchDraft.reason,'target-projection-unverified');
+  assert.equal(claimed.targetProjection.reason,'cursor-record-mismatch');
+  const targetEvent=event('busy',current.deviceId);
+  const busy={...idleTarget,records:{[D.keyOf(targetEvent.drawingId,targetEvent.recordId)]:D.combine(null,targetEvent)},outbox:[targetEvent]};
+  const busyBefore=clone(busy);
+  for(const history of [[],[solo(a)]]){
+    const report=await fixture(history,acceptedSource).batch({targetCursor:0,targetState:busy});
+    assert.equal(report.batchDraft.reason,'target-projection-unverified');
+    assert.equal(report.batchDraft.request,null);
+    assert.equal(report.targetProjection.reason,'target-pending-order-unverified');
+    assert.equal(report.readyForReplay,false);
+  }
+  assert.deepEqual(acceptedSource,matchingBefore);assert.deepEqual(idleTarget,targetBefore);
+  assert.deepEqual(missingSource,missingBefore);assert.deepEqual(busy,busyBefore);
+  console.log('PASS receipt-only convergence and busy target rejection; neither replica modified');
   console.log('RELEASE BLOCKER: no device migration, replay authorization, WAL or original-file verification is supplied by this development-only planner.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

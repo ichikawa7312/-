@@ -90,8 +90,11 @@ function batchDraft(units,result,proposals,reviewRequired,old,current,baselineId
 // catch-up and proposed replay, then check that every old revision survives.
 function createTargetProjection(target,old,current){
   D.validateState(target,current,true);
-  if(target.outbox.length||(target.blockedOutbox||[]).length)return null;
   const snapshot=recordsSha(target),cursor=target.cursor;
+  if(target.outbox.length||(target.blockedOutbox||[]).length)return {apply(){},finish(){
+    return {kind:'isolated-target-projection-v1',state:'review-required',reason:'target-pending-order-unverified',
+      sourceRecordsChecked:0,eventsExamined:0,targetRecordsSha256:snapshot,writeAuthorized:false};
+  }};
   const records=new Map(Object.entries(target.records));
   let work=0,events=0,failure=null;
   const charge=(...values)=>{
@@ -117,7 +120,9 @@ function createTargetProjection(target,old,current){
       'RECOVERY_LOCAL_CHANGED','Target replica changed during projection');
     if(!failure&&draft.request)for(const {target:unit} of draft.request.plan_units)apply(unit,false);
     let checked=0;
-    if(!failure&&draft.request)for(const [key,source] of Object.entries(old.records)){
+    // Exact receipts do not prove coverage of all old durable revisions.
+    const checkCoverage=!!draft.request||draft.reason==='nothing-to-replay';
+    if(!failure&&checkCoverage)for(const [key,source] of Object.entries(old.records)){
       const projected=records.get(key);
       if(!projected){failure='source-record-missing';break;}
       charge(projected,source);
@@ -131,7 +136,7 @@ function createTargetProjection(target,old,current){
       if(joined.conflicts.length){failure='source-projected-conflict';break;}
       checked++;
     }
-    return {kind:'isolated-target-projection-v1',state:failure?'review-required':draft.request?'matched':'no-draft',
+    return {kind:'isolated-target-projection-v1',state:failure?'review-required':draft.request?'matched':checkCoverage?'matched-no-replay':'no-draft',
       reason:failure,sourceRecordsChecked:checked,eventsExamined:events,targetRecordsSha256:snapshot,
       writeAuthorized:false};
   }};
@@ -253,7 +258,7 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   }:null;
   let batch=experimentalBatch?batchDraft(units,result,proposals,reviewRequired,oldScope,current,baselineId,head):null;
   const targetProjection=projection?projection.finish(batch):null;
-  if(batch?.request&&targetProjection?.state==='review-required')
+  if((batch?.request||batch?.reason==='nothing-to-replay')&&targetProjection?.state==='review-required')
     batch={kind:'isolated-recovery-batch-v1',reason:'target-projection-unverified',request:null,authorized:false};
   return {version:1,kind:'old-device-receipt-inspection',baselineId,headSeq:head,
     ...(replayDraft?{replayDraft}:{}),
