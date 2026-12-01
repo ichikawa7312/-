@@ -1,0 +1,327 @@
+/* Standalone, read-only, all-known-IDB archive. No app/sync or DB writer is imported.
+ * This is an acquisition prototype, NOT a verified reset/restore utility.
+ */
+'use strict';
+importScripts('./original-photo-zip.js','./blob-sha256.js','./device-backup-core.js');
+const zip=self.SentlogOriginalPhotoZip,hash=self.SentlogBlobSha256,codec=self.SentlogDeviceBackupCore;
+const KNOWN=['surveyFieldNoteDB','sentlog-original-photos-v1','sentlog-delta-migration-v1','sentlog-delta-assets-v1','sentlog-delta-v1','sentlogSyncTrafficV1','sentlog-pc-sync'];
+const NS='sentlog-device-backup-temp-v1';
+let current=null,completed=null;
+const fault=(message,code='BACKUP_FAILED')=>Object.assign(Error(message),{code});
+const check=job=>{if(job.cancel.signal.aborted)throw fault('バックアップを中止しました','BACKUP_CANCELLED');};
+const notify=(stage,details={})=>self.postMessage({type:'progress',stage,...details});
+const nameSafe=s=>String(s).replace(/[^a-z0-9_-]/ig,'_').slice(0,50);
+async function existingDb(name){
+ return new Promise((resolve,reject)=>{
+  const req=indexedDB.open(name);let created=false;
+  req.onupgradeneeded=()=>{created=true;try{req.transaction.abort();}catch{}};
+  req.onerror=()=>{
+   if(created||req.error?.name==='AbortError')resolve(null);
+   else reject(req.error||fault('保存領域の確認に失敗しました'));
+  };
+  req.onblocked=()=>reject(fault('別の画面が保存領域を使用しています。変更せず停止しました'));
+  req.onsuccess=()=>{const db=req.result;db.onversionchange=()=>db.close();resolve(db);};
+ });
+}
+async function listNames(){
+ if(typeof indexedDB.databases!=='function')return {names:KNOWN,complete:false};
+ const all=await indexedDB.databases();
+ if(!Array.isArray(all))throw fault('保存領域の一覧を確認できません');
+ const matches=all.map(x=>x.name).filter(n=>typeof n==='string'&&(KNOWN.includes(n)||n.startsWith('sentlog')||n.startsWith('surveyFieldNote')));
+ return {names:[...new Set([...KNOWN,...matches])],complete:true};
+}
+// Capture the actual store/index definitions for isolated restoration, not
+// just the data values. The next auto-increment counter is not exposed by
+// IndexedDB and cannot be reconstructed exactly without a write.
+function readSchema(db,name){
+ const tx=db.transaction(name,'readonly'),store=tx.objectStore(name);
+ return {keyPath:store.keyPath,autoIncrement:store.autoIncrement,
+  nextAutoIncrementKeyKnown:false,
+  indexes:Array.from(store.indexNames).map(indexName=>{
+   const index=store.index(indexName);
+   return {name:index.name,keyPath:index.keyPath,unique:index.unique,multiEntry:index.multiEntry};
+  })};
+}
+function listKeys(db,storeName){
+ return new Promise((resolve,reject)=>{
+  const keys=[];let tx,done=false;
+  try{
+   tx=db.transaction(storeName,'readonly');
+   const req=tx.objectStore(storeName).openKeyCursor();
+   req.onsuccess=()=>{const c=req.result;if(c){keys.push(c.key);c.continue();}};
+   req.onerror=()=>{done=true;reject(req.error||fault('記録キーを取得できません'));};
+   tx.oncomplete=()=>{if(!done){done=true;resolve(keys);}};
+   tx.onabort=()=>{if(!done){done=true;reject(tx.error||fault('記録キーの取得が中断されました'));}};
+  }catch(error){reject(error);}
+ });
+}
+function readValue(db,storeName,key){
+ return new Promise((resolve,reject)=>{
+  let tx,received,exists=0,finished=false;
+  try{
+   tx=db.transaction(storeName,'readonly');const store=tx.objectStore(storeName);
+   store.get(key).onsuccess=e=>{received=e.target.result;};
+   store.count(key).onsuccess=e=>{exists=e.target.result;};
+   tx.oncomplete=()=>{if(!finished){finished=true;exists===1?resolve(received):reject(fault('バックアップ中に記録が変更されました','SOURCE_CHANGED'));}};
+   tx.onabort=()=>{if(!finished){finished=true;reject(tx.error||fault('記録の取得が中断されました'));}};
+  }catch(error){reject(error);}
+ });
+}
+async function makeSink(job,handle,streamPort){
+ if(streamPort){
+  // ZIP blocks are transferred one at a time only when the download stream
+  // requests them. The archive is never accumulated in a giant Blob.
+  let credit=0,waiting=null,failed=null,closed=false,position=0;
+  function notifyWaiter(){
+   const pending=waiting;waiting=null;
+   if(pending){if(failed)pending.reject(failed);else pending.resolve();}
+  }
+  streamPort.onmessage=event=>{
+   const message=event.data||{};
+   if(message.type==='next'){
+    if(!closed&&credit<1){credit=1;notifyWaiter();}
+   }else if(message.type==='abort'){
+    failed=fault('ZIPのダウンロードが中断されました','BACKUP_STREAM_ABORTED');
+    notifyWaiter();
+   }
+  };
+  streamPort.start();
+  async function awaitCredit(){
+   check(job);if(failed)throw failed;
+   if(credit)return;
+   let timer;
+   try{
+    await Promise.race([
+     new Promise((resolve,reject)=>{waiting={resolve,reject};}),
+     new Promise((_,reject)=>{timer=setTimeout(()=>reject(fault('ZIPの保存先が応答しません。元データは変更していません。','BACKUP_STREAM_TIMEOUT')),45000);})
+    ]);
+   }finally{clearTimeout(timer);waiting=null;}
+   check(job);if(failed)throw failed;
+   if(!credit)throw fault('ZIP保存先との通信を確認できません','BACKUP_STREAM_ABORTED');
+  }
+  return {kind:'stream',write:async bytes=>{
+    await awaitCredit();credit=0;
+    const block=bytes.slice();
+    streamPort.postMessage({type:'chunk',buffer:block.buffer},[block.buffer]);
+    position+=bytes.length;
+    return bytes.length;
+   },
+   close:async()=>{closed=true;streamPort.postMessage({type:'end'});streamPort.close();},
+   abort:async()=>{closed=true;failed=fault('バックアップを中止しました');notifyWaiter();try{streamPort.postMessage({type:'abort'});}catch{}streamPort.close();},
+   file:async()=>({size:position})
+  };
+ }
+
+ if(handle){
+  const writer=await handle.createWritable();
+  return {kind:'direct',write:async bytes=>{check(job);await writer.write(bytes);return bytes.length;},
+   close:()=>writer.close(),abort:()=>writer.abort(),file:async()=>handle.getFile()};
+ }
+ if(!navigator.storage?.getDirectory){
+  // WebKit without OPFS: a tightly bounded, in-memory archive for small
+  // datasets only. Never allow a large iPhone backup to exhaust RAM.
+  const LIMIT=24*1024*1024;
+  let parts=[],size=0,closed=false;
+  notify('このブラウザーには端末内ZIP一時保存機能がありません。少量の記録のみ確認します。');
+  return {kind:'memory',
+   write:async bytes=>{
+    check(job);
+    if(closed||size+bytes.byteLength>LIMIT)throw fault(
+     'この端末では24MiBを超えるZIPを安全に作成できません。データは一切変更していません。元写真などは別途保全してください。',
+     'BACKUP_MEMORY_LIMIT');
+    parts.push(bytes.slice());
+    size+=bytes.byteLength;
+    return bytes.byteLength;
+   },
+   close:async()=>{closed=true;},
+   abort:async()=>{parts=[];size=0;closed=true;},
+   file:async()=>{if(!closed)throw fault('ZIPをまだ保存していません');return new Blob(parts,{type:'application/zip'});}
+  };
+ }
+ const estimate=await navigator.storage?.estimate?.();
+ if(Number.isFinite(estimate?.quota)&&Number.isFinite(estimate?.usage)&&estimate.quota-estimate.usage<64*1024*1024)
+  throw fault('ZIPの一時保存に十分な空き容量を確認できません。端末のデータを消さず、PCへ別途保全してください。','BACKUP_QUOTA');
+ const root=await navigator.storage.getDirectory();
+ const dir=await root.getDirectoryHandle(NS,{create:true});
+ const id='backup-'+crypto.randomUUID();
+ const folder=await dir.getDirectoryHandle(id,{create:true});
+ const out=await folder.getFileHandle('snapshot.zip',{create:true});
+ const writer=await out.createSyncAccessHandle();
+ let position=0;
+ return {kind:'opfs',dir,id,out,
+  write:async bytes=>{check(job);let at=0;while(at<bytes.length){const n=writer.write(bytes.subarray(at),{at:position});if(!Number.isSafeInteger(n)||n<1)throw fault('ZIPを保存できません');position+=n;at+=n;}return bytes.length;},
+  close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
+}
+async function removeStaging(sink){
+ if(sink?.kind!=='opfs')return;
+ try{await sink.dir.removeEntry(sink.id,{recursive:true});}catch{}
+}
+async function makeArchive(job,options){
+ const started=new Date().toISOString(),discovered=await listNames();
+ // The fallback list is incomplete on older Safari. This limitation is explicit in manifest.
+ const picked=options.saveHandle||null;
+ let sink=null,dbs=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
+ try{
+  sink=await makeSink(job,picked,options.streamPort);job.sink=sink;
+  const writer=zip.createWriter({signal:job.cancel.signal,write:sink.write});
+  const manifest={format:'sentlog-device-raw-backup',version:1,exportedAt:started,
+   backupSource:'read-only-indexeddb',deviceLabel:String(options.deviceLabel||'').slice(0,64),
+   databaseDiscoveryComplete:discovered.complete,
+   excludes:['Authentication credentials','Cache Storage','OPFS temporary archives','In-memory unsaved edits'],
+   restorationVerified:false,resetAllowed:false,crossDatabaseAtomic:false,schemaCaptured:true,
+   warning:'このZIPの保存だけで端末を初期化してはいけません。再読み込み照合・全端末突合・復元テストが必要です。',
+   databases:[],localStorage:{includedKeys:[],excludedKeyCount:options.excludedLocalCount||0}};
+  const log=[];
+  async function blobEntry(blob,path){
+   check(job);const sha256=await hash.digest(blob,{signal:job.cancel.signal,validate:()=>{check(job);}});
+   const out=await writer.add({path,blob});
+   if(out.size!==blob.size)throw fault('ファイルの読み取り量が違います','BACKUP_SIZE');
+   binaryCount++;bytes+=blob.size;
+   return {path:out.path,size:out.size,sha256,crc32:out.crc32};
+  }
+  const textBlob=text=>new Blob([text],{type:'application/json;charset=utf-8'});
+  // Attach a human-readable comment inventory to the SAME one-file ZIP.
+  // Keep all original shapes in the raw per-record JSON; these rows are
+  // convenience output only and never a substitute for the raw state.
+  let commentWorkspace=null;const commentDrawings=new Map();
+  const readCommentSource=(dbName,storeName,key,value)=>{
+   if(dbName!=='surveyFieldNoteDB'||storeName!=='files'||
+      typeof key!=='string'||typeof value!=='string')return;
+   try{
+    if(key==='__sentlog_record__:surveyFieldNoteWorkspaceV1'){
+      const w=JSON.parse(value);if(Array.isArray(w?.projects))commentWorkspace=w;
+    }else if(key.startsWith('__sentlog_record__:surveyFieldNoteDrawingV1:')){
+      const d=JSON.parse(value);
+      if(Array.isArray(d?.shapes))commentDrawings.set(key.slice('__sentlog_record__:surveyFieldNoteDrawingV1:'.length),d);
+    }
+   }catch{ /* Preserve the raw data unchanged, even if preview is malformed. */ }
+  };
+  const csvCell=value=>{
+   let v=value===undefined||value===null?'':String(value);
+   // Guard spreadsheet formula injection, including leading whitespace.
+   if(/^\s*[=+@\-]/.test(v))v="'"+v;
+   return '"'+v.replace(/"/g,'""')+'"';
+  };
+  const shapeComment=shape=>{
+   const keys=['comment','comments','memo','note','notes','description','text','remarks','remark','detail','label'];
+   const all=[];
+   for(const key of keys)if(shape&&Object.prototype.hasOwnProperty.call(shape,key)){
+    const v=shape[key];
+    if(v!==null&&v!==undefined)all.push(key+': '+(typeof v==='object'?JSON.stringify(v):String(v)));
+   }
+   return all.join(' / ');
+  };
+  for(let di=0;di<discovered.names.length;di++){
+   check(job);const name=discovered.names[di],db=await existingDb(name);
+   if(!db){manifest.databases.push({name,present:false});continue;}
+   try{
+    const info={name,present:true,version:db.version,stores:[]};manifest.databases.push(info);
+    const stores=Array.from(db.objectStoreNames);
+    for(let si=0;si<stores.length;si++){
+     check(job);const storeName=stores[si],base='databases/'+String(di).padStart(2,'0')+'/'+String(si).padStart(2,'0');
+     const keys=await listKeys(db,storeName),meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,recordSha256:[]};
+     info.stores.push(meta);
+     for(let n=0;n<keys.length;n++){
+      check(job);const key=keys[n],value=await readValue(db,storeName,key),stem=base+'/item-'+String(n+1).padStart(7,'0');
+      let file=0;
+      const toBinary=blob=>blobEntry(blob,stem+'-binary-'+String(++file).padStart(3,'0')+'.bin');
+      readCommentSource(name,storeName,key,value);
+      const encodedKey=await codec.encode(key,toBinary),encodedValue=await codec.encode(value,toBinary);
+      const json=JSON.stringify({key:encodedKey,value:encodedValue});
+      const digest=await hash.digest(textBlob(json),{signal:job.cancel.signal,validate:()=>{check(job);}});
+      const item=await writer.add({path:stem+'.json',blob:textBlob(json)});
+      meta.recordSha256.push({path:item.path,sha256:digest});
+      meta.records++;meta.files+=file;count++;
+      if(count%10===0)notify('保存中',{records:count,binaries:binaryCount,bytes});
+     }
+     // Detect deleted/added keys; unchanged keys alone do not guarantee an atomic snapshot.
+     const after=await listKeys(db,storeName);
+     const keyHash=async items=>{
+      const encoded=[];
+      for(const k of items)encoded.push(await codec.encode(k,async blob=>({
+        path:'key-check.bin',size:blob.size,
+        sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>{check(job);}})
+      })));
+      return hash.digest(textBlob(JSON.stringify(encoded)),{signal:job.cancel.signal,validate:()=>{check(job);}});
+     };
+     const a=await keyHash(keys),b=await keyHash(after);
+     meta.keysStable=a===b;
+     if(!meta.keysStable)throw fault('書き出し中に保存先のキーが増減しました。ZIPは無効です','SOURCE_CHANGED');
+    }
+   }finally{db.close();}
+  }
+  const local=Array.isArray(options.localStorage)?options.localStorage:[];
+  if(local.length){
+   for(const item of local){
+    if(typeof item?.key!=='string'||!codec.allowedLocalKey(item.key)||typeof item.value!=='string')
+     throw fault('端末内の保存項目の確認に失敗しました','BACKUP_LOCAL_KEY');
+   }
+   const text=JSON.stringify(local);
+   const output=await writer.add({path:'local-storage.json',blob:textBlob(text)});
+   manifest.localStorage.includedKeys=local.map(x=>x.key);
+   manifest.localStorage.sha256=await hash.digest(textBlob(text),{signal:job.cancel.signal,validate:()=>{check(job);}});
+   manifest.localStorage.path=output.path;
+  }
+  // One ZIP including both machine-readable originals and Excel-compatible comments.
+  const refs=new Map();
+  for(const project of commentWorkspace?.projects||[]){
+   for(const drawing of project.drawings||[])
+    refs.set(drawing.id,{projectId:project.id||'',projectName:project.name||'',
+                         drawingName:drawing.name||''});
+  }
+  const csvHead=['案件名','案件ID','図面名','図面ID','順番','記録ID','損傷名称（参考）','コメント候補（参考）','ひび割れ幅候補（参考）','記録全文JSON'];
+  const csvRows=[csvHead.map(csvCell).join(',')];let totalComments=0;
+  for(const [drawingId,state] of commentDrawings){
+   const ref=refs.get(drawingId)||{};
+   let i=0;
+   for(const shape of state.shapes){
+    ++i;
+    csvRows.push([
+     ref.projectName||'',ref.projectId||'',ref.drawingName||'',drawingId,i,
+     shape?.id||'',shape?.name||shape?.damageName||shape?.type||'',
+     shapeComment(shape),shape?.crackWidth??shape?.width??'',JSON.stringify(shape)
+    ].map(csvCell).join(','));
+    totalComments++;
+   }
+  }
+  const commentCSV=new Blob(['\uFEFF',csvRows.join('\r\n'),'\r\n'],
+    {type:'text/csv;charset=utf-8'});
+  const csvRef=await writer.add({path:'コメント・損傷一覧.csv',blob:commentCSV});
+  manifest.commentsCSV={path:csvRef.path,rows:totalComments,
+    sha256:await hash.digest(commentCSV,{signal:job.cancel.signal,validate:()=>{check(job);}}),
+    note:'一覧の見やすさのための出力。元情報はdatabases/以下のJSONに保存。'};
+  const readme='セントログ 端末記録の救出（試作）\n元データを削除していません。端末の初期化・再インストールは禁止。\n認証情報・ブラウザーキャッシュ・OPFS一時ファイル・未保存メモリは含まれません。\nZIPは端末ごとに別名で保存し、復元検証まで原本端末を保持してください。\n';
+  await writer.add({path:'必ず読んでください.txt',blob:new Blob([readme],{type:'text/plain;charset=utf-8'})});
+  const manifestData=textBlob(JSON.stringify(manifest,null,2));
+  const manifestSha256=await hash.digest(manifestData,{signal:job.cancel.signal,validate:()=>{check(job);}});
+  await writer.add({path:'manifest.json',blob:manifestData});
+  const stats=await writer.close();archiveBytes=Number(stats.byteLength);
+  await sink.close();const file=await sink.file();
+  if(file.size!==archiveBytes)throw fault('出力されたZIPの容量照合に失敗しました','BACKUP_WRITTEN_SIZE');
+  job.sink=null;
+  completed=sink.kind==='opfs'?sink:null;
+  self.postMessage({type:'ready',file:sink.kind==='opfs'||sink.kind==='memory'?file:null,method:sink.kind,archiveBytes,
+   records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete,manifestSha256});
+ }catch(error){
+  try{await sink?.abort();}catch{}
+  await removeStaging(sink);
+  throw error;
+ }finally{
+  for(const db of dbs)try{db.close();}catch{}
+ }
+}
+self.onmessage=async e=>{
+ const data=e.data||{};
+ if(data.type==='stop'){current?.cancel.abort();return;}
+ if(data.type==='remove'){
+  if(current)return;const previous=completed;completed=null;await removeStaging(previous);
+  self.postMessage({type:'removed'});return;
+ }
+ if(data.type!=='start'||current)return;
+ const job={cancel:new AbortController(),sink:null};current=job;
+ try{
+  if(completed)throw fault('前回のバックアップを保存確認してください');
+  await makeArchive(job,data);
+ }catch(error){self.postMessage({type:'failed',message:String(error?.message||error),code:error?.code||error?.name||'ERROR'});}
+ finally{current=null;}
+};

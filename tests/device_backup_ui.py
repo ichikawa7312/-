@@ -1,0 +1,381 @@
+"""Native browser test for the isolated, read-only device backup prototype.
+
+Only synthetic local data is seeded; no production site or remote API is used.
+The test inspects actual ZIP contents using Python's independent zipfile reader.
+"""
+import argparse
+import hashlib
+import json
+import sys
+import tempfile
+import threading
+import zipfile
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.verify_device_backup import verify, InvalidBackup
+SEED = r"""async () => {
+ const open=(name,version,setup)=>new Promise((resolve,reject)=>{
+   const r=indexedDB.open(name,version);
+   r.onupgradeneeded=()=>setup(r.result);
+   r.onsuccess=()=>resolve(r.result);
+   r.onerror=()=>reject(r.error);
+ });
+ const store=async(db,names,put)=>{
+   await new Promise((resolve,reject)=>{
+     const tx=db.transaction(names,'readwrite');
+     tx.oncomplete=resolve;
+     tx.onabort=()=>reject(tx.error);
+     put(tx);
+   });
+   db.close();
+ };
+ const db=await open('surveyFieldNoteDB',2,db=>{
+   for(const n of ['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'])
+     db.createObjectStore(n);
+ });
+ const photo=new File([new Uint8Array([1,2,3,4,5,6,7])],'PRIVATE_IMG_0001.jpg',
+   {type:'image/jpeg',lastModified:1700000000000});
+ const pdf=new Blob([new Uint8Array([37,80,68,70,45,49,46,55])],{type:'application/pdf'});
+ const dxf=new Blob(['0\\nSECTION\\n2\\nENTITIES\\n0\\nENDSEC\\n0\\nEOF\\n'],{type:'application/dxf'});
+ const ws={projects:[{id:'P1',name:'PRIVATE_案件',drawings:[{id:'D1',name:'PRIVATE_図面'}]}]};
+ const draw={shapes:[{id:'S1',name:'ひび割れ①',comment:'PRIVATE_調査コメント',crackWidth:'0.20',photos:[{id:'A1',name:'PRIVATE_IMG_0001.jpg'}]}]};
+ const wal={kind:'pending',projectId:'P1',body:{shapeId:'S1',comment:'PRIVATE_未送信の追記'}};
+ await store(db,['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'],tx=>{
+   const files=tx.objectStore('files');
+   files.put(JSON.stringify(ws),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
+   files.put(JSON.stringify(draw),'__sentlog_record__:surveyFieldNoteDrawingV1:D1');
+   files.put(pdf,'background:D1');
+   files.put(dxf,'background:DXF');
+   files.put(photo,'photo:D1:A1');
+   tx.objectStore('sentlog_delta_journal_v1').put(wal,1);
+   tx.objectStore('sentlog_delta_control_v1').put({kind:'scope',cursor:1},'P1');
+ });
+ const originals=await open('sentlog-original-photos-v1',1,db=>{
+   db.createObjectStore('photos');
+   const meta=db.createObjectStore('meta',{keyPath:'key'});
+   meta.createIndex('createdAt','createdAt');meta.createIndex('exportedAt','exportedAt');
+   meta.createIndex('projectId','projectId');meta.createIndex('drawingId','drawingId');
+ });
+ await store(originals,['photos','meta'],tx=>{
+   tx.objectStore('photos').put(photo,'D1:A1');
+   tx.objectStore('meta').put({key:'D1:A1',projectId:'P1',drawingId:'D1',size:photo.size});
+ });
+ localStorage.setItem('surveyFieldNoteWorkspaceV1',JSON.stringify(ws));
+ localStorage.setItem('sentlogCloudDeviceV1','PRIVATE_DEVICE');
+ localStorage.setItem('sentlogCloudSessionV1','SECRET_AUTH_TOKEN_NEVER_EXPORT');
+ return {photos:1,wal:1,records:2};
+}"""
+READONLY = r"""async () => {
+ const r=indexedDB.open('surveyFieldNoteDB');
+ const db=await new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+ try{
+ const tx=db.transaction(['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'],'readonly');
+ const files=tx.objectStore('files');
+ const count=async req=>new Promise((res,rej)=>{req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error);});
+ const n=await count(files.count()),w=await count(tx.objectStore('sentlog_delta_journal_v1').get(1));
+ return {files:n,wal:w?.body?.comment};
+ }finally{db.close();}
+}"""
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, *_args):
+        pass
+
+
+def check_zip(path):
+    with zipfile.ZipFile(path) as archive:
+        assert archive.testzip() is None, 'ZIP CRC check failed'
+        names = archive.namelist()
+        assert 'manifest.json' in names, names
+        manifest = json.loads(archive.read('manifest.json'))
+        assert manifest['format'] == 'sentlog-device-raw-backup'
+        assert manifest['resetAllowed'] is False
+        assert manifest['restorationVerified'] is False
+        databases = {db['name']: db for db in manifest['databases']}
+        assert databases['surveyFieldNoteDB']['present']
+        assert databases['sentlog-original-photos-v1']['present']
+        assert manifest['schemaCaptured'] is True
+        metadata = next(s for s in databases['sentlog-original-photos-v1']['stores'] if s['name']=='meta')['schema']
+        assert metadata['keyPath']=='key' and metadata['autoIncrement'] is False
+        assert {idx['name'] for idx in metadata['indexes']} == {'createdAt','exportedAt','projectId','drawingId'}
+        assert all(idx['keyPath']==idx['name'] and idx['unique'] is False and idx['multiEntry'] is False
+                   for idx in metadata['indexes'])
+        assert metadata['nextAutoIncrementKeyKnown'] is False
+        assert any(s['name'] == 'sentlog_delta_journal_v1' and s['records'] == 1
+                   for s in databases['surveyFieldNoteDB']['stores'])
+        contents = [json.loads(archive.read(name)) for name in names
+                    if name.startswith('databases/') and name.endswith('.json')]
+        assert contents
+        hashes_checked = 0
+        def check_encoded(node):
+            nonlocal hashes_checked
+            if isinstance(node, dict):
+                if node.get('tag') in ('blob', 'file', 'binary'):
+                    meta = node['data']
+                    payload = archive.read(meta['path'])
+                    assert len(payload) == meta['size']
+                    assert hashlib.sha256(payload).hexdigest() == meta['sha256']
+                    hashes_checked += 1
+                for value in node.values():
+                    check_encoded(value)
+            elif isinstance(node, list):
+                for value in node:
+                    check_encoded(value)
+        for row in contents:
+            check_encoded(row)
+        assert hashes_checked >= 4, hashes_checked
+        assert 'SECRET_AUTH_TOKEN_NEVER_EXPORT' not in b''.join(archive.read(n) for n in names).decode('latin1')
+        local = json.loads(archive.read('local-storage.json'))
+        assert all(row['key'] != 'sentlogCloudSessionV1' for row in local)
+        assert any(row['key'] == 'sentlogCloudDeviceV1' for row in local)
+        return {'zipEntries': len(names), 'hashesVerified': hashes_checked,
+                'originalBytes': path.stat().st_size}
+
+
+
+def isolated_restore(context, path):
+    """Test-only restoration on a new loopback origin; never the source origin.
+    Only tiny synthetic fixtures are accepted here, not real customer archives.
+    """
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    page = context.new_page()
+    try:
+        with zipfile.ZipFile(path) as zf:
+            manifest=json.loads(zf.read('manifest.json'))
+            assert path.stat().st_size < 1024*1024, 'Fixture restore size limit'
+            records={}
+            binaries={}
+            for db in manifest['databases']:
+                for store in db.get('stores',[]):
+                    for entry in store['recordSha256']:
+                        records[entry['path']]=json.loads(zf.read(entry['path']))
+            for name in zf.namelist():
+                if name.endswith('.bin'):
+                    binaries[name]=list(zf.read(name))
+        page.goto(f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html')
+        report=page.evaluate("""async ({manifest,records,binaries}) => {
+            const api=globalThis.SentlogDeviceBackupCore;
+            const databases=await indexedDB.databases?.();
+            if(databases && databases.length)throw Error('Restore origin not empty');
+            const open=(name,version,setup)=>new Promise((resolve,reject)=>{
+                const req=indexedDB.open(name,version);
+                req.onupgradeneeded=()=>setup(req.result);
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+                req.onblocked=()=>reject(Error('blocked'));
+            });
+            const read=(db,name,key)=>new Promise((resolve,reject)=>{
+                const req=db.transaction(name,'readonly').objectStore(name).get(key);
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+            });
+            const count=(db,name)=>new Promise((resolve,reject)=>{
+                const req=db.transaction(name,'readonly').objectStore(name).count();
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+            });
+            const load=async meta=>new Blob([Uint8Array.from(binaries[meta.path])]);
+            const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+            let total=0,verifiedBinary=0;
+            for(const info of manifest.databases.filter(x=>x.present)){
+                const db=await open(info.name,info.version,db=>{
+                    for(const st of info.stores){
+                        const s=st.schema;
+                        const store=db.createObjectStore(st.name,{keyPath:s.keyPath,autoIncrement:s.autoIncrement});
+                        for(const idx of s.indexes)store.createIndex(idx.name,idx.keyPath,
+                          {unique:idx.unique,multiEntry:idx.multiEntry});
+                    }
+                });
+                try{
+                    for(const st of info.stores){
+                        for(const entry of st.recordSha256){
+                            const original=records[entry.path];
+                            const key=await api.decode(original.key,load);
+                            const value=await api.decode(original.value,load);
+                            await new Promise((resolve,reject)=>{
+                                const tx=db.transaction(st.name,'readwrite'),store=tx.objectStore(st.name);
+                                if(st.schema.keyPath===null)store.add(value,key);else store.add(value);
+                                tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+                            });
+                            const actual=await read(db,st.name,key);
+                            // Re-encode restored data, checking binary bytes independently.
+                            let seq=0;
+                            const prefix=entry.path.slice(0,-5);
+                            const pack=async blob=>{
+                                const name=prefix+'-binary-'+String(++seq).padStart(3,'0')+'.bin';
+                                const expected=binaries[name],buf=new Uint8Array(await blob.arrayBuffer());
+                                if(!expected||!equal(Array.from(buf),expected))throw Error('Restored bytes differ');
+                                verifiedBinary++;
+                                const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)))
+                                  .map(x=>x.toString(16).padStart(2,'0')).join('');
+                                // The test compares format metadata and SHA; the PC verifier checks CRC.
+                                return {path:name,size:buf.length,sha256:sha};
+                            };
+                            const actualKey=await api.encode(key,pack),actualValue=await api.encode(actual,pack);
+                            const normalize=obj=>JSON.parse(JSON.stringify(obj,(k,v)=>k==='crc32'?undefined:v));
+                            if(!equal(normalize(actualKey),normalize(original.key))||
+                               !equal(normalize(actualValue),normalize(original.value)))
+                                throw Error('Restored typed record differs: '+entry.path);
+                            total++;
+                        }
+                        if(await count(db,st.name)!==st.records)throw Error('Restored record count differs');
+                    }
+                }finally{db.close();}
+            }
+            return {records:total,binaries:verifiedBinary};
+        }""",dict(manifest=manifest,records=records,binaries=binaries))
+        assert report['records']==sum(s['records'] for db in manifest['databases'] for s in db.get('stores',[]))
+        assert report['binaries']==len(binaries)
+        return report
+    finally:
+        page.close()
+        server.shutdown()
+        server.server_close()
+
+def run(engine):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
+    try:
+        with sync_playwright() as p:
+            # WebKit ephemeral contexts may disable OPFS; model the installed PWA's
+            # persistent storage without reusing any real profile.
+            profile = tempfile.TemporaryDirectory() if engine == 'webkit' else None
+            browser = None
+            if engine == 'webkit':
+                context = p.webkit.launch_persistent_context(
+                    user_data_dir=profile.name, headless=True, accept_downloads=True,
+                    args=['--features=StorageAPI,StorageAPIEstimate,FileSystem,AccessHandle']
+                    if sys.platform == 'linux' else [])
+            else:
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(accept_downloads=True)
+            page = context.new_page()
+            # Force OPFS staging path; browsers otherwise prompt for a desktop file path.
+            page.add_init_script("window.showSaveFilePicker=undefined; Object.defineProperty(navigator,'serviceWorker',{value:undefined,configurable:true});")
+            page.goto(url)
+            page.evaluate(SEED)
+            before = page.evaluate(READONLY)
+            # Also verify the independent, human-readable comment rescue.
+            page.goto(url.replace('/device-backup.html','/comment-rescue.html'))
+            page.locator('#scan').click()
+            page.wait_for_function("() => !document.querySelector('#csv').disabled",timeout=20000)
+            with page.expect_download(timeout=15000) as csv_info:
+                page.locator('#csv').click()
+            with page.expect_download(timeout=15000) as json_info:
+                page.locator('#json').click()
+            with tempfile.TemporaryDirectory() as tmp:
+                csv_path=Path(tmp)/'records.csv'
+                json_path=Path(tmp)/'records.json'
+                csv_info.value.save_as(csv_path)
+                json_info.value.save_as(json_path)
+                csv_content=csv_path.read_text(encoding='utf-8-sig')
+                assert 'PRIVATE_調査コメント' in csv_content
+                assert 'PRIVATE_案件' in csv_content
+                saved=json.loads(json_path.read_text(encoding='utf-8'))
+                assert saved['drawingStates']['D1']['shapes'][0]['comment']=='PRIVATE_調査コメント'
+                assert saved['missingDrawings']==[]
+            assert page.evaluate(READONLY)==before
+            page.goto(url)
+            page.locator('#device').fill(f'{engine}-fixture')
+            print('OPFS probe:', page.evaluate("""() => ({
+                secure: isSecureContext,
+                getDirectory: typeof navigator.storage?.getDirectory,
+                worker: typeof Worker
+            })"""), flush=True)
+            page.locator('#start').click()
+            try:
+                page.wait_for_function("""() => {
+                    const s=document.querySelector('#status')?.textContent||'';
+                    return s.includes('ZIPの作成は完了') ||
+                      s.includes('ZIP作成を完了できませんでした') ||
+                      document.querySelector('#download')?.hidden===false;
+                }""", timeout=45000)
+                page.locator('#download').wait_for(state='visible', timeout=10000)
+            except Exception as error:
+                raise AssertionError('Backup failed: ' + page.locator('#status').inner_text()) from error
+            with page.expect_download(timeout=30000) as info:
+                page.locator('#download').click()
+            dl = info.value
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'device.zip'
+                dl.save_as(path)
+                summary = check_zip(path)
+                independent = verify(path)
+                assert independent['valid_internal_checksums']
+                assert independent['source_snapshot_complete'] is False
+                assert independent['safe_to_reset_device'] is False
+                restored=isolated_restore(context,path)
+                summary['isolatedRestoredRecords']=restored['records']
+                summary['isolatedRestoredBinaries']=restored['binaries']
+                # A valid ZIP CRC alone is insufficient: tamper a binary
+                # and repackage it with correct CRC, retaining the manifest.
+                tampered = Path(folder) / 'tampered.zip'
+                with zipfile.ZipFile(path) as src, zipfile.ZipFile(tampered,'w') as dest:
+                    binary = next(n for n in src.namelist() if n.endswith('.bin'))
+                    for entry in src.infolist():
+                        data=src.read(entry)
+                        dest.writestr(entry, bytes([data[0]^1])+data[1:] if entry.filename==binary else data)
+                try:
+                    verify(tampered)
+                except InvalidBackup as exc:
+                    assert 'checksum mismatch' in str(exc)
+                else:
+                    raise AssertionError('Tampered original passed verification')
+            after = page.evaluate(READONLY)
+            assert before == after, f'Original IndexedDB data changed: {before} -> {after}'
+            page.once('dialog', lambda dialog: dialog.accept())
+            page.locator('#confirm').click()
+            page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
+            if engine == 'webkit':
+                # This engine lacks OPFS in Linux CI. Explicitly prove that the
+                # 24 MiB bounded fallback refuses large payloads without erasure.
+                page.evaluate("""async () => {
+                    const req=indexedDB.open('surveyFieldNoteDB');
+                    const db=await new Promise((resolve,reject)=>{
+                        req.onsuccess=()=>resolve(req.result);
+                        req.onerror=()=>reject(req.error);
+                    });
+                    try{
+                        await new Promise((resolve,reject)=>{
+                            const tx=db.transaction('files','readwrite');
+                            tx.objectStore('files').put(
+                                new Blob([new Uint8Array(26*1024*1024)],
+                                  {type:'image/jpeg'}),'photo:D1:LARGE');
+                            tx.oncomplete=resolve; tx.onabort=()=>reject(tx.error);
+                        });
+                    }finally{db.close();}
+                }""")
+                before_large = page.evaluate(READONLY)
+                page.locator('#start').click()
+                page.wait_for_function("""() => (
+                    document.querySelector('#status')?.textContent||''
+                ).includes('24MiBを超えるZIPを安全に作成できません')""",timeout=60000)
+                assert page.evaluate(READONLY) == before_large
+                assert page.locator('#download').is_hidden()
+            context.close()
+            if browser:
+                browser.close()
+            if profile:
+                profile.cleanup()
+            return summary
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--engine', choices=['chromium','webkit'], default='chromium')
+    args = parser.parse_args()
+    summary = run(args.engine)
+    print(json.dumps({'engine': args.engine, **summary}, ensure_ascii=False))
