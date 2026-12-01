@@ -201,10 +201,17 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  // whose projected result requires a human conflict decision.
  for(const conflict of [false,true]){
    const f=new IDBFactory(),base=C.upgrade({id:'r',point:{x:1,y:2},photos:[]});
-   const expectedHeads=C.view(base).fields.point.headIds;
-   const localRecord=C.setField(base,'point',{x:3,y:2},{expectedHeads,revisionId:'local-point',at:1});
-   const remoteRecord=C.setField(base,'point',{x:conflict?5:3,y:2},{expectedHeads,revisionId:'remote-point',at:2});
-   assert.equal(C.mergeRecords(localRecord,remoteRecord).conflicts.length,conflict?1:0);
+   // The collaboration model stores point/shape coordinates as one geometry
+   // field, not independent point revisions. Exercise the real field contract.
+   const expectedHeads=C.view(base).fields.geometry.headIds;
+   const localRecord=C.setField(base,'geometry',{point:{x:3,y:2}},{expectedHeads,revisionId:'local-point',at:1,actor:{deviceId:old.deviceId}});
+   const remoteRecord=C.setField(base,'geometry',{point:{x:conflict?5:3,y:2}},{expectedHeads,revisionId:'remote-point',at:2,actor:{deviceId:'third'}});
+   assert.deepEqual(localRecord.point,{x:3,y:2});
+   assert.deepEqual(remoteRecord.point,{x:conflict?5:3,y:2});
+   const joined=C.mergeRecords(localRecord,remoteRecord);
+   assert.equal(joined.ok,true);
+   assert.equal(joined.conflicts.length,conflict?1:0);
+   assert.deepEqual(C.view(joined.record).fields.geometry.headIds,['local-point','remote-point']);
    const env=(eventId,deviceId)=>({eventId,deviceId,projectId:old.projectId,drawingId:'d'});
    const received=D.diffRecord(null,base,env('base-create','third'));
    const pending=D.diffRecord(base,localRecord,env('local-change',old.deviceId));
