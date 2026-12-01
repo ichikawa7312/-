@@ -1,0 +1,45 @@
+name: Device backup read-only prototype checks
+on:
+  pull_request:
+    paths:
+      - 'sentlog/comment-rescue.html'
+      - 'sentlog/device-backup*.js'
+      - 'sentlog/device-backup.html'
+      - 'tests/device-backup*.cjs'
+      - '.github/workflows/device-backup-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backup-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Syntax check all standalone backup scripts
+        run: |
+          node --check sentlog/device-backup-core.js
+          node --check sentlog/device-backup-ui.js
+          node --check sentlog/device-backup-worker.js
+          node --check tests/device-backup-core.test.cjs
+      - name: Run backup codec tests
+        run: node --test tests/device-backup-core.test.cjs
+      - name: Refuse destructive operations in standalone export
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          sources='\n'.join(Path('sentlog',x).read_text() for x in [
+            'device-backup-worker.js','device-backup-core.js','device-backup-ui.js'
+          ])
+          forbidden=[
+            '.clear(','.deleteDatabase(','.delete(','.put(','.add(','.update(',
+            'localStorage.clear(', 'localStorage.removeItem(', 'indexedDB.deleteDatabase(',
+            'sentlogCloudSessionV1', 'replaceAll(', 'fetch('
+          ]
+          for fragment in forbidden:
+            assert fragment not in sources, f'Destructive or network operation found: {fragment}'
+          print('Standalone backup does not contain known DB mutations, session access or fetch')
+          PY
