@@ -94,6 +94,34 @@ async function verifyStoreValues(job,db,storeName,keys,base,fingerprints){
    throw fault('書き出し中に同じキーの記録内容が変更されました。ZIPは無効です','SOURCE_CHANGED');
  }
 }
+// Recheck all previously exported databases after the last store was read.
+// This narrows the mixed-generation window without retaining source Blobs or
+// blocking application writes. It still does NOT provide an atomic snapshot.
+async function verifyExportSources(job,discovered,plans){
+ const now=await listNames();
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const changed=()=>fault('書き出し中に保存領域の構成または記録が変更されました。ZIPは無効です','SOURCE_CHANGED');
+ if(now.complete!==discovered.complete||!same([...now.names].sort(),[...discovered.names].sort()))throw changed();
+ for(const plan of plans){
+  check(job);
+  const db=await existingDb(plan.info.name);
+  try{
+   if(!plan.info.present){if(db)throw changed();continue;}
+   if(!db||db.version!==plan.info.version||!same(Array.from(db.objectStoreNames),plan.info.stores.map(x=>x.name)))throw changed();
+   for(const {meta,keys,base,fingerprints} of plan.stores){
+    check(job);
+    if(!same(readSchema(db,meta.name),meta.schema))throw changed();
+    await verifyStoreValues(job,db,meta.name,keys,base,fingerprints);
+    meta.valuesStableOnSecondRead=true;
+    const after=await listKeys(db,meta.name);
+    // Compare semantic IDB keys without another complete encoded inventory.
+    meta.keysStable=keys.length===after.length&&keys.every((key,i)=>indexedDB.cmp(key,after[i])===0);
+    if(!meta.keysStable)throw changed();
+   }
+  }finally{db?.close();}
+ }
+ check(job);
+}
 async function makeSink(job,handle,streamPort){
  if(streamPort){
   // ZIP blocks are transferred one at a time only when the download stream
@@ -206,7 +234,7 @@ async function makeArchive(job,options){
  const started=new Date().toISOString(),discovered=await listNames();
  // The fallback list is incomplete on older Safari. This limitation is explicit in manifest.
  const picked=options.saveHandle||null;
- let sink=null,dbs=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
+ let sink=null,plans=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
  try{
   sink=await makeSink(job,picked,options.streamPort);job.sink=sink;
   const writer=zip.createWriter({signal:job.cancel.signal,write:sink.write});
@@ -259,9 +287,10 @@ async function makeArchive(job,options){
   };
   for(let di=0;di<discovered.names.length;di++){
    check(job);const name=discovered.names[di],db=await existingDb(name);
-   if(!db){manifest.databases.push({name,present:false});continue;}
+   if(!db){const info={name,present:false};manifest.databases.push(info);plans.push({info,stores:[]});continue;}
    try{
     const info={name,present:true,version:db.version,stores:[]};manifest.databases.push(info);
+    const plan={info,stores:[]};plans.push(plan);
     const stores=Array.from(db.objectStoreNames);
     for(let si=0;si<stores.length;si++){
      check(job);const storeName=stores[si],base='databases/'+String(di).padStart(2,'0')+'/'+String(si).padStart(2,'0');
@@ -282,26 +311,13 @@ async function makeArchive(job,options){
       meta.records++;meta.files+=file;count++;
       if(count%10===0)notify('保存中',{records:count,binaries:binaryCount,bytes});
      }
-     // Detect same-key edits (including equal-size original replacement), then key changes.
-      // This detects observable changes, not transient edits or an atomic snapshot.
-      notify('記録内容の再照合中',{records:count,binaries:binaryCount,bytes});
-      await verifyStoreValues(job,db,storeName,keys,base,fingerprints);
-      meta.valuesStableOnSecondRead=true;
-     const after=await listKeys(db,storeName);
-     const keyHash=async items=>{
-      const encoded=[];
-      for(const k of items)encoded.push(await codec.encode(k,async blob=>({
-        path:'key-check.bin',size:blob.size,
-        sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>{check(job);}})
-      })));
-      return hash.digest(textBlob(JSON.stringify(encoded)),{signal:job.cancel.signal,validate:()=>{check(job);}});
-     };
-     const a=await keyHash(keys),b=await keyHash(after);
-     meta.keysStable=a===b;
-     if(!meta.keysStable)throw fault('書き出し中に保存先のキーが増減しました。ZIPは無効です','SOURCE_CHANGED');
+     plan.stores.push({meta,keys,base,fingerprints});
     }
    }finally{db.close();}
   }
+  notify('全保存領域の記録内容を再照合中',{records:count,binaries:binaryCount,bytes});
+  await verifyExportSources(job,discovered,plans);
+  plans=[];
   const local=Array.isArray(options.localStorage)?options.localStorage:[];
   if(local.length){
    for(const item of local){
@@ -347,6 +363,7 @@ async function makeArchive(job,options){
   const manifestData=textBlob(JSON.stringify(manifest,null,2));
   const manifestSha256=await hash.digest(manifestData,{signal:job.cancel.signal,validate:()=>{check(job);}});
   await writer.add({path:'manifest.json',blob:manifestData});
+  check(job);
   const stats=await writer.close();archiveBytes=Number(stats.byteLength);
   await sink.close();const file=await sink.file();
   if(file.size!==archiveBytes)throw fault('出力されたZIPの容量照合に失敗しました','BACKUP_WRITTEN_SIZE');
@@ -358,8 +375,6 @@ async function makeArchive(job,options){
   try{await sink?.abort();}catch{}
   await cleanupFailedAttempt(sink,error);
   throw error;
- }finally{
-  for(const db of dbs)try{db.close();}catch{}
  }
 }
 self.onmessage=async e=>{
