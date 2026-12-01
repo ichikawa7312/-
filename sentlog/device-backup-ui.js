@@ -9,6 +9,15 @@ const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),st
 const text=n=>new Intl.NumberFormat('ja-JP').format(n);
 const bytes=n=>Number.isFinite(n)?(n/1024/1024).toFixed(1)+' MiB':'未確認';
 const STREAM_BASE='./device-backup-download/';
+// On iOS an app-launched target=_blank download can move to Safari, which has a
+// different PWA service-worker/storage partition. The ZIP producer then waits
+// indefinitely for a consumer. Use the existing OPFS staging writer instead.
+// iPadOS desktop UA is MacIntel with touch input.
+function isAppleMobile(){
+ const nav=root.navigator||{};
+ return /iPhone|iPad|iPod/i.test(String(nav.userAgent||''))||
+   (nav.platform==='MacIntel'&&Number(nav.maxTouchPoints)>1);
+}
 let scopedWorker=null;
 async function readyScopedWorker(){
  if(!root.isSecureContext||!root.navigator?.serviceWorker)return null;
@@ -30,9 +39,11 @@ async function readyScopedWorker(){
  })().catch(()=>null);
  return scopedWorker;
 }
-const swInit=readyScopedWorker();
+// Keep desktop pre-registration for immediate streamed downloads, but never
+// register the cross-context ZIP worker on an Apple mobile device.
+let swInit=isAppleMobile()?null:readyScopedWorker();
 async function streamDownload(fileName){
- const worker=await swInit;
+ const worker=await (swInit||(swInit=readyScopedWorker()));
  if(!worker)return null;
  const token=root.crypto?.randomUUID?.();
  if(!token)throw Error('ダウンロードの識別番号を生成できません');
@@ -128,15 +139,19 @@ async function begin(){
   let saveHandle=null,streamPort=null;
   const safe=String(label||'端末').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,40);
   const filename='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
-  if(typeof root.showSaveFilePicker==='function'){
+  const ios=isAppleMobile();
+  if(!ios&&typeof root.showSaveFilePicker==='function'){
    try{saveHandle=await root.showSaveFilePicker({suggestedName:filename,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
    catch(error){if(error?.name==='AbortError')return;throw error;}
-  }else{
-   // Prefer true download streaming over creating a second huge ZIP in OPFS.
+  }else if(!ios){
+   // Desktop streaming does not rely on iOS cross-PWA new-window downloads.
    streamPort=await streamDownload(filename);
   }
+  // iOS uses the worker's bounded OPFS staging path (or a strictly size-limited
+  // memory fallback when OPFS is unavailable). Never reintroduce multiple ZIPs,
+  // discard the originals or silently retry via a different PWA storage scope.
   cleanupUrl();start.disabled=true;stop.hidden=false;stop.disabled=false;details.textContent='';
-  status.textContent='読み取りを開始します。';
+  status.textContent=ios?'iPhone/iPadの保存領域から1つのZIPを準備しています。完成後、ZIPの保存を確認してください。':'読み取りを開始します。';
   worker=new Worker('./device-backup-worker.js',{name:'sentlog-device-backup'});
   job={worker};worker.addEventListener('message',workerMessage);
   worker.onerror=()=>{if(job?.worker===worker){job=null;worker.terminate();failed('バックアップ用処理を実行できませんでした');}};
