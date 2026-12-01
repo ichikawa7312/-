@@ -28,6 +28,10 @@
 #sentlogBackupSection .sl-backup-action{padding:12px 0 16px;border-top:1px solid #e5e7eb;}
 #sentlogBackupSection .sl-backup-action button{width:100%;font-size:13px;}
 #sentlogBackupSection .sl-backup-warning{color:#92400e;}
+#sentlogDeviceOneZipEntry{padding:12px 0 16px;}
+#sentlogDeviceOneZipLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
+#sentlogDeviceOneZipLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
+
 `;
   document.head.appendChild(style);
 
@@ -47,6 +51,11 @@
     <div class="modal-title"><h2 id="sentlogSettingsTitle">設定</h2><button id="sentlogSettingsClose" type="button">閉じる</button></div>
     <details id="sentlogBackupSection">
       <summary>バックアップ</summary>
+      <div class="sl-backup-action" id="sentlogDeviceOneZipEntry">
+        <p>このセントログを起動している端末の保存済み記録・写真原本・図面・未送信履歴を、1つのZIPにまとめる読取り専用の出力画面です。</p>
+        <a id="sentlogDeviceOneZipLink" href="./device-backup.html" target="_self">端末一式のZIPバックアップを開く</a>
+        <p class="sl-backup-warning">保存途中の記録は含まれません。記録を保存してから開いてください。出力後も端末データは削除しないでください。iPhoneでの大容量保存は実機検証前です。</p>
+      </div>
       <div class="sl-backup-action" id="sentlogBackupExportSlot">
         <p id="sentlogBackupExportHelp">この端末に保存済みの案件・図面・変状・写真を、控えのファイルにまとめます。未受信のPDFや写真は含まれません。</p>
       </div>
