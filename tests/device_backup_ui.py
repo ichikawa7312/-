@@ -1,0 +1,180 @@
+"""Native browser test for the isolated, read-only device backup prototype.
+
+Only synthetic local data is seeded; no production site or remote API is used.
+The test inspects actual ZIP contents using Python's independent zipfile reader.
+"""
+import argparse
+import hashlib
+import json
+import tempfile
+import threading
+import zipfile
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = r"""async () => {
+ const open=(name,version,setup)=>new Promise((resolve,reject)=>{
+   const r=indexedDB.open(name,version);
+   r.onupgradeneeded=()=>setup(r.result);
+   r.onsuccess=()=>resolve(r.result);
+   r.onerror=()=>reject(r.error);
+ });
+ const store=async(db,names,put)=>{
+   await new Promise((resolve,reject)=>{
+     const tx=db.transaction(names,'readwrite');
+     tx.oncomplete=resolve;
+     tx.onabort=()=>reject(tx.error);
+     put(tx);
+   });
+   db.close();
+ };
+ const db=await open('surveyFieldNoteDB',2,db=>{
+   for(const n of ['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'])
+     db.createObjectStore(n);
+ });
+ const photo=new File([new Uint8Array([1,2,3,4,5,6,7])],'PRIVATE_IMG_0001.jpg',
+   {type:'image/jpeg',lastModified:1700000000000});
+ const pdf=new Blob([new Uint8Array([37,80,68,70,45,49,46,55])],{type:'application/pdf'});
+ const dxf=new Blob(['0\\nSECTION\\n2\\nENTITIES\\n0\\nENDSEC\\n0\\nEOF\\n'],{type:'application/dxf'});
+ const ws={projects:[{id:'P1',name:'PRIVATE_案件',drawings:[{id:'D1',name:'PRIVATE_図面'}]}]};
+ const draw={shapes:[{id:'S1',name:'ひび割れ①',comment:'PRIVATE_調査コメント',crackWidth:'0.20',photos:[{id:'A1',name:'PRIVATE_IMG_0001.jpg'}]}]};
+ const wal={kind:'pending',projectId:'P1',body:{shapeId:'S1',comment:'PRIVATE_未送信の追記'}};
+ await store(db,['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'],tx=>{
+   const files=tx.objectStore('files');
+   files.put(JSON.stringify(ws),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
+   files.put(JSON.stringify(draw),'__sentlog_record__:surveyFieldNoteDrawingV1:D1');
+   files.put(pdf,'background:D1');
+   files.put(dxf,'background:DXF');
+   files.put(photo,'photo:D1:A1');
+   tx.objectStore('sentlog_delta_journal_v1').put(wal,1);
+   tx.objectStore('sentlog_delta_control_v1').put({kind:'scope',cursor:1},'P1');
+ });
+ const originals=await open('sentlog-original-photos-v1',1,db=>{
+   db.createObjectStore('photos');
+   const meta=db.createObjectStore('meta',{keyPath:'key'});
+   meta.createIndex('createdAt','createdAt');meta.createIndex('exportedAt','exportedAt');
+   meta.createIndex('projectId','projectId');meta.createIndex('drawingId','drawingId');
+ });
+ await store(originals,['photos','meta'],tx=>{
+   tx.objectStore('photos').put(photo,'D1:A1');
+   tx.objectStore('meta').put({key:'D1:A1',projectId:'P1',drawingId:'D1',size:photo.size});
+ });
+ localStorage.setItem('surveyFieldNoteWorkspaceV1',JSON.stringify(ws));
+ localStorage.setItem('sentlogCloudDeviceV1','PRIVATE_DEVICE');
+ localStorage.setItem('sentlogCloudSessionV1','SECRET_AUTH_TOKEN_NEVER_EXPORT');
+ return {photos:1,wal:1,records:2};
+}"""
+READONLY = r"""async () => {
+ const r=indexedDB.open('surveyFieldNoteDB');
+ const db=await new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
+ try{
+ const tx=db.transaction(['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'],'readonly');
+ const files=tx.objectStore('files');
+ const count=async req=>new Promise((res,rej)=>{req.onsuccess=()=>res(req.result);req.onerror=()=>rej(req.error);});
+ const n=await count(files.count()),w=await count(tx.objectStore('sentlog_delta_journal_v1').get(1));
+ return {files:n,wal:w?.body?.comment};
+ }finally{db.close();}
+}"""
+
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def log_message(self, *_args):
+        pass
+
+
+def check_zip(path):
+    with zipfile.ZipFile(path) as archive:
+        assert archive.testzip() is None, 'ZIP CRC check failed'
+        names = archive.namelist()
+        assert 'manifest.json' in names, names
+        manifest = json.loads(archive.read('manifest.json'))
+        assert manifest['format'] == 'sentlog-device-raw-backup'
+        assert manifest['resetAllowed'] is False
+        assert manifest['restorationVerified'] is False
+        databases = {db['name']: db for db in manifest['databases']}
+        assert databases['surveyFieldNoteDB']['present']
+        assert databases['sentlog-original-photos-v1']['present']
+        assert any(s['name'] == 'sentlog_delta_journal_v1' and s['records'] == 1
+                   for s in databases['surveyFieldNoteDB']['stores'])
+        contents = [json.loads(archive.read(name)) for name in names
+                    if name.startswith('databases/') and name.endswith('.json')]
+        assert contents
+        hashes_checked = 0
+        def check_encoded(node):
+            nonlocal hashes_checked
+            if isinstance(node, dict):
+                if node.get('tag') in ('blob', 'file', 'binary'):
+                    meta = node['data']
+                    payload = archive.read(meta['path'])
+                    assert len(payload) == meta['size']
+                    assert hashlib.sha256(payload).hexdigest() == meta['sha256']
+                    hashes_checked += 1
+                for value in node.values():
+                    check_encoded(value)
+            elif isinstance(node, list):
+                for value in node:
+                    check_encoded(value)
+        for row in contents:
+            check_encoded(row)
+        assert hashes_checked >= 4, hashes_checked
+        assert 'SECRET_AUTH_TOKEN_NEVER_EXPORT' not in b''.join(archive.read(n) for n in names).decode('latin1')
+        local = json.loads(archive.read('local-storage.json'))
+        assert all(row['key'] != 'sentlogCloudSessionV1' for row in local)
+        assert any(row['key'] == 'sentlogCloudDeviceV1' for row in local)
+        return {'zipEntries': len(names), 'hashesVerified': hashes_checked,
+                'originalBytes': path.stat().st_size}
+
+
+def run(engine):
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
+    try:
+        with sync_playwright() as p:
+            browser = getattr(p, engine).launch(headless=True)
+            context = browser.new_context(accept_downloads=True)
+            page = context.new_page()
+            # Force OPFS staging path; browsers otherwise prompt for a desktop file path.
+            page.add_init_script('window.showSaveFilePicker = undefined;')
+            page.goto(url)
+            page.evaluate(SEED)
+            before = page.evaluate(READONLY)
+            page.locator('#device').fill(f'{engine}-fixture')
+            page.locator('#start').click()
+            try:
+                page.locator('#download').wait_for(state='visible', timeout=90000)
+            except Exception as error:
+                raise AssertionError('Backup failed: ' + page.locator('#status').inner_text()) from error
+            with page.expect_download(timeout=30000) as info:
+                page.locator('#download').click()
+            dl = info.value
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'device.zip'
+                dl.save_as(path)
+                summary = check_zip(path)
+            after = page.evaluate(READONLY)
+            assert before == after, f'Original IndexedDB data changed: {before} -> {after}'
+            page.once('dialog', lambda dialog: dialog.accept())
+            page.locator('#confirm').click()
+            page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
+            context.close()
+            browser.close()
+            return summary
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--engine', choices=['chromium','webkit'], default='chromium')
+    args = parser.parse_args()
+    summary = run(args.engine)
+    print(json.dumps({'engine': args.engine, **summary}, ensure_ascii=False))
