@@ -12,6 +12,7 @@ on:
       - 'sentlog/app-settings.js'
       - 'sentlog/sw.js'
       - 'tests/device_backup_inapp_ui.py'
+      - 'scripts/build_inapp_device_backup_entry.py'
       - 'tools/verify_device_backup.py'
       - '.github/workflows/device-backup-check.yml'
   workflow_dispatch:
@@ -73,5 +74,7 @@ jobs:
         run: python tests/device_backup_ui.py --engine ${{ matrix.engine }}
       - name: Verify one-click ZIP streaming beyond 24 MiB
         run: python tests/device_backup_stream_ui.py ${{ matrix.engine }}
+      - name: Attach backup offline assets to synthetic PWA (no app data writes)
+        run: python3 scripts/build_inapp_device_backup_entry.py
       - name: Verify in-PWA backup navigation and offline source data
         run: python tests/device_backup_inapp_ui.py ${{ matrix.engine }}
