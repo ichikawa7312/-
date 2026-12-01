@@ -6,7 +6,7 @@
 const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
-const {inspectBatchReadback}=require('./iphone-scope-recovery-plan.cjs');
+const {validateBatchRequest,inspectBatchReadback}=require('./iphone-scope-recovery-plan.cjs');
 const DB='sentlog-isolated-recovery-retry-v1',STORE='drafts';
 const canonical=v=>JSON.stringify(C.canonical(v));
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -22,11 +22,9 @@ function validate(row,current){
   need(canonical(now)===canonical(current)&&old.ownerId===now.ownerId&&old.projectId===now.projectId&&old.deviceId!==now.deviceId,'RETRY_SCOPE');
   need(r&&r.pid===now.projectId&&r.old_did===old.deviceId&&r.new_did===now.deviceId&&valid(r.bid)&&
     Number.isSafeInteger(r.pinned_head)&&r.pinned_head>=0&&Array.isArray(r.plan_units)&&r.plan_units.length>0&&r.plan_units.length<=64&&hex(row.observationSha256)&&hex(row.baselineSha256),'RETRY_REQUEST');
-  for(const {source,target} of r.plan_units){
-    D.validateOutboxEntry(source);D.validateOutboxEntry(target);
-    need(source.deviceId===old.deviceId&&target.deviceId===now.deviceId&&source.projectId===now.projectId&&target.projectId===now.projectId,'RETRY_SCOPE');
-  }
-  need(r.batch_key==='recovery-batch-v1:'+hash(canonical(['sentlog-recovery-batch-v1',old,now,r.bid,r.plan_units])),'RETRY_KEY');
+  // Reject forged or internally duplicated units before creating the
+  // immutable journal (including when the next lookup would be unknown).
+  validateBatchRequest({request:r,oldScope:old,currentScope:now});
   const encoded=canonical(r);
   need(Buffer.byteLength(encoded,'utf8')<=5*1024*1024&&row.requestSha256===hash(encoded),'RETRY_DIGEST');
   need(row.envelopeSha256===hash(canonical([old,now,row.observationSha256,row.baselineSha256,row.requestSha256])),'RETRY_DIGEST');

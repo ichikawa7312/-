@@ -213,9 +213,10 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
 // Only the development test harness requests an alternate-envelope draft.
 function inspectReplayDraft(options){return inspectPending({...options,experimentalDraft:true});}
 function inspectBatchDraft(options){return inspectPending({...options,experimentalBatch:true});}
-// Development-only supplied-evidence check; no network, local ACK or writes.
-// An alternate ID or a successful reply alone cannot confirm a batch.
-function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply,page}={}){
+// Validate the exact deterministic migration request before it can be frozen
+// as well as during readback. A matching self-computed digest is not proof
+// that an alternate preserves the source revision or atomic group.
+function validateBatchRequest({request:r,oldScope:old,currentScope:current}={}){
   need(old&&current&&fields.every(k=>valid(old[k])&&valid(current[k]))&&
     old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&
     r?.pid===current.projectId&&r.old_did===old.deviceId&&r.new_did===current.deviceId&&valid(r.bid)&&
@@ -225,6 +226,8 @@ function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply
   const events=new Set(),groups=new Set();let expectedEnd=r.pinned_head;
   for(const {source,target} of r.plan_units){
     D.validateOutboxEntry(source);D.validateOutboxEntry(target);
+    need(D.eventsOf(source).length<=500&&bytes(canon(source))<=2*1024*1024&&
+      bytes(canon(target))<=2*1024*1024,'RECOVERY_READBACK_LIMIT','Unit exceeds batch budget');
     need(source.projectId===old.projectId&&source.deviceId===old.deviceId&&
       C.equal(draftUnit(source,old,current,r.bid).candidate,target),
       'RECOVERY_READBACK_REQUEST','Target is not the exact deterministic alternate');
@@ -241,6 +244,12 @@ function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply
   need(Number.isSafeInteger(expectedEnd)&&r.batch_key==='recovery-batch-v1:'+
     hash(canon(['sentlog-recovery-batch-v1',old,current,r.bid,r.plan_units])),
     'RECOVERY_READBACK_REQUEST','Request identity mismatch');
+  return {expectedEnd,events,groups};
+}
+// Development-only supplied-evidence check; no network, local ACK or writes.
+// An alternate ID or a successful reply alone cannot confirm a batch.
+function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply,page}={}){
+  const {expectedEnd,events,groups}=validateBatchRequest({request:r,oldScope:old,currentScope:current});
   const ack=reply?.ack;
   need(['committed','exact-retry'].includes(reply?.status)&&ack?.startSeq===r.pinned_head+1&&
     ack.endSeq===expectedEnd&&Array.isArray(ack.receipts)&&ack.receipts.length===r.plan_units.length,
@@ -278,4 +287,4 @@ function inspectBatchReadback({request:r,oldScope:old,currentScope:current,reply
     historySha256:hash(canon(rows)),startSeq:ack.startSeq,endSeq:ack.endSeq,matchedUnits:index,
     exactReadbackObserved:true,authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
 }
-module.exports={inspectPending,inspectReplayDraft,inspectBatchDraft,inspectBatchReadback};
+module.exports={inspectPending,inspectReplayDraft,inspectBatchDraft,validateBatchRequest,inspectBatchReadback};

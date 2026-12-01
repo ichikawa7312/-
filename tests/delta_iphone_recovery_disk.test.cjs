@@ -79,6 +79,19 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  // persists exactly one unauthorized request, even after competing scans.
  const retryDB='sentlog-isolated-recovery-retry-v1';
  const retryOptions={indexedDB:both,currentScope:now};
+ // A well-formed envelope with a self-consistent batch key can still be
+ // an invalid migration. Reject it before an immutable journal is created.
+ const badFactory=new IDBFactory();
+ for(const mode of ['alternate-id','duplicate-unit']){
+   const altered=structuredClone(batch),request=altered.batchEvidence.draft.request;
+   if(mode==='alternate-id')request.plan_units[0].target.eventId='forged-alternate';
+   else request.plan_units.push(structuredClone(request.plan_units[0]));
+   request.batch_key='recovery-batch-v1:'+hash(['sentlog-recovery-batch-v1',old,now,request.bid,request.plan_units]);
+   await assert.rejects(retainFrozenRequest({indexedDB:badFactory,currentScope:now,evidence:altered}),
+     {code:'RECOVERY_READBACK_REQUEST'});
+   assert.equal((await badFactory.databases()).length,0);
+ }
+ console.log('PASS invalid deterministic alternate and repeated unit rejected before creating retry journal');
  assert.equal(await readFrozenRequest(retryOptions),null);
  assert.equal((await both.databases()).some(d=>d.name===retryDB),false);
  // Reject engines that ignore the requested durability option. Only the
