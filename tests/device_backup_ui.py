@@ -102,7 +102,7 @@ def check_zip(path):
         assert manifest['restorationVerified'] is False
         assert 'コメント・損傷一覧.csv' in names
         csvbytes=archive.read('コメント・損傷一覧.csv')
-        assert csvbytes.startswith(b'\\xef\\xbb\\xbf')
+        assert csvbytes.startswith(b'\xef\xbb\xbf')
         assert 'PRIVATE_調査コメント' in csvbytes.decode('utf-8-sig')
         assert manifest['commentsCSV']['rows']==1
         assert hashlib.sha256(csvbytes).hexdigest()==manifest['commentsCSV']['sha256']
