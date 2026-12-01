@@ -83,7 +83,7 @@ async function decode(pack,loadBinary,options={}){
    case 'object':{const o=Object.create(null);for(const [k,v] of node.entries){Object.defineProperty(o,k,{value:await inner(v),configurable:true,enumerable:true,writable:true});}return o;}
    case 'file':case 'blob':case 'binary':{
     const value=await loadBinary(node.data);if(!(value instanceof BlobCtor)||value.size!==node.data.size)throw error('BACKUP_BINARY','保存ファイルが不足しています');
-    if(node.tag==='blob')return value;
+    if(node.tag==='blob')return new BlobCtor([value],{type:node.mime||''});
     if(node.tag==='file'){if(typeof FileCtor!=='function')throw error('BACKUP_FILE','Fileの復元機能がありません');return new FileCtor([value],node.name,{type:node.mime,lastModified:node.lastModified});}
     const bytes=await value.arrayBuffer();
     if(node.className==='ArrayBuffer')return bytes;
