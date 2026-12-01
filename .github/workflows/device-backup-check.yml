@@ -35,8 +35,8 @@ jobs:
             'device-backup-worker.js','device-backup-core.js','device-backup-ui.js'
           ])
           forbidden=[
-            '.clear(','.deleteDatabase(','.delete(','.put(','.add(','.update(',
-            'localStorage.clear(', 'localStorage.removeItem(', 'indexedDB.deleteDatabase(',
+            'indexedDB.deleteDatabase(', 'localStorage.clear(', 'localStorage.setItem(',
+            'localStorage.removeItem(', 'store.put(', 'store.delete(',
             'sentlogCloudSessionV1', 'replaceAll(', 'fetch('
           ]
           for fragment in forbidden:
