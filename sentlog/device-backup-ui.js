@@ -1,0 +1,93 @@
+/* Standalone user-driven rescue: launches only a worker; app/sync is not loaded. */
+(function(root){
+'use strict';
+if(!root.document)return;
+const doc=root.document,$=id=>doc.getElementById(id);
+
+let job=null,done=null,downloaded=false;
+const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),status=$('status'),details=$('details');
+const text=n=>new Intl.NumberFormat('ja-JP').format(n);
+const bytes=n=>Number.isFinite(n)?(n/1024/1024).toFixed(1)+' MiB':'未確認';
+function localSnapshot(){
+ const list=[];let excluded=0;
+ try{
+  for(let i=0;i<root.localStorage.length;i++){
+   const key=root.localStorage.key(i);
+   if(typeof key!=='string')continue;
+   if(root.SentlogDeviceBackupCore?.allowedLocalKey?.(key))list.push({key,value:root.localStorage.getItem(key)});
+   else excluded++;
+  }
+ }catch(error){throw Error('ローカル保存領域を読み取れません：'+error.message);}
+ return {list,excluded};
+}
+function cleanupUrl(){
+ if(done?.url)URL.revokeObjectURL(done.url);
+ done=null;downloaded=false;save.hidden=true;confirm.hidden=true;save.removeAttribute('href');
+}
+function failed(message){
+ status.textContent='ZIP作成を完了できませんでした：'+message+'\n元データは削除・変更していません。';
+ start.disabled=false;stop.hidden=true;stop.disabled=false;
+}
+function workerMessage(msg){
+ if((job?.worker||done?.worker)!==msg.currentTarget)return;
+ const data=msg.data||{};
+ if(data.type==='progress'){
+  status.textContent=data.stage+'\n記録 '+text(data.records||0)+' 件、ファイル '+text(data.binaries||0)+' 件、データ '+bytes(data.bytes||0);
+ }
+ else if(data.type==='failed'){
+  const w=job.worker;job=null;w.terminate();failed(data.message||'不明なエラー');
+ }
+ else if(data.type==='ready'){
+  done={worker:job.worker,method:data.method,file:data.file,url:null};
+  job=null;start.disabled=true;stop.hidden=true;
+  const found=data.discoveryComplete?'保存領域の一覧を取得':'一部の保存領域は一覧化できず';
+  const limited=data.method==='memory'?'（OPFS非対応のため24MiB以内の小容量バックアップ）':'';
+  
+  details.textContent='記録 '+text(data.records)+' 件、ファイル '+text(data.binaries)+' 件、ZIP '+bytes(data.archiveBytes)+'。'+found+'。'+limited+' 復元検証は未実施。';
+  if((data.method==='opfs'||data.method==='memory')&&data.file){
+   done.url=URL.createObjectURL(data.file);
+   const safe=String($('device').value||'端末').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,40);
+   save.download='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
+   save.href=done.url;save.hidden=false;confirm.hidden=false;confirm.disabled=true;
+   status.textContent='ZIPの作成は完了しました。「ZIPをこの端末に保存」を選び、保存先でファイルを確認してください。端末初期化はまだ禁止です。';
+  }else{
+   status.textContent='選択した保存先へZIPを書き込みました。ファイルの存在と容量を確認してください。端末初期化はまだ禁止です。';
+   confirm.hidden=false;confirm.disabled=false;
+  }
+ }
+ else if(data.type==='removed'){
+  const w=done?.worker;cleanupUrl();w?.terminate();start.disabled=false;
+  status.textContent='作業用ZIPを整理しました。元の記録・写真・同期履歴には触れていません。端末初期化はまだ禁止です。';
+ }
+}
+async function begin(){
+ if(job||done)return;
+ let worker=null;
+ try{
+  if(typeof root.Worker!=='function'||!root.indexedDB)throw Error('この端末では独立したZIP作成を利用できません');
+  // Read only the known functional keys; never include sessions or authentication tokens.
+  if(!root.SentlogDeviceBackupCore)throw Error('救出機能が揃っていません');
+  const snap=localSnapshot(),label=$('device').value;
+  let saveHandle=null;
+  if(typeof root.showSaveFilePicker==='function'){
+   try{saveHandle=await root.showSaveFilePicker({suggestedName:'セントログ_端末バックアップ.zip',types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
+   catch(error){if(error?.name==='AbortError')return;throw error;}
+  }
+  cleanupUrl();start.disabled=true;stop.hidden=false;stop.disabled=false;details.textContent='';
+  status.textContent='読み取りを開始します。';
+  worker=new Worker('./device-backup-worker.js',{name:'sentlog-device-backup'});
+  job={worker};worker.addEventListener('message',workerMessage);
+  worker.onerror=()=>{if(job?.worker===worker){job=null;worker.terminate();failed('バックアップ用処理を実行できませんでした');}};
+  worker.postMessage({type:'start',deviceLabel:label,saveHandle,localStorage:snap.list,excludedLocalCount:snap.excluded});
+ }catch(error){worker?.terminate();job=null;failed(error?.message||String(error));}
+}
+start.addEventListener('click',begin);
+stop.addEventListener('click',()=>{if(!job)return;stop.disabled=true;status.textContent='中止しています。元データは残します。';job.worker.postMessage({type:'stop'});});
+save.addEventListener('click',()=>{downloaded=true;confirm.disabled=false;status.textContent='保存したZIPが「ファイル」等の保存先に存在することを確認してください。確認前に作業用ZIPを整理しないでください。';});
+confirm.addEventListener('click',()=>{
+ if(!done||(done.method==='opfs'||done.method==='memory')&&!downloaded)return;
+ if(!root.confirm('ZIPを別の場所に保存できたことを確認しましたか？\nこの操作は作業用ZIPのみを整理します。元データは削除しません。'))return;
+ if(done.method==='opfs'||done.method==='memory'){confirm.disabled=true;done.worker.postMessage({type:'remove'});}
+ else{const w=done.worker;cleanupUrl();w.terminate();start.disabled=false;status.textContent='保存先への書き出しを確認しました。端末初期化はまだ禁止です。';}
+});
+})(typeof globalThis!=='undefined'?globalThis:window);
