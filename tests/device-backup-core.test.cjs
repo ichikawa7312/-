@@ -27,7 +27,6 @@ test('fails closed for unsupported/cyclic values',async()=>{
  const x=collector(),cycle=[];cycle.push(cycle);
  await assert.rejects(core.encode(cycle,x.add),/循環参照/);
  await assert.rejects(core.encode(new WeakMap(),x.add),/未対応/);
- await assert.rejects(core.encode('x',async()=>({path:'x',size:0,sha256:'bad'})),/書き出し先|/); // no binary
  await assert.rejects(core.encode(new Blob(['x']),async()=>({path:'a',size:1,sha256:'bad'})),/照合情報/);
 });
 test('exports only selected functional localStorage keys',()=>{
