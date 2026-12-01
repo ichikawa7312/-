@@ -104,6 +104,9 @@ def check_zip(path):
         assert databases['surveyFieldNoteDB']['present']
         assert databases['sentlog-original-photos-v1']['present']
         assert manifest['schemaCaptured'] is True
+        assert manifest['crossDatabaseAtomic'] is False
+        assert all(s['valuesStableOnSecondRead'] is True and s['keysStable'] is True
+                   for db in manifest['databases'] for s in db.get('stores',[]))
         metadata = next(s for s in databases['sentlog-original-photos-v1']['stores'] if s['name']=='meta')['schema']
         assert metadata['keyPath']=='key' and metadata['autoIncrement'] is False
         assert {idx['name'] for idx in metadata['indexes']} == {'createdAt','exportedAt','projectId','drawingId'}

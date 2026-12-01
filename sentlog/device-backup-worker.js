@@ -67,6 +67,33 @@ function readValue(db,storeName,key){
   }catch(error){reject(error);}
  });
 }
+// Compare the serialized record without ZIP transport-only CRC fields. Binary
+// payloads are rehashed in bounded chunks, never copied into another archive.
+// A successful second read is not a cross-database atomic snapshot.
+async function recordFingerprint(job,key,value,stem){
+ let seq=0;
+ const pack=async blob=>{
+  check(job);
+  return {path:stem+'-binary-'+String(++seq).padStart(3,'0')+'.bin',size:blob.size,
+   sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>check(job)})};
+ };
+ const encoded={key:await codec.encode(key,pack),value:await codec.encode(value,pack)};
+ return encodedFingerprint(job,encoded);
+}
+function encodedFingerprint(job,encoded){
+ const json=JSON.stringify(encoded,(k,v)=>k==='crc32'?undefined:v);
+ return hash.digest(new Blob([json],{type:'application/json;charset=utf-8'}),
+  {signal:job.cancel.signal,validate:()=>check(job)});
+}
+async function verifyStoreValues(job,db,storeName,keys,base,fingerprints){
+ for(let n=0;n<keys.length;n++){
+  check(job);
+  const key=keys[n],value=await readValue(db,storeName,key);
+  const stem=base+'/item-'+String(n+1).padStart(7,'0');
+  if(await recordFingerprint(job,key,value,stem)!==fingerprints[n])
+   throw fault('書き出し中に同じキーの記録内容が変更されました。ZIPは無効です','SOURCE_CHANGED');
+ }
+}
 async function makeSink(job,handle,streamPort){
  if(streamPort){
   // ZIP blocks are transferred one at a time only when the download stream
@@ -238,7 +265,7 @@ async function makeArchive(job,options){
     const stores=Array.from(db.objectStoreNames);
     for(let si=0;si<stores.length;si++){
      check(job);const storeName=stores[si],base='databases/'+String(di).padStart(2,'0')+'/'+String(si).padStart(2,'0');
-     const keys=await listKeys(db,storeName),meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,recordSha256:[]};
+     const keys=await listKeys(db,storeName),fingerprints=[],meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,valuesStableOnSecondRead:null,recordSha256:[]};
      info.stores.push(meta);
      for(let n=0;n<keys.length;n++){
       check(job);const key=keys[n],value=await readValue(db,storeName,key),stem=base+'/item-'+String(n+1).padStart(7,'0');
@@ -246,14 +273,20 @@ async function makeArchive(job,options){
       const toBinary=blob=>blobEntry(blob,stem+'-binary-'+String(++file).padStart(3,'0')+'.bin');
       readCommentSource(name,storeName,key,value);
       const encodedKey=await codec.encode(key,toBinary),encodedValue=await codec.encode(value,toBinary);
-      const json=JSON.stringify({key:encodedKey,value:encodedValue});
+      const encoded={key:encodedKey,value:encodedValue};
+       fingerprints.push(await encodedFingerprint(job,encoded));
+       const json=JSON.stringify(encoded);
       const digest=await hash.digest(textBlob(json),{signal:job.cancel.signal,validate:()=>{check(job);}});
       const item=await writer.add({path:stem+'.json',blob:textBlob(json)});
       meta.recordSha256.push({path:item.path,sha256:digest});
       meta.records++;meta.files+=file;count++;
       if(count%10===0)notify('保存中',{records:count,binaries:binaryCount,bytes});
      }
-     // Detect deleted/added keys; unchanged keys alone do not guarantee an atomic snapshot.
+     // Detect same-key edits (including equal-size original replacement), then key changes.
+      // This detects observable changes, not transient edits or an atomic snapshot.
+      notify('記録内容の再照合中',{records:count,binaries:binaryCount,bytes});
+      await verifyStoreValues(job,db,storeName,keys,base,fingerprints);
+      meta.valuesStableOnSecondRead=true;
      const after=await listKeys(db,storeName);
      const keyHash=async items=>{
       const encoded=[];

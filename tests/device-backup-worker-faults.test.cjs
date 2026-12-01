@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const path=require('node:path');
+const codec=require('../sentlog/device-backup-core.js');
+const hash=require('../sentlog/blob-sha256.js');
 const source=fs.readFileSync(path.join(__dirname,'../sentlog/device-backup-worker.js'),'utf8');
 function setup({failOpen=false,failRemove=false,shortWrite=false,quota=false}={}){
  const calls=[],messages=[];
@@ -13,7 +15,7 @@ function setup({failOpen=false,failRemove=false,shortWrite=false,quota=false}={}
  const dir={async getDirectoryHandle(name,options){calls.push(['temporary',name,options.create]);return folder;},
   async removeEntry(name,options){calls.push(['remove',name,options.recursive]);if(failRemove)throw Error('simulated locked file');}};
  const root={async getDirectoryHandle(name,options){calls.push(['namespace',name,options.create]);return dir;}};
- const context=vm.createContext({self:{postMessage:m=>messages.push(m)},importScripts(){},
+ const context=vm.createContext({self:{postMessage:m=>messages.push(m),SentlogDeviceBackupCore:codec,SentlogBlobSha256:hash},importScripts(){},
   navigator:{storage:{getDirectory:async()=>root,estimate:async()=>({quota:1024**3,usage:quota?1024**3:0})}},
   crypto:{randomUUID:()=> 'synthetic-attempt'},AbortController,Blob,Uint8Array,setTimeout,clearTimeout});
  vm.runInContext(source,context);
@@ -60,4 +62,27 @@ test('cleanup confirmation is not acknowledged when a staging directory is locke
  await x.context.self.onmessage({data:{type:'remove'}});
  assert.equal(x.messages[0].type,'cleanup-failed');
  assert.equal(vm.runInContext('completed===fixture',x.context),true);
+});
+
+test('same-key record verification accepts unchanged data and rejects changed comments or equal-size originals',async()=>{
+ const x=setup(),key='photo:D1:A1',base='databases/00/00',stem=base+'/item-0000001';
+ const first={comment:'old comment',original:new Blob([new Uint8Array([1,2,3])])};
+ const expected=await x.context.recordFingerprint(x.job,key,first,stem);
+ x.context.readValue=async()=>first;
+ await x.context.verifyStoreValues(x.job,null,'files',[key],base,[expected]);
+ x.context.readValue=async()=>({...first,comment:'new comment'});
+ await assert.rejects(x.context.verifyStoreValues(x.job,null,'files',[key],base,[expected]),{code:'SOURCE_CHANGED'});
+ x.context.readValue=async()=>({...first,original:new Blob([new Uint8Array([1,2,4])])});
+ await assert.rejects(x.context.verifyStoreValues(x.job,null,'files',[key],base,[expected]),{code:'SOURCE_CHANGED'});
+});
+test('record verification ignores only transport CRC, preserves a user field named crc32',async()=>{
+ const x=setup(),key='record',stem='databases/00/00/item-0000001';
+ const value={crc32:'user field',original:new Blob(['abc'])};
+ let seq=0;
+ const pack=async blob=>({path:stem+'-binary-'+String(++seq).padStart(3,'0')+'.bin',
+  size:blob.size,sha256:await hash.digest(blob),crc32:123});
+ const encoded={key:await codec.encode(key,pack),value:await codec.encode(value,pack)};
+ const expected=await x.context.encodedFingerprint(x.job,encoded);
+ assert.equal(await x.context.recordFingerprint(x.job,key,value,stem),expected);
+ assert.notEqual(await x.context.recordFingerprint(x.job,key,{...value,crc32:'changed'},stem),expected);
 });
