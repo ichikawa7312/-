@@ -217,9 +217,21 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    const pending=D.diffRecord(base,localRecord,env('local-change',old.deviceId));
    const remote=D.diffRecord(base,remoteRecord,env('remote-change','third'));
    const state={...stable.state,cursor:1,records:{[D.keyOf('d','r')]:localRecord},outbox:[pending]};
-   const source={...stable,state,provenance:{...stable.provenance,initialStateSha256:hash(state)}};
+   // Installation starts at cursor zero. The received base and subsequent
+   // local edit are later durable revisions; do not forge initial provenance
+   // to describe an already advanced replica.
+   const initialState={version:2,scope:{...old},cursor:0,records:{},outbox:[]};
+   const source={...stable,revision:3,state,provenance:{...stable.provenance,initialStateSha256:hash(initialState)}};
    await write(f,source,true);await write(f,emptyTarget,false,projectionKey);await writeWal(f,'ABC',true);
    const h=fixture(f);h.setHistory([{seq:1,event:received},{seq:2,event:remote}]);
+   // The same advanced cursor must still be rejected as an initial install,
+   // even when a hash of its current state is supplied. Preserve both rows.
+   const invalidInitial={...source,revision:1,provenance:{...source.provenance,initialStateSha256:hash(state)}};
+   await write(f,invalidInitial);
+   await assert.rejects(h.batch(),{code:'RECOVERY_DISK_PROVENANCE'});
+   assert.deepEqual(await read(f),invalidInitial);
+   assert.deepEqual(await read(f,projectionKey),emptyTarget);
+   await write(f,source);
    const report=await h.batch();
    assert.equal(report.replicaComparison.reviewRequired,false);
    assert.equal(report.disk.targetProjection.state,conflict?'review-required':'matched');
