@@ -158,9 +158,20 @@ def run(engine):
             page.evaluate(SEED)
             before = page.evaluate(READONLY)
             page.locator('#device').fill(f'{engine}-fixture')
+            print('OPFS probe:', page.evaluate("""() => ({
+                secure: isSecureContext,
+                getDirectory: typeof navigator.storage?.getDirectory,
+                worker: typeof Worker
+            })"""), flush=True)
             page.locator('#start').click()
             try:
-                page.locator('#download').wait_for(state='visible', timeout=90000)
+                page.wait_for_function("""() => {
+                    const s=document.querySelector('#status')?.textContent||'';
+                    return s.includes('ZIPの作成は完了') ||
+                      s.includes('ZIP作成を完了できませんでした') ||
+                      document.querySelector('#download')?.hidden===false;
+                }""", timeout=45000)
+                page.locator('#download').wait_for(state='visible', timeout=10000)
             except Exception as error:
                 raise AssertionError('Backup failed: ' + page.locator('#status').inner_text()) from error
             with page.expect_download(timeout=30000) as info:
