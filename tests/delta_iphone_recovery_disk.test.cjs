@@ -112,6 +112,24 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    assert.equal((await badFactory.databases()).length,0);
  }
  console.log('PASS invalid deterministic alternate and repeated unit rejected before creating retry journal');
+ for(const change of [
+   e=>{e.observedAuthGeneration++;},
+   e=>{e.retainedWal.sha256='f'.repeat(64);},
+   e=>{e.cameraOriginalStore.sha256='f'.repeat(64);},
+   e=>{e.disk.historySha256='f'.repeat(64);},
+   e=>{e.disk.oldReplicaSha256='f'.repeat(64);},
+   e=>{e.targetReplica={present:true,sha256:'f'.repeat(64),pendingUnits:0,blockedUnits:0};},
+   e=>{e.batchEvidence.observationSha256='f'.repeat(64);},
+   e=>{e.disk.headSeq++;e.batchEvidence.draft.request.pinned_head++;},
+ ]){
+   const altered=structuredClone(batch);change(altered);
+   await assert.rejects(retainFrozenRequest({indexedDB:badFactory,currentScope:now,evidence:altered}),{code:'RETRY_OBSERVATION'});
+   assert.equal((await badFactory.databases()).length,0);
+ }
+ assert.deepEqual(await read(both),stable);
+ assert.equal((await fixture(both).evidence()).retainedWal.sha256,batch.retainedWal.sha256);
+ assert.equal((await fixture(both).evidence()).cameraOriginalStore.sha256,batch.cameraOriginalStore.sha256);
+ console.log('PASS changed observation fields rejected before journal creation; source WAL and originals unchanged');
  assert.equal(await readFrozenRequest(retryOptions),null);
  assert.equal((await both.databases()).some(d=>d.name===retryDB),false);
  // Reject engines that ignore the requested durability option. Only the
@@ -192,6 +210,13 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  const multiEnvelope={...stable,state:multiState,provenance:{...stable.provenance,initialStateSha256:hash(multiState)}};
  await write(multi,multiEnvelope,true);await writeWal(multi,'ABC',true);
  const multiEvidence=await fixture(multi).batch(),multiOptions={indexedDB:multi,currentScope:now};
+ // A truncated batch with a valid deterministic key must not retain the
+ // original full plan's observation fingerprint.
+ const truncated=structuredClone(multiEvidence),truncatedRequest=truncated.batchEvidence.draft.request;
+ truncatedRequest.plan_units.pop();
+ truncatedRequest.batch_key='recovery-batch-v1:'+hash(['sentlog-recovery-batch-v1',old,now,truncatedRequest.bid,truncatedRequest.plan_units]);
+ await assert.rejects(retainFrozenRequest({...multiOptions,evidence:truncated}),{code:'RETRY_OBSERVATION'});
+ assert.equal((await multi.databases()).some(d=>d.name===retryDB),false);
  const multiFrozen=await retainFrozenRequest({...multiOptions,evidence:multiEvidence});
  const multiReply={status:'exact-retry',ack:{startSeq:1,endSeq:2,receipts:[{seq:1,duplicate:false},{seq:2,duplicate:false}]}};
  const remoteRows=multiFrozen.request.plan_units.map((u,i)=>({seq:i+1,event:u.target}));

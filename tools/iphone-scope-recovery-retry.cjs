@@ -38,8 +38,24 @@ function freeze(evidence,current){
   const old=scope(evidence.oldScope),now=scope(evidence.currentScope),request=JSON.parse(canonical(d.request));
   need(evidence.baselineId===request.bid&&evidence.disk?.headSeq===request.pinned_head,'RETRY_EVIDENCE');
   const requestSha256=hash(canonical(request)),observationSha256=b.observationSha256,baselineSha256=evidence.disk.baselineSha256;
-  return validate({version:1,kind:'isolated-frozen-recovery-request-v1',authorized:false,oldScope:old,currentScope:now,
+  const row=validate({version:1,kind:'isolated-frozen-recovery-request-v1',authorized:false,oldScope:old,currentScope:now,
     observationSha256,baselineSha256,requestSha256,envelopeSha256:hash(canonical([old,now,observationSha256,baselineSha256,requestSha256])),request},current);
+  // Reject a valid but substituted batch with a stale observation hash.
+  // This checks internal consistency, not authentication or send permission.
+  const disk=evidence.disk,wal=evidence.retainedWal,originals=evidence.cameraOriginalStore,target=evidence.targetReplica;
+  need(b.kind==='isolated-disk-batch-evidence-v1'&&valid(evidence.localProjectId)&&
+    Number.isSafeInteger(evidence.observedAuthGeneration)&&evidence.observedAuthGeneration>=0&&
+    hex(disk.oldReplicaSha256)&&hex(disk.historySha256)&&hex(wal?.sha256)&&
+    (originals?.present===false?originals.sha256===null:
+      originals?.present===true&&hex(originals.sha256)&&originals.unmatchedRows===0)&&
+    (target?.present===false?target.sha256===undefined:
+      target?.present===true&&hex(target.sha256)&&target.pendingUnits===0&&target.blockedUnits===0)&&
+    evidence.replicaComparison?.reviewRequired!==true,'RETRY_OBSERVATION');
+  const expected=hash(canonical([old,now,evidence.baselineId,evidence.localProjectId,
+    evidence.observedAuthGeneration,disk.oldReplicaSha256,target.sha256??null,wal.sha256,
+    originals.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,d]));
+  need(expected===observationSha256,'RETRY_OBSERVATION');
+  return row;
 }
 function open(factory,create){
   return new Promise((resolve,reject)=>{
