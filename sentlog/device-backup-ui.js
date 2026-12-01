@@ -39,8 +39,9 @@ async function readyScopedWorker(){
  })().catch(()=>null);
  return scopedWorker;
 }
-// Register the download service worker only if the direct-stream path is used.
-let swInit=null;
+// Keep desktop pre-registration for immediate streamed downloads, but never
+// register the cross-context ZIP worker on an Apple mobile device.
+let swInit=isAppleMobile()?null:readyScopedWorker();
 async function streamDownload(fileName){
  const worker=await (swInit||(swInit=readyScopedWorker()));
  if(!worker)return null;
