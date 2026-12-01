@@ -192,6 +192,32 @@ def run(engine):
             page.once('dialog', lambda dialog: dialog.accept())
             page.locator('#confirm').click()
             page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
+            if engine == 'webkit':
+                # This engine lacks OPFS in Linux CI. Explicitly prove that the
+                # 24 MiB bounded fallback refuses large payloads without erasure.
+                page.evaluate("""async () => {
+                    const req=indexedDB.open('surveyFieldNoteDB');
+                    const db=await new Promise((resolve,reject)=>{
+                        req.onsuccess=()=>resolve(req.result);
+                        req.onerror=()=>reject(req.error);
+                    });
+                    try{
+                        await new Promise((resolve,reject)=>{
+                            const tx=db.transaction('files','readwrite');
+                            tx.objectStore('files').put(
+                                new Blob([new Uint8Array(26*1024*1024)],
+                                  {type:'image/jpeg'}),'photo:D1:LARGE');
+                            tx.oncomplete=resolve; tx.onabort=()=>reject(tx.error);
+                        });
+                    }finally{db.close();}
+                }""")
+                before_large = page.evaluate(READONLY)
+                page.locator('#start').click()
+                page.wait_for_function("""() => (
+                    document.querySelector('#status')?.textContent||''
+                ).includes('24MiBを超えるZIPを安全に作成できません')""",timeout=60000)
+                assert page.evaluate(READONLY) == before_large
+                assert page.locator('#download').is_hidden()
             context.close()
             if browser:
                 browser.close()
