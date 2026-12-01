@@ -62,6 +62,9 @@ async function makeSink(job,handle){
    close:()=>writer.close(),abort:()=>writer.abort(),file:async()=>handle.getFile()};
  }
  if(!navigator.storage?.getDirectory)throw fault('この端末ではZIPの一時保存機能を使用できません','BACKUP_OPFS');
+ const estimate=await navigator.storage?.estimate?.();
+ if(Number.isFinite(estimate?.quota)&&Number.isFinite(estimate?.usage)&&estimate.quota-estimate.usage<64*1024*1024)
+  throw fault('ZIPの一時保存に十分な空き容量を確認できません。端末のデータを消さず、PCへ別途保全してください。','BACKUP_QUOTA');
  const root=await navigator.storage.getDirectory();
  const dir=await root.getDirectoryHandle(NS,{create:true});
  const id='backup-'+crypto.randomUUID();
@@ -89,7 +92,7 @@ async function makeArchive(job,options){
    backupSource:'read-only-indexeddb',deviceLabel:String(options.deviceLabel||'').slice(0,64),
    databaseDiscoveryComplete:discovered.complete,
    excludes:['Authentication credentials','Cache Storage','OPFS temporary archives','In-memory unsaved edits'],
-   restorationVerified:false,resetAllowed:false,
+   restorationVerified:false,resetAllowed:false,crossDatabaseAtomic:false,
    warning:'このZIPの保存だけで端末を初期化してはいけません。再読み込み照合・全端末突合・復元テストが必要です。',
    databases:[],localStorage:{includedKeys:[],excludedKeyCount:options.excludedLocalCount||0}};
   const log=[];
@@ -125,7 +128,15 @@ async function makeArchive(job,options){
      }
      // Detect deleted/added keys; unchanged keys alone do not guarantee an atomic snapshot.
      const after=await listKeys(db,storeName);
-     const a=JSON.stringify(keys.map(k=>String(k))),b=JSON.stringify(after.map(k=>String(k)));
+     const keyHash=async items=>{
+      const encoded=[];
+      for(const k of items)encoded.push(await codec.encode(k,async blob=>({
+        path:'key-check.bin',size:blob.size,
+        sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>{check(job);}})
+      })));
+      return hash.digest(textBlob(JSON.stringify(encoded)),{signal:job.cancel.signal,validate:()=>{check(job);}});
+     };
+     const a=await keyHash(keys),b=await keyHash(after);
      meta.keysStable=a===b;
      if(!meta.keysStable)throw fault('書き出し中に保存先のキーが増減しました。ZIPは無効です','SOURCE_CHANGED');
     }
@@ -145,14 +156,16 @@ async function makeArchive(job,options){
   }
   const readme='セントログ 端末記録の救出（試作）\n元データを削除していません。端末の初期化・再インストールは禁止。\n認証情報・ブラウザーキャッシュ・OPFS一時ファイル・未保存メモリは含まれません。\nZIPは端末ごとに別名で保存し、復元検証まで原本端末を保持してください。\n';
   await writer.add({path:'必ず読んでください.txt',blob:new Blob([readme],{type:'text/plain;charset=utf-8'})});
-  await writer.add({path:'manifest.json',blob:textBlob(JSON.stringify(manifest,null,2))});
+  const manifestData=textBlob(JSON.stringify(manifest,null,2));
+  const manifestSha256=await hash.digest(manifestData,{signal:job.cancel.signal,validate:()=>{check(job);}});
+  await writer.add({path:'manifest.json',blob:manifestData});
   const stats=await writer.close();archiveBytes=Number(stats.byteLength);
   await sink.close();const file=await sink.file();
   if(file.size!==archiveBytes)throw fault('出力されたZIPの容量照合に失敗しました','BACKUP_WRITTEN_SIZE');
   job.sink=null;
   completed=sink.kind==='opfs'?sink:null;
   self.postMessage({type:'ready',file:sink.kind==='opfs'?file:null,method:sink.kind,archiveBytes,
-   records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete});
+   records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete,manifestSha256});
  }catch(error){
   try{await sink?.abort();}catch{}
   await removeStaging(sink);
