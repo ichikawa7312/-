@@ -216,9 +216,26 @@ async function makeSink(job,handle,streamPort){
    file:async()=>{if(!closed)throw fault('ZIPをまだ保存していません');return new Blob(parts,{type:'application/zip'});}
   };
  }
- const estimate=await navigator.storage?.estimate?.();
- if(Number.isFinite(estimate?.quota)&&Number.isFinite(estimate?.usage)&&estimate.quota-estimate.usage<64*1024*1024)
-  throw fault('ZIPの一時保存に十分な空き容量を確認できません。端末のデータを消さず、PCへ別途保全してください。','BACKUP_QUOTA');
+ // StorageManager estimates browser-origin quota, not physical free space.
+ // Reserve headroom throughout staging, not just at startup. Estimate updates
+ // may lag writes; account for our own bytes independently of reported usage.
+ // This guard applies ONLY to the temporary OPFS ZIP, never to direct sinks.
+ const RESERVE=64*1024*1024,RECHECK=8*1024*1024;
+ let position=0,lastEstimateAt=0,initialUsage=null,allowedEnd=Infinity;
+ const quotaError=()=>fault('ZIPの一時保存に十分な空き容量を確認できません。元データを変更せず停止しました。端末外への単一ZIP直接保存は未確認です。','BACKUP_QUOTA');
+ async function refreshQuota(){
+  const estimate=await navigator.storage?.estimate?.();
+  check(job);
+  lastEstimateAt=position;
+  if(!Number.isFinite(estimate?.quota)||!Number.isFinite(estimate?.usage))return;
+  if(initialUsage===null)initialUsage=Math.max(0,estimate.usage-position);
+  // Never increase the staging budget during this attempt: a stale estimate
+  // must not make an almost-full origin appear to have recovered free space.
+  const maxUsage=Math.max(estimate.usage,initialUsage+position);
+  allowedEnd=Math.min(allowedEnd,position+estimate.quota-maxUsage-RESERVE);
+  if(position>allowedEnd)throw quotaError();
+ }
+ await refreshQuota();
  const root=await navigator.storage.getDirectory();
  const dir=await root.getDirectoryHandle(NS,{create:true});
  const id='backup-'+crypto.randomUUID();
@@ -228,9 +245,19 @@ async function makeSink(job,handle,streamPort){
   const out=await folder.getFileHandle('snapshot.zip',{create:true});
   writer=await out.createSyncAccessHandle();
   check(job);
-  let position=0;
   return {kind:'opfs',dir,id,out,
-   write:async bytes=>{check(job);let at=0;while(at<bytes.length){const n=writer.write(bytes.subarray(at),{at:position});if(!Number.isSafeInteger(n)||n<1||n>bytes.length-at)throw fault('ZIPを保存できません');position+=n;at+=n;}return bytes.length;},
+   write:async bytes=>{
+    check(job);
+    if(position+bytes.length-lastEstimateAt>=RECHECK)await refreshQuota();
+    if(position+bytes.length>allowedEnd)throw quotaError();
+    let at=0;
+    while(at<bytes.length){
+     const n=writer.write(bytes.subarray(at),{at:position});
+     if(!Number.isSafeInteger(n)||n<1||n>bytes.length-at)throw fault('ZIPを保存できません');
+     position+=n;at+=n;
+    }
+    return bytes.length;
+   },
    close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
  }catch(error){
   try{writer?.close();}catch{}
