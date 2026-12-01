@@ -144,7 +144,7 @@ def verify(path):
             if name != 'コメント・損傷一覧.csv' or name not in names:
                 fail('Missing comment CSV')
             csvbytes = zf.read(name)
-            if sha256(csvbytes) != comments.get('sha256') or not csvbytes.startswith(b'\\xef\\xbb\\xbf'):
+            if sha256(csvbytes) != comments.get('sha256') or not csvbytes.startswith(b'\xef\xbb\xbf'):
                 fail('Comment CSV SHA or UTF-8 BOM mismatch')
             expected.add(name)
         expected |= binary_used
