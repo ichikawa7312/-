@@ -113,6 +113,41 @@ function attachReceiver(ch,destination){
  });
  return {abort:fail};
 }
-const api={attachSender,attachReceiver,BLOCK};
+// Receiver-side destination. Only call after explicit authorization of a NEW
+// empty output file. Never open a source file, or replace a nonempty file.
+// OPFS handles are used only by isolated synthetic tests; a PC UI may supply
+// a user-selected FileSystemFileHandle. No picker or pairing is done here.
+async function openEmptyZipDestination(handle){
+ if(handle?.kind!=='file'||!String(handle.name).toLowerCase().endsWith('.zip')||
+    typeof handle.createWritable!=='function')throw Error('A new ZIP file is required');
+ if((await handle.getFile()).size!==0)throw Error('Refusing to replace a nonempty file');
+ const stream=await handle.createWritable({keepExistingData:false,mode:'exclusive'});
+ let phase='open';
+ return {
+  async write(bytes){
+   if(phase!=='open')throw Error('Destination not writable');
+   await stream.write(bytes);
+  },
+  async close(){
+   if(phase!=='open')throw Error('Destination not writable');
+   // Detect a nonempty destination changed by another writer before commit.
+   // This check is not an atomic filesystem compare-and-swap.
+   if((await handle.getFile()).size!==0)throw Error('Destination changed before commit');
+   if(phase!=='open')throw Error('Destination was cancelled');
+   phase='closing';
+   try{await stream.close();phase='closed';}
+   catch(error){phase='failed';throw error;}
+  },
+  async size(){
+   if(phase!=='closed')throw Error('Destination not committed');
+   return (await handle.getFile()).size;
+  },
+  async abort(){
+   if(phase==='closed'||phase==='aborted')return;
+   phase='aborted';await stream.abort();
+  }
+ };
+}
+const api={attachSender,attachReceiver,openEmptyZipDestination,BLOCK};
 if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogBackupPeer=api;
 })(typeof globalThis!=='undefined'?globalThis:self);
