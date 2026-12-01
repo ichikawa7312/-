@@ -5,7 +5,7 @@ const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
-const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
+const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback,inspectFrozenReceiptLookup}=require('../tools/iphone-scope-recovery-retry.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -184,6 +184,44 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.deepEqual(await read(multi),multiEnvelope);
  assert.equal((await fixture(multi).evidence()).retainedWal.sha256,multiEvidence.retainedWal.sha256);
  console.log('PASS scoped read transport pages frozen batch; auth generation, cancellation, changed head and baseline rejected; source and journal retained');
+ // Lost-response lookup is not an append. An unknown receipt must preserve
+ // the frozen request even when the server has not reached its expected end.
+ const {reply:ignoredReply,...lookupOptions}=readOptions;
+ let lookupCalls=0,lookupHook=null,lookupResult={status:'unknown'},lookupHead=0;
+ const lookupTransport={...mockRead,
+   inspect:async()=>({...now,enabled:true,headSeq:lookupHead,baseline}),
+   lookupRecoveryReceipt:async(request)=>{lookupCalls++;assert.deepEqual(request,multiFrozen.request);
+     await lookupHook?.();return structuredClone(lookupResult);}};
+ const lookup=()=>inspectFrozenReceiptLookup({...lookupOptions,transport:lookupTransport});
+ const beforeLookupReads=reads,unknown=await lookup();
+ assert.equal(unknown.receiptState,'unknown');assert.equal(unknown.exactReadbackObserved,false);
+ assert.equal(unknown.requestSha256,multiFrozen.requestSha256);
+ assert.equal(reads,beforeLookupReads);assert.equal(lookupCalls,1);
+ for(const flag of ['authenticatedTransportVerified','readyForReplay','ackAuthorized'])assert.equal(unknown[flag],false);
+ lookupResult={status:'unknown',ack:multiReply.ack};
+ await assert.rejects(lookup(),{code:'RETRY_LOOKUP_RESPONSE'});
+ lookupResult=multiReply;
+ await assert.rejects(lookup(),{code:'RETRY_READBACK_BASELINE'});
+ lookupHead=3;
+ const matched=await lookup();
+ assert.equal(matched.receiptState,'matched-exact');assert.equal(matched.matchedUnits,2);
+ assert.equal(matched.requestSha256,unknown.requestSha256);
+ for(const flag of ['authenticatedTransportVerified','readyForReplay','ackAuthorized'])assert.equal(matched[flag],false);
+ lookupHook=()=>{gen++;};
+ await assert.rejects(lookup(),{code:'RETRY_READBACK_SCOPE_CHANGED'});
+ lookupHook=()=>{throw Error('offline');};
+ await assert.rejects(lookup(),/offline/);
+ lookupHook=null;lookupResult={status:'unknown'};lookupHead=3;
+ lookupHook=()=>{lookupHead=4;};
+ await assert.rejects(lookup(),{code:'RETRY_READBACK_HEAD_CHANGED'});
+ lookupHook=null;
+ await assert.rejects(inspectFrozenReceiptLookup({...lookupOptions,transport:lookupTransport,reply:multiReply}),{code:'RETRY_READBACK_CONFIG'});
+ assert.deepEqual(await readFrozenRequest(multiOptions),multiFrozen);
+ assert.deepEqual(await read(multi),multiEnvelope);
+ const afterLookup=await fixture(multi).evidence();
+ assert.equal(afterLookup.retainedWal.sha256,multiEvidence.retainedWal.sha256);
+ assert.equal(afterLookup.cameraOriginalStore.sha256,multiEvidence.cameraOriginalStore.sha256);
+ console.log('PASS frozen read-only lookup: unknown, exact match, offline, scope/head changes; no send, ACK or source mutation');
  const accepted=fixture(both);accepted.setHistory([{seq:1,event}]);
  const acceptedBatch=await accepted.batch();
  assert.equal(acceptedBatch.batchEvidence.draft.reason,'nothing-to-replay');

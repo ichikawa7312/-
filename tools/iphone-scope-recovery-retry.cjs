@@ -106,11 +106,13 @@ async function inspectFrozenReadback({indexedDB,currentScope,reply,page}={}){
 // delta transport. No receipt endpoint exists in production; reply is still
 // supplied evidence. A matching result does not authenticate that reply or
 // authorize an ACK. No mutation method is called.
-async function inspectFrozenTransportReadback({indexedDB,scope:input,transport,currentScope,authGeneration,signal,reply}={}){
+async function inspectFrozenTransportReadback({indexedDB,scope:input,transport,currentScope,authGeneration,signal,reply,lookupReceipt=false}={}){
   const now=scope(input),same=s=>s&&keys.every(k=>s[k]===now[k]);
   need(typeof currentScope==='function'&&typeof authGeneration==='function'&&
     typeof transport?.getScope==='function'&&typeof transport?.inspect==='function'&&
-    typeof transport?.list==='function','RETRY_READBACK_CONFIG');
+    typeof transport?.list==='function'&&
+    (lookupReceipt?(typeof transport.lookupRecoveryReceipt==='function'&&reply===undefined):reply!==undefined),
+    'RETRY_READBACK_CONFIG');
   const generation=authGeneration();
   need(Number.isSafeInteger(generation)&&generation>=0,'RETRY_READBACK_CONFIG');
   const check=()=>need(!signal?.aborted&&authGeneration()===generation&&same(currentScope())&&
@@ -121,15 +123,34 @@ async function inspectFrozenTransportReadback({indexedDB,scope:input,transport,c
   const r=row.request;
   const expectedEnd=r.pinned_head+r.plan_units.reduce((n,u)=>n+D.eventsOf(u.target).length,0);
   need(Number.isSafeInteger(expectedEnd),'RETRY_READBACK_HISTORY');
-  const receipt=JSON.parse(canonical(reply));
-  const inspect=async()=>{
+  const inspect=async(minimum)=>{
     check();const m=await transport.inspect({signal});check();
     need(same(m)&&m.enabled===true&&m.baseline?.baselineId===r.bid&&
       hash(canonical(m.baseline))===row.baselineSha256&&Number.isSafeInteger(m.headSeq)&&
-      m.headSeq>=expectedEnd,'RETRY_READBACK_BASELINE');
+      m.headSeq>=minimum,'RETRY_READBACK_BASELINE');
     return m.headSeq;
   };
-  const head=await inspect(),events=[];
+  const head=await inspect(lookupReceipt?r.pinned_head:expectedEnd),events=[];
+  // An absent receipt does not establish that the original was never sent.
+  // The lookup adapter is read-only and supplied by the isolated harness.
+  // Pin auth/baseline/head across lookup and refuse any inferred resend.
+  let receipt;
+  if(lookupReceipt){
+    check();const value=await transport.lookupRecoveryReceipt(JSON.parse(canonical(r)),{signal});check();
+    receipt=JSON.parse(canonical(value));
+    if(receipt?.status==='unknown'){
+      need(C.equal(receipt,{status:'unknown'}),'RETRY_LOOKUP_RESPONSE');
+      need(await inspect(r.pinned_head)===head,'RETRY_READBACK_HEAD_CHANGED');check();
+      const again=await readFrozenRequest({indexedDB,currentScope:now});check();
+      need(again!==null&&canonical(again)===canonical(row),'RETRY_CHANGED');
+      return {kind:'isolated-receipt-lookup-v1',receiptState:'unknown',
+        requestSha256:row.requestSha256,envelopeSha256:row.envelopeSha256,observedHead:head,
+        frozenRequestObserved:true,exactReadbackObserved:false,authenticatedTransportVerified:false,
+        readyForReplay:false,ackAuthorized:false};
+    }
+    need(receipt?.status==='exact-retry','RETRY_LOOKUP_RESPONSE');
+    need(head>=expectedEnd,'RETRY_READBACK_BASELINE');
+  }else receipt=JSON.parse(canonical(reply));
   let cursor=r.pinned_head,total=0;
   while(cursor<expectedEnd){
     check();
@@ -153,12 +174,17 @@ async function inspectFrozenTransportReadback({indexedDB,scope:input,transport,c
   const checked=inspectBatchReadback({request:r,oldScope:row.oldScope,currentScope:now,reply:receipt,
     page:{...now,headSeq:head,hasMore:cursor<head,events}});
   need(checked.requestSha256===row.requestSha256,'RETRY_DIGEST');
-  need(await inspect()===head,'RETRY_READBACK_HEAD_CHANGED');check();
+  need(await inspect(expectedEnd)===head,'RETRY_READBACK_HEAD_CHANGED');check();
   const again=await readFrozenRequest({indexedDB,currentScope:now});check();
   need(again!==null&&canonical(again)===canonical(row),'RETRY_CHANGED');
   return {...checked,kind:'isolated-scoped-transport-readback-v1',envelopeSha256:row.envelopeSha256,
     observationSha256:row.observationSha256,baselineSha256:row.baselineSha256,
     observedHead:head,frozenRequestObserved:true,scopedReadTransportObserved:true,
+    ...(lookupReceipt?{receiptState:'matched-exact'}:{}),
     authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
 }
-module.exports={retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback};
+// No caller-supplied receipt can substitute for a lookup in this path.
+async function inspectFrozenReceiptLookup(options){
+  return inspectFrozenTransportReadback({...options,lookupReceipt:true});
+}
+module.exports={retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback,inspectFrozenReceiptLookup};
