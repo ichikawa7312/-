@@ -9,6 +9,7 @@ on:
       - 'tests/device_backup_ui.py'
       - 'tests/device_backup_stream_ui.py'
       - 'tests/device_backup_ios_fallback_ui.py'
+      - 'tests/device_backup_temp_audit_ui.py'
       - 'sentlog/device-backup-download/sw.js'
       - 'sentlog/app-settings.js'
       - 'sentlog/sw.js'
@@ -81,3 +82,5 @@ jobs:
         run: python3 scripts/build_inapp_device_backup_entry.py
       - name: Verify in-PWA backup navigation and offline source data
         run: python tests/device_backup_inapp_ui.py ${{ matrix.engine }}
+      - name: Verify temporary ZIP inventory is read-only
+        run: python tests/device_backup_temp_audit_ui.py ${{ matrix.engine }}
