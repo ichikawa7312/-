@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>セントログ コメント・変状の救出（読取り専用）</title>
+<style>
+body{font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f1f5f9;color:#172534;margin:0}main{max-width:750px;margin:auto;padding:22px 16px}section{background:white;border:1px solid #cbd5e1;border-radius:12px;margin:14px 0;padding:16px}button{font:inherit;min-height:48px;padding:10px 15px;margin:6px 6px 6px 0;border-radius:9px;border:1px solid #164e70;background:#164e70;color:#fff}button:disabled{opacity:.45}#result{white-space:pre-wrap;overflow-wrap:anywhere}.warning{border-left:5px solid #b45309}small{display:block;color:#475569}
+</style>
+</head><body><main>
+<h1>コメント・変状の救出</h1>
+<section class="warning"><strong>読取り専用の救出補助機能</strong>
+<p>この画面は保存データを変更・削除せず、通信や同期もしません。Excelで開けるCSVと、記録の完全なJSONを別々に保存します。写真本体・PDF/DXF本体・同期用WALは含まれません。この結果だけで端末を初期化しないでください。</p>
+<p>ホーム画面アプリとSafariでは保存領域が異なる場合があります。実際に記録が残る起動元で開いてください。</p></section>
+<section><button id="scan">端末内の記録を確認</button>
+<button id="csv" disabled>コメント一覧CSVを保存</button>
+<button id="json" disabled>記録JSONを保存</button>
+<p id="status" role="status">未確認</p><div id="result"></div></section>
+</main><script>
+(()=>{
+'use strict';
+const DB='surveyFieldNoteDB',STORE='files',PREFIX='__sentlog_record__:',WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:';
+const $=id=>document.getElementById(id);
+let output=null,busy=false;
+function openDb(){return new Promise((resolve,reject)=>{const request=indexedDB.open(DB);
+request.onsuccess=()=>resolve(request.result);
+request.onerror=()=>reject(request.error||Error('保存領域を開けません'));
+request.onupgradeneeded=()=>{try{request.transaction.abort()}catch{}reject(Error('既存の保存領域がありません。新規作成はしません。'));};
+});}
+function get(db,key){return new Promise((resolve,reject)=>{const tx=db.transaction(STORE,'readonly'),req=tx.objectStore(STORE).get(PREFIX+key);req.onsuccess=()=>resolve(req.result??null);req.onerror=()=>reject(req.error||Error('記録を読み取れません'));});}
+function safeCell(value){const s=value===undefined||value===null?'':String(value);return /^[\s]*[=+\-@]/.test(s)?"'"+s:s;}
+function csvCell(value){return '"'+safeCell(value).replace(/"/g,'""')+'"';}
+function textValue(value){return typeof value==='string'||typeof value==='number'?String(value):'';}
+function commentText(shape){
+const keys=['comment','comments','memo','note','notes','description','text','remarks','remark','detail','label'];
+const vals=[];
+for(const k of keys)if(shape&&Object.prototype.hasOwnProperty.call(shape,k)){
+ const v=shape[k]; if(typeof v==='string'||typeof v==='number')vals.push(k+': '+v);
+ else if(Array.isArray(v))vals.push(k+': '+v.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' / '));
+ else if(v!==null)vals.push(k+': '+JSON.stringify(v));
+}
+return vals.join(' / ');
+}
+const stamp=()=>new Date().toISOString().replace(/[-:]/g,'').replace(/\..*$/,'').replace('T','_');
+function save(name,content,type){const blob=new Blob([content],{type});const link=document.createElement('a');const url=URL.createObjectURL(blob);link.href=url;link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+$('scan').onclick=async()=>{
+if(busy)return;busy=true;output=null;$('csv').disabled=$('json').disabled=true;$('scan').disabled=true;$('result').textContent='';$('status').textContent='読取り中';
+let db;
+try{
+ db=await openDb();if(!db.objectStoreNames.contains(STORE))throw Error('記録ストアが見つかりません');
+ const raw=await get(db,WS);if(!raw)throw Error('この保存領域に案件一覧がありません');
+ const workspace=JSON.parse(raw);if(!Array.isArray(workspace.projects))throw Error('案件一覧の形式を確認できません');
+ const drawingStates={},rows=[],missing=[];let drawings=0;
+ for(const p of workspace.projects){
+  for(const d of p.drawings||[]){
+   const body=await get(db,DRAW+d.id);
+   if(body===null){missing.push({projectId:p.id,drawingId:d.id});continue;}
+   const state=JSON.parse(body);if(!Array.isArray(state.shapes))throw Error('変状記録の形式が不正です（図面 '+String(d.name||d.id)+'）');
+   drawingStates[d.id]=state;drawings++;
+   state.shapes.forEach((shape,i)=>rows.push([
+    p.name||'',p.id||'',d.name||'',d.id||'',i+1,
+    textValue(shape?.id),textValue(shape?.name||shape?.damageName||shape?.type),
+    commentText(shape),textValue(shape?.crackWidth||shape?.width),JSON.stringify(shape)
+   ]));
+  }
+ }
+ const header=['案件名','案件ID','図面名','図面ID','順番','記録ID','損傷名称（参考）','コメント候補（参考）','ひび割れ幅候補（参考）','記録全文JSON'];
+ const csv='\uFEFF'+[header,...rows].map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n';
+ const pack={format:'sentlog-comment-rescue',version:1,exportedAt:new Date().toISOString(),workspace,drawingStates,missingDrawings:missing,
+  notice:'写真・PDF・DXF本体と未送信WALは含まれない。端末初期化には使用不可。'};
+ output={csv,json:JSON.stringify(pack,null,2)};
+ $('status').textContent='読取り完了。CSVとJSONの両方を保存してください。';
+ $('result').textContent='案件 '+workspace.projects.length+'件 / 読めた図面 '+drawings+'枚 / 変状 '+rows.length+'件 / 読めなかった図面 '+missing.length+'枚\n'+
+ 'コメント候補欄は参考表示です。情報の取りこぼしを避けるため、記録全文JSON列と別保存の記録JSONに元データを残します。\n'+
+ (missing.length?'警告：一部の図面を読み取れませんでした。バックアップ不完全。':'これは記録部分のみの救出で、完全なバックアップではありません。');
+ $('csv').disabled=$('json').disabled=false;
+}catch(err){$('status').textContent='読取り失敗：'+(err?.message||String(err));}
+finally{if(db)db.close();busy=false;$('scan').disabled=false;}
+};
+$('csv').onclick=()=>{if(output)save('セントログ_コメント変状_'+stamp()+'.csv',output.csv,'text/csv;charset=utf-8');};
+$('json').onclick=()=>{if(output)save('セントログ_記録_'+stamp()+'.json',output.json,'application/json;charset=utf-8');};
+})();
+</script></body></html>
