@@ -17,7 +17,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.verify_device_backup import verify
+from tools.verify_device_backup import verify, InvalidBackup
 SEED = r"""async () => {
  const open=(name,version,setup)=>new Promise((resolve,reject)=>{
    const r=indexedDB.open(name,version);
@@ -103,6 +103,13 @@ def check_zip(path):
         databases = {db['name']: db for db in manifest['databases']}
         assert databases['surveyFieldNoteDB']['present']
         assert databases['sentlog-original-photos-v1']['present']
+        assert manifest['schemaCaptured'] is True
+        metadata = next(s for s in databases['sentlog-original-photos-v1']['stores'] if s['name']=='meta')['schema']
+        assert metadata['keyPath']=='key' and metadata['autoIncrement'] is False
+        assert {idx['name'] for idx in metadata['indexes']} == {'createdAt','exportedAt','projectId','drawingId'}
+        assert all(idx['keyPath']==idx['name'] and idx['unique'] is False and idx['multiEntry'] is False
+                   for idx in metadata['indexes'])
+        assert metadata['nextAutoIncrementKeyKnown'] is False
         assert any(s['name'] == 'sentlog_delta_journal_v1' and s['records'] == 1
                    for s in databases['surveyFieldNoteDB']['stores'])
         contents = [json.loads(archive.read(name)) for name in names
@@ -208,6 +215,20 @@ def run(engine):
                 assert independent['valid_internal_checksums']
                 assert independent['source_snapshot_complete'] is False
                 assert independent['safe_to_reset_device'] is False
+                # A valid ZIP CRC alone is insufficient: tamper a binary
+                # and repackage it with correct CRC, retaining the manifest.
+                tampered = Path(folder) / 'tampered.zip'
+                with zipfile.ZipFile(path) as src, zipfile.ZipFile(tampered,'w') as dest:
+                    binary = next(n for n in src.namelist() if n.endswith('.bin'))
+                    for entry in src.infolist():
+                        data=src.read(entry)
+                        dest.writestr(entry, bytes([data[0]^1])+data[1:] if entry.filename==binary else data)
+                try:
+                    verify(tampered)
+                except InvalidBackup as exc:
+                    assert 'checksum mismatch' in str(exc)
+                else:
+                    raise AssertionError('Tampered original passed verification')
             after = page.evaluate(READONLY)
             assert before == after, f'Original IndexedDB data changed: {before} -> {after}'
             page.once('dialog', lambda dialog: dialog.accept())
