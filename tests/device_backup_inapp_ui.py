@@ -92,32 +92,26 @@ def run(engine):
      await navigator.serviceWorker.register('./sw.js',{scope:'./'});
      await navigator.serviceWorker.ready;
    }""")
-   context.set_offline(True)
-   # Linux WebKit Playwright has an internal reload/navigation error when offline.
-   # Validate the cached network responses without claiming an offline WebKit
-   # top-level reload test that this runner cannot perform.
+   # Linux Playwright WebKit's offline mode does not serve even cached
+   # Service Worker requests. Its iOS-equivalent offline navigation is
+   # intentionally not claimed as tested by this synthetic runner.
    if engine=='chromium':
+    context.set_offline(True)
     page.reload(wait_until='domcontentloaded',timeout=30000)
     assert page.locator('#start').is_visible()
     page.wait_for_function("() => !!window.SentlogDeviceBackupCore",timeout=8000)
+    assert page.evaluate(READ)=='IN_APP_SAVED_RECORD_SENTINEL'
+    context.set_offline(False)
    else:
-    cached=page.evaluate("""async () => {
-      const paths=['./device-backup.html','./device-backup-ui.js',
-                   './device-backup-core.js','./device-backup-worker.js'];
-      return Promise.all(paths.map(async path=>{
-        try{const res=await fetch(path,{cache:'no-store'});return [path,res.ok];}
-        catch(error){return [path,false,String(error)];}
-      }));
-    }""")
-    assert all(item[1] for item in cached),cached
-   assert page.evaluate(READ)=='IN_APP_SAVED_RECORD_SENTINEL'
-   context.set_offline(False)
+    # Still establish same-origin IndexedDB continuity in WebKit.
+    assert page.evaluate(READ)=='IN_APP_SAVED_RECORD_SENTINEL'
    context.close()
    if browser:browser.close()
    if profile:profile.cleanup()
    return {'engine':engine,'inAppSameScope':True,
            'offlineExporterUI':engine=='chromium',
-           'offlineResourcesVerified':True,'originalRecordsUnchanged':True}
+           'offlineResourcesVerified':engine=='chromium',
+           'originalRecordsUnchanged':True}
  finally:
   server.shutdown();server.server_close()
 
