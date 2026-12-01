@@ -91,6 +91,120 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
+
+def real_peer_loopback(context, url):
+    """Real Chromium RTCDataChannel, actual archive Worker, synthetic data.
+    Receiver uses a bounded test-only memory sink and downloads a single ZIP.
+    No external ICE servers, no real device/network or production storage.
+    """
+    page = context.new_page()
+    try:
+        page.goto(url)
+        await_result = page.evaluate(r"""async () => {
+            const db = await new Promise((resolve,reject)=>{
+                const req=indexedDB.open('surveyFieldNoteDB');
+                req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);
+            });
+            try {
+                await new Promise((resolve,reject)=>{
+                    const tx=db.transaction('files','readwrite');
+                    const payload=new Uint8Array(27*1024*1024);
+                    payload[0]=173; payload[payload.length-1]=91;
+                    tx.objectStore('files').put(new Blob([payload],{type:'image/jpeg'}),'photo:D1:PEER');
+                    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+                });
+            } finally {db.close();}
+            return true;
+        }""")
+        assert await_result
+        before = page.evaluate(READONLY)
+        page.add_script_tag(url=url.replace('device-backup.html','device-backup-peer.js'))
+        result = page.evaluate(r"""async () => {
+            const a=new RTCPeerConnection({iceServers:[]});
+            const b=new RTCPeerConnection({iceServers:[]});
+            const worker=new Worker('./device-backup-worker.js');
+            const {port1,port2}=new MessageChannel();
+            const parts=[]; let saved=0,commits=0,aborts=0,receiver=null;
+            let timeout;
+            const deadline=new Promise((_,reject)=>{
+                timeout=setTimeout(()=>reject(Error('RTC loopback timeout')),100000);
+            });
+            const gather=pc=>new Promise(resolve=>{
+                if(pc.iceGatheringState==='complete'){resolve();return;}
+                const listener=()=>{
+                    if(pc.iceGatheringState==='complete'){
+                        pc.removeEventListener('icegatheringstatechange',listener);resolve();
+                    }
+                };
+                pc.addEventListener('icegatheringstatechange',listener);
+            });
+            const run=async()=>{
+                const channel=a.createDataChannel('sentlog-test',{ordered:true});
+                const received=new Promise(resolve=>b.addEventListener('datachannel',e=>{
+                    receiver=SentlogBackupPeer.attachReceiver(e.channel,{
+                        async write(bytes){
+                            if(saved+bytes.length>32*1024*1024)throw Error('Fixture limit');
+                            parts.push(bytes.slice());saved+=bytes.length;
+                        },
+                        async close(){commits++;},
+                        async size(){return new Blob(parts).size;},
+                        async abort(){aborts++;}
+                    });
+                    resolve();
+                },{once:true}));
+                await a.setLocalDescription(await a.createOffer());await gather(a);
+                await b.setRemoteDescription(a.localDescription);
+                await b.setLocalDescription(await b.createAnswer());await gather(b);
+                await a.setRemoteDescription(b.localDescription);
+                await received;
+                SentlogBackupPeer.attachSender(channel,port1);
+                const done=new Promise((resolve,reject)=>{
+                    worker.onmessage=e=>{
+                        const m=e.data;
+                        if(m.type==='local-check')worker.postMessage({type:'local-check-result',stable:true});
+                        if(m.type==='ready')resolve(m);
+                        if(m.type==='failed')reject(Error(m.code+': '+m.message));
+                    };
+                    worker.onerror=e=>reject(Error(e.message));
+                });
+                worker.postMessage({type:'start',deviceLabel:'rtc-fixture',streamPort:port2,
+                    localStorage:[{key:'sentlogCloudDeviceV1',value:localStorage.getItem('sentlogCloudDeviceV1')}],
+                    excludedLocalCount:1},[port2]);
+                const report=await done;
+                const archive=new Blob(parts,{type:'application/zip'});
+                if(report.method!=='stream'||archive.size!==report.archiveBytes||
+                    commits!==1||aborts!==0||archive.size<=24*1024*1024)
+                    throw Error('RTC archive completion mismatch');
+                const link=document.createElement('a');link.id='rtc-test-save';
+                link.download='rtc-one.zip';link.href=URL.createObjectURL(archive);
+                link.textContent='Save synthetic RTC ZIP';document.body.append(link);
+                return {bytes:archive.size,records:report.records};
+            };
+            try{return await Promise.race([run(),deadline]);}
+            finally{clearTimeout(timeout);worker.terminate();port1.close();a.close();b.close();}
+        }""")
+        with page.expect_download(timeout=30000) as info:
+            page.locator('#rtc-test-save').click()
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'rtc-one.zip'
+            info.value.save_as(path)
+            assert path.stat().st_size==result['bytes']
+            report=verify(path)
+            assert report['valid_internal_checksums']
+            expected=bytearray(27*1024*1024)
+            expected[0]=173;expected[-1]=91
+            expected_hash=hashlib.sha256(expected).hexdigest()
+            with zipfile.ZipFile(path) as z:
+                assert z.testzip() is None
+                large=[n for n in z.namelist() if z.getinfo(n).file_size==len(expected)]
+                assert len(large)==1
+                assert hashlib.sha256(z.read(large[0])).hexdigest()==expected_hash
+        assert page.evaluate(READONLY)==before
+        return result
+    finally:
+        page.close()
+
+
 def check_zip(path):
     with zipfile.ZipFile(path) as archive:
         assert archive.testzip() is None, 'ZIP CRC check failed'
@@ -384,6 +498,8 @@ def run(engine):
                 ).includes('24MiBを超えるZIPを安全に作成できません')""",timeout=60000)
                 assert page.evaluate(READONLY) == before_large
                 assert page.locator('#download').is_hidden()
+            if engine == 'chromium':
+                summary['realRtcLoopback']=real_peer_loopback(context,url)
             context.close()
             if browser:
                 browser.close()
