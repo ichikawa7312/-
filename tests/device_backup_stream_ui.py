@@ -67,7 +67,14 @@ def run(engine):
    download=download_info.value
    with tempfile.TemporaryDirectory() as temp:
     path=Path(temp)/'one-big-backup.zip'
-    download.save_as(path)
+    try:
+     download.save_as(path)
+    except Exception as error:
+     print('DOWNLOAD FAILURE:',download.failure(),flush=True)
+     print('PAGE STATUS:',page.locator('#status').inner_text(),flush=True)
+     print('PAGE DETAILS:',page.locator('#details').inner_text(),flush=True)
+     print('DOWNLOAD INFO:',download.url,download.suggested_filename,flush=True)
+     raise
     assert path.stat().st_size>24*1024*1024, path.stat().st_size
     summary=verify(path)
     assert summary['binaryFiles']>=4
