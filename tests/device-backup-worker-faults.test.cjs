@@ -217,3 +217,69 @@ test('direct destination does not create OPFS staging even with exhausted origin
  assert.equal(sink.kind,'direct');
  assert.deepEqual(x.calls,[]);
 });
+
+
+const {MessageChannel}=require('node:worker_threads');
+const peer=require('../sentlog/device-backup-peer.js');
+const {EventEmitter}=require('node:events');
+const {createHash}=require('node:crypto');
+function syntheticPeer(){
+ const a=new EventEmitter(),b=new EventEmitter();
+ for(const [from,to] of [[a,b],[b,a]]){
+  Object.assign(from,{ordered:true,maxRetransmits:null,maxPacketLifeTime:null,bufferedAmount:0,readyState:'open',
+   addEventListener:from.on.bind(from),
+   send(data){if(from.readyState!=='open')throw Error('closed');
+    const copy=typeof data==='string'?data:data.slice().buffer;
+    setImmediate(()=>{if(to.readyState==='open')to.emit('message',{data:copy});});
+   },
+   close(){if(from.readyState==='closed')return;
+    from.readyState=to.readyState='closed';setImmediate(()=>{from.emit('close');to.emit('close');});
+   }});
+ }
+ return [a,b];
+}
+test('peer prototype: actual ZIP writer and worker sink stream >24MiB with exhausted origin quota', {timeout:30000},async()=>{
+ const os=require('node:os'),{execFileSync}=require('node:child_process');
+ const zip=require('../sentlog/original-photo-zip.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sentlog-peer-'));
+ const filename=path.join(dir,'one.zip');
+ let fd=fs.openSync(filename,'wx'),saved=0,closeCount=0;
+ const [a,b]=syntheticPeer(),{port1,port2}=new MessageChannel();
+ const x=setup({quota:true});
+ try{
+  peer.attachReceiver(b,{
+   async write(bytes){assert.ok(bytes.length<=peer.BLOCK);assert.equal(fs.writeSync(fd,bytes),bytes.length);saved+=bytes.length;},
+   async close(){fs.fsyncSync(fd);fs.closeSync(fd);fd=null;closeCount++;},
+   async size(){return fs.statSync(filename).size;},async abort(){if(fd!==null){fs.closeSync(fd);fd=null;}}
+  });
+  peer.attachSender(a,port1);
+  const sink=await x.context.makeSink(x.job,null,port2);
+  const writer=zip.createWriter({write:sink.write});
+  const payload=new Uint8Array(27*1024*1024);for(let i=0;i<payload.length;i+=1024)payload[i]=i%251;
+  const sha=createHash('sha256').update(payload).digest('hex');
+  await writer.add({path:'original.jpg',blob:new Blob([payload])});
+  await writer.add({path:'records.json',blob:new Blob(['{"comment":"retained","wal":"pending"}'])});
+  const stats=await writer.close();await sink.close();
+  assert.equal(saved,Number(stats.byteLength));assert.equal(closeCount,1);
+  assert.deepEqual(x.calls,[]);assert.equal((await sink.file()).size,saved);
+  execFileSync('python3',['-c',`import zipfile,hashlib,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; assert hashlib.sha256(z.read("original.jpg")).hexdigest()==sys.argv[2]; assert z.read("records.json")==b'{"comment":"retained","wal":"pending"}'`,filename,sha]);
+ }finally{port1.close();port2.close();a.close();if(fd!==null)fs.closeSync(fd);fs.rmSync(dir,{recursive:true,force:true});}
+});
+test('peer prototype: receiver write failure, size mismatch and disconnect never acknowledge completion', {timeout:10000},async()=>{
+ for(const mode of ['write','size','disconnect']){
+  const [a,b]=syntheticPeer(),{port1,port2}=new MessageChannel();const x=setup({quota:true});
+  let saved=0,aborted=0,closed=0;
+  try{
+   peer.attachReceiver(b,{
+    async write(bytes){if(mode==='write')throw Error('disk full');saved+=bytes.length;if(mode==='disconnect')b.close();},
+    async close(){closed++;},async size(){return saved-1;},async abort(){aborted++;}
+   });
+   peer.attachSender(a,port1);
+   const sink=await x.context.makeSink(x.job,null,port2);
+   await sink.write(new Uint8Array(100));
+   await assert.rejects(sink.close(),{code:'BACKUP_STREAM_ABORTED'});
+   await sink.abort();
+   assert.equal(closed,mode==='size'?1:0);assert.equal(aborted,mode==='size'?0:1);assert.deepEqual(x.calls,[]);
+  }finally{port1.close();port2.close();a.close();}
+ }
+});
