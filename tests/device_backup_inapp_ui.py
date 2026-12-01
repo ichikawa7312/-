@@ -93,15 +93,31 @@ def run(engine):
      await navigator.serviceWorker.ready;
    }""")
    context.set_offline(True)
-   page.reload(wait_until='domcontentloaded',timeout=30000)
-   assert page.locator('#start').is_visible()
-   page.wait_for_function("() => !!window.SentlogDeviceBackupCore",timeout=8000)
+   # Linux WebKit Playwright has an internal reload/navigation error when offline.
+   # Validate the cached network responses without claiming an offline WebKit
+   # top-level reload test that this runner cannot perform.
+   if engine=='chromium':
+    page.reload(wait_until='domcontentloaded',timeout=30000)
+    assert page.locator('#start').is_visible()
+    page.wait_for_function("() => !!window.SentlogDeviceBackupCore",timeout=8000)
+   else:
+    cached=page.evaluate("""async () => {
+      const paths=['./device-backup.html','./device-backup-ui.js',
+                   './device-backup-core.js','./device-backup-worker.js'];
+      return Promise.all(paths.map(async path=>{
+        try{const res=await fetch(path,{cache:'no-store'});return [path,res.ok];}
+        catch(error){return [path,false,String(error)];}
+      }));
+    }""")
+    assert all(item[1] for item in cached),cached
    assert page.evaluate(READ)=='IN_APP_SAVED_RECORD_SENTINEL'
    context.set_offline(False)
    context.close()
    if browser:browser.close()
    if profile:profile.cleanup()
-   return {'engine':engine,'inAppSameScope':True,'offlineExporterUI':True,'originalRecordsUnchanged':True}
+   return {'engine':engine,'inAppSameScope':True,
+           'offlineExporterUI':engine=='chromium',
+           'offlineResourcesVerified':True,'originalRecordsUnchanged':True}
  finally:
   server.shutdown();server.server_close()
 
