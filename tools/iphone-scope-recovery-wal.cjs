@@ -61,7 +61,7 @@ async function snapshot(factory,old,localProjectId,check){
       const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set(),sharedPhotos=[],drawingFiles=[],drawingStates=new Map();
       let workspaceRaw=null;
       let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
-      let pendingProjectIntents=0,ambiguousPendingIntents=0;
+      let pendingProjectIntents=0,ambiguousPendingIntents=0;const foreignPending=[];
       const fail=e=>{error=e;try{tx.abort();}catch{}};
       function add(store,key,value){
         need(++budget.rows<=limits.rows,'WAL_LIMIT','Too many retained rows');
@@ -120,6 +120,7 @@ async function snapshot(factory,old,localProjectId,check){
               if(row.seq>binding.ackedSeq){
                 if(!row.projectIds.length||!row.projectIds.every(valid))ambiguousPendingIntents++;
                 else if(row.projectIds.includes(localProjectId))pendingProjectIntents++;
+                else foreignPending.push({projectIds:row.projectIds,drawingIds:row.drawingIds});
               }
             }else retentionRows++;
             add(JOURNAL,item.key,row);item.continue();
@@ -131,7 +132,7 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,drawingFiles,drawingStates,workspaceRaw,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,drawingFiles,drawingStates,workspaceRaw,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,foreignPending,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
     });
@@ -150,9 +151,20 @@ async function snapshot(factory,old,localProjectId,check){
     check();
     // The editor stores its durable workspace and drawing JSON alongside
     // the files. Do not infer drawing ownership from a Blob key alone.
-    let drawingMetadata=null;
+    let drawingMetadata=null,foreignOwnership=null;
     try{
       const ws=typeof captured.workspaceRaw==='string'?JSON.parse(captured.workspaceRaw):null;
+      // A pending row claiming a different project may still refer to a
+      // drawing in the recovery project. Only treat it as unrelated when
+      // the durable workspace independently confirms its drawing ownership.
+      if(Array.isArray(ws?.projects)&&ws.projects.every(p=>valid(p?.id)&&Array.isArray(p.drawings)&&p.drawings.every(d=>valid(d?.id)))&&
+        new Set(ws.projects.map(p=>p.id)).size===ws.projects.length&&ws.projects.some(p=>p.id===localProjectId)){
+        const owners=new Map();
+        for(const p of ws.projects)for(const d of p.drawings){
+          if(owners.has(d.id))owners.set(d.id,null);else owners.set(d.id,p.id);
+        }
+        foreignOwnership={owners,projects:new Set(ws.projects.map(p=>p.id))};
+      }
       const projects=Array.isArray(ws?.projects)?ws.projects.filter(p=>p?.id===localProjectId):[];
       if(projects.length===1&&Array.isArray(projects[0].drawings)){
         const ids=projects[0].drawings.map(x=>x?.id);
@@ -166,9 +178,16 @@ async function snapshot(factory,old,localProjectId,check){
           });
         }
       }
-    }catch{drawingMetadata=null;}
+    }catch{drawingMetadata=null;foreignOwnership=null;}
+    let ambiguousPendingIntents=captured.ambiguousPendingIntents;
+    for(const row of captured.foreignPending){
+      const declared=new Set(row.projectIds);
+      const proven=foreignOwnership&&row.drawingIds.length>0&&row.projectIds.every(id=>foreignOwnership.projects.has(id))&&
+        row.drawingIds.every(id=>valid(id)&&declared.has(foreignOwnership.owners.get(id)));
+      if(!proven)ambiguousPendingIntents++;
+    }
     return {sha256:h.digest('hex'),drawingMetadata,drawingFileInventory:captured.drawingFiles.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
-      pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents:captured.ambiguousPendingIntents,
+      pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents,
       originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
       rows:captured.budget.rows,blobBytes:captured.budget.blob,
       blobCount:captured.blobs.length,bindingId:captured.bindingId,baselineId:captured.baselineId,

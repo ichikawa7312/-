@@ -28,7 +28,7 @@ function fixture(f){let hook=null,current={...now},server={...baseline},head=0,i
  onInspect:fn=>{hook=fn;},advanceAuth:()=>{generation++;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
-async function writeWal(f,bytes,create=false,{ackedSeq=1,projectIds=[localProjectId],claim=false,drawingMode='blank'}={}){
+async function writeWal(f,bytes,create=false,{ackedSeq=1,projectIds=[localProjectId],drawingIds=['d'],claim=false,drawingMode='blank',foreignDrawing=false}={}){
  const db=await new Promise((resolve,reject)=>{const q=f.open(WDB,2);
    q.onupgradeneeded=()=>{if(create)for(const n of [WJ,WC,WF])q.result.createObjectStore(n);else q.transaction.abort();};
    q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
@@ -37,7 +37,7 @@ async function writeWal(f,bytes,create=false,{ackedSeq=1,projectIds=[localProjec
      baselineId:baseline.baselineId,phase:'active',ackedSeq,cutoffSeq:0},'binding:'+localProjectId);
      if(claim)t.objectStore(WC).put({version:1,kind:'claim',id:'claim:1',scope:old,localProjectId,rowIds:['wal:1']},'claim:'+localProjectId);
      t.objectStore(WC).put(1,'clock');t.objectStore(WJ).put({version:1,kind:'sentlog-app-intent',
-       id:'wal:1',seq:1,projectIds,drawingIds:['d'],changes:[],files:[]},1);}
+       id:'wal:1',seq:1,projectIds,drawingIds,changes:[],files:[]},1);}
    if(create){
      const backed=drawingMode!=='blank'&&drawingMode!=='missing association';
      const meta={id:'d',sourceType:backed?'pdf':'',fileName:backed?'drawing.pdf':''};
@@ -46,6 +46,7 @@ async function writeWal(f,bytes,create=false,{ackedSeq=1,projectIds=[localProjec
      if(drawingMode==='matching revision')state.pageReplacements={1:{updatedAt:1,pdfHash:createHash('sha256').update('PDF').digest('hex'),pdfSize:3}};
      const projects=[{id:localProjectId,drawings:drawingMode==='missing association'?[]:[meta]}];
      if(drawingMode==='duplicate association')projects.push({id:'another',drawings:[meta]});
+     if(foreignDrawing)projects.push({id:'unrelated',drawings:[{id:'foreign-drawing'}]});
      t.objectStore(WF).put(JSON.stringify({projects}),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
      t.objectStore(WF).put(JSON.stringify(state),'__sentlog_record__:surveyFieldNoteDrawingV1:d');
      if(backed&&drawingMode!=='missing file')t.objectStore(WF).put(new Blob(['PDF']),'background:d');
@@ -102,9 +103,21 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    assert.equal((await incomplete.databases()).some(x=>x.name==='sentlog-isolated-recovery-retry-v1'),false);
  }
  const otherProject=new IDBFactory();await write(otherProject,stable,true);
- await writeWal(otherProject,'ABC',true,{ackedSeq:0,projectIds:['unrelated']});
- assert.equal((await fixture(otherProject).batch()).batchEvidence.draft.reason,null);
- console.log('PASS unresolved project/ambiguous WAL and outstanding claim withhold entire draft; unrelated identified intent retained');
+ await writeWal(otherProject,'ABC',true,{ackedSeq:0,projectIds:['unrelated'],drawingIds:['foreign-drawing'],foreignDrawing:true});
+ const unrelated=await fixture(otherProject).batch();
+ assert.equal(unrelated.batchEvidence.draft.reason,null);
+ assert.equal(unrelated.retainedWal.ambiguousPendingIntents,0);
+ for(const drawingIds of [['d'],['missing'],[],['foreign-drawing','d']]){
+   const conflicting=new IDBFactory();await write(conflicting,stable,true);
+   await writeWal(conflicting,'ABC',true,{ackedSeq:0,projectIds:['unrelated'],drawingIds,foreignDrawing:true});
+   const blocked=await fixture(conflicting).batch();
+   assert.equal(blocked.batchEvidence.draft.reason,'wal-projection-unverified');
+   assert.equal(blocked.batchEvidence.draft.request,null);
+   assert.equal(blocked.retainedWal.ambiguousPendingIntents,1);
+   assert.equal(blocked.readyForReplay,false);
+   assert.equal((await fixture(conflicting).batch()).retainedWal.sha256,blocked.retainedWal.sha256);
+ }
+ console.log('PASS unresolved project/ambiguous WAL and outstanding claim withhold entire draft; independently identified unrelated intent retained');
  // An unrelated camera original does not cover a proposed photo revision.
  const photoEvent=(photoId,sha256)=>D.diffRecord(null,C.upgrade({id:'r',memo:'pending photo',
    photos:[{id:photoId,name:'photo.jpg',size:3,sha256}]}),{eventId:'photo-e',projectId:old.projectId,deviceId:old.deviceId,drawingId:'d'});
