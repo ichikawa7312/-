@@ -45,8 +45,18 @@ def check_binary_refs(obj, zf, names, used):
             path = data.get('path')
             if not isinstance(path,str) or path not in names or path in used:
                 fail('Binary path missing or reused: '+str(path))
-            payload = zf.read(path)
-            if len(payload) != data.get('size') or sha256(payload) != data.get('sha256'):
+            # Stream each binary; a multi-gigabyte original must not be loaded
+            # into RAM on the receiving PC. ZipExtFile checks CRC at EOF.
+            info = zf.getinfo(path)
+            if info.is_dir() or info.file_size != data.get('size'):
+                fail('Binary content size mismatch: '+path)
+            digest = hashlib.sha256()
+            length = 0
+            with zf.open(info, 'r') as stream:
+                while chunk := stream.read(1024 * 1024):
+                    digest.update(chunk)
+                    length += len(chunk)
+            if length != data.get('size') or digest.hexdigest() != data.get('sha256'):
                 fail('Binary content checksum mismatch: '+path)
             used.add(path)
         for value in obj.values():
@@ -93,6 +103,9 @@ def verify(path):
                     fail('Missing record inventory')
                 if len(entries) != store.get('records'):
                     fail('Record inventory count mismatch')
+                if store.get('keysStable') is not True:
+                    fail('Source key inventory was not stable')
+                store_binaries_before = len(binary_used)
                 for entry in entries:
                     record_path = entry.get('path')
                     if not isinstance(record_path,str) or record_path not in names or record_path in expected:
@@ -106,6 +119,8 @@ def verify(path):
                     check_binary_refs(value, zf, names, binary_used)
                     expected.add(record_path)
                     total_records+=1
+                if len(binary_used) - store_binaries_before != store.get('files'):
+                    fail('Binary inventory count mismatch')
         if 'local-storage.json' in names:
             local=zf.read('local-storage.json')
             meta=manifest.get('localStorage',{})
@@ -117,6 +132,12 @@ def verify(path):
             if any('Session' in x.get('key','') or 'Token' in x.get('key','') for x in parsed):
                 fail('Potential authentication token in localStorage metadata')
             expected.add('local-storage.json')
+        elif manifest.get('localStorage',{}).get('includedKeys'):
+            fail('Local metadata is missing')
+        if '必ず読んでください.txt' not in names:
+            fail('Safety notice missing')
+        # Verify the notice CRC as well.
+        zf.read('必ず読んでください.txt')
         expected |= binary_used
         # Every exported file must be represented in inventory (no hidden payload).
         unexpected=names-expected
