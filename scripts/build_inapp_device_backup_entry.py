@@ -28,12 +28,16 @@ worker = SW.read_text(encoding='utf-8')
 needle = 'const FILES=['
 if worker.count(needle) != 1:
     raise RuntimeError('PWA offline static file registration changed')
-if any("'" + name + "'" in worker for name in ASSETS):
-    raise RuntimeError('Duplicate PWA ZIP backup assets: build already applied')
-worker = worker.replace(
-    needle, needle + ','.join("'" + name + "'" for name in ASSETS) + ',',
-    1,
-)
+# Later canonical builders already cache some original-photo helpers.
+# Reuse them; add only the missing, read-only backup resources.
+missing = [name for name in ASSETS if "'" + name + "'" not in worker]
+if missing:
+    worker = worker.replace(
+        needle, needle + ','.join("'" + name + "'" for name in missing) + ',',
+        1,
+    )
+if not all("'" + name + "'" in worker for name in ASSETS):
+    raise RuntimeError('Incomplete offline ZIP backup resources')
 
 index = INDEX.read_text(encoding='utf-8')
 end = 'document.body.append(box)}})();'
