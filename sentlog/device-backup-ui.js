@@ -41,8 +41,10 @@ function workerMessage(msg){
   done={worker:job.worker,method:data.method,file:data.file,url:null};
   job=null;start.disabled=true;stop.hidden=true;
   const found=data.discoveryComplete?'保存領域の一覧を取得':'一部の保存領域は一覧化できず';
-  details.textContent='記録 '+text(data.records)+' 件、ファイル '+text(data.binaries)+' 件、ZIP '+bytes(data.archiveBytes)+'。'+found+'。復元検証は未実施。';
-  if(data.method==='opfs'&&data.file){
+  const limited=data.method==='memory'?'（OPFS非対応のため24MiB以内の小容量バックアップ）':'';
+  
+  details.textContent='記録 '+text(data.records)+' 件、ファイル '+text(data.binaries)+' 件、ZIP '+bytes(data.archiveBytes)+'。'+found+'。'+limited+' 復元検証は未実施。';
+  if((data.method==='opfs'||data.method==='memory')&&data.file){
    done.url=URL.createObjectURL(data.file);
    const safe=String($('device').value||'端末').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,40);
    save.download='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
@@ -83,9 +85,9 @@ start.addEventListener('click',begin);
 stop.addEventListener('click',()=>{if(!job)return;stop.disabled=true;status.textContent='中止しています。元データは残します。';job.worker.postMessage({type:'stop'});});
 save.addEventListener('click',()=>{downloaded=true;confirm.disabled=false;status.textContent='保存したZIPが「ファイル」等の保存先に存在することを確認してください。確認前に作業用ZIPを整理しないでください。';});
 confirm.addEventListener('click',()=>{
- if(!done||done.method==='opfs'&&!downloaded)return;
+ if(!done||(done.method==='opfs'||done.method==='memory')&&!downloaded)return;
  if(!root.confirm('ZIPを別の場所に保存できたことを確認しましたか？\nこの操作は作業用ZIPのみを整理します。元データは削除しません。'))return;
- if(done.method==='opfs'){confirm.disabled=true;done.worker.postMessage({type:'remove'});}
+ if(done.method==='opfs'||done.method==='memory'){confirm.disabled=true;done.worker.postMessage({type:'remove'});}
  else{const w=done.worker;cleanupUrl();w.terminate();start.disabled=false;status.textContent='保存先への書き出しを確認しました。端末初期化はまだ禁止です。';}
 });
 })(typeof globalThis!=='undefined'?globalThis:window);
