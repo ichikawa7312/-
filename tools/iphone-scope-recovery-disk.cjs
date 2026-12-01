@@ -173,6 +173,46 @@ function inspectBatchPhotoReferences(draft,wal,originals,localProjectId){
   return {requiredRevisions:rows.length,missingShared,missingOriginal,metadataMismatch,
     sha256:hash(canon(rows)),coverageVerified:false};
 }
+// Check actual editor drawing associations and retained background bytes.
+// This is not a certificate that an unversioned PDF/DXF is the original.
+function inspectBatchDrawings(draft,wal){
+  const required=new Set();
+  for(const {source} of draft?.request?.plan_units||[])
+    for(const event of D.eventsOf(source))required.add(event.drawingId);
+  const entries=wal.drawingMetadata,files=new Map((wal.drawingFileInventory||[]).map(x=>[x.key,x]));
+  const byId=new Map((entries||[]).map(x=>[x.id,x]));
+  let missingAssociation=0,missingFile=0,metadataMismatch=0;const rows=[];
+  for(const id of [...required].sort()){
+    const entry=byId.get(id),state=entry?.state,meta=entry?.meta;
+    const copy=files.get('background:'+id);
+    const associated=!!state&&!!meta;
+    const backed=associated&&!!(state.sourceType||state.fileName||meta.sourceType||meta.fileName);
+    const absent=backed&&(!copy||copy.size<=0);
+    let mismatch=false;
+    if(associated){
+      mismatch=!!((state.sourceType&&meta.sourceType&&state.sourceType!==meta.sourceType)||
+        (state.fileName&&meta.fileName&&state.fileName!==meta.fileName));
+      const replacements=state.pageReplacements;
+      if(replacements!==null){
+        if(!replacements||typeof replacements!=='object'||Array.isArray(replacements))mismatch=true;
+        else{
+          const revisions=Object.values(replacements);
+          if(revisions.some(x=>!x||!Number.isFinite(Number(x.updatedAt))||Number(x.updatedAt)<=0))mismatch=true;
+          const latest=Math.max(0,...revisions.map(x=>Number(x?.updatedAt)));
+          for(const revision of revisions.filter(x=>Number(x?.updatedAt)===latest)){
+            if(!copy||!digest(String(revision.pdfHash||'').toLowerCase())||
+              String(revision.pdfHash).toLowerCase()!==copy.sha256||
+              (revision.pdfSize!=null&&Number(revision.pdfSize)!==copy.size))mismatch=true;
+          }
+        }
+      }
+    }
+    if(!associated)missingAssociation++;if(absent)missingFile++;if(mismatch)metadataMismatch++;
+    rows.push([id,associated,backed,absent,mismatch,copy?.size??null,copy?.sha256??null]);
+  }
+  return {requiredDrawings:required.size,missingAssociation,missingFile,metadataMismatch,
+    sha256:hash(canon(rows)),coverageVerified:false};
+}
 // Read-only cross-store evidence bracket. Each individual scanner checks
 // its own stable snapshot; this coordinator detects intervening committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
@@ -230,10 +270,12 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const targetPending=targetAfter!==null&&(targetAfter.envelope.state.outbox.length>0||
     (targetAfter.envelope.state.blockedOutbox||[]).length>0);
   const photoReferences=inspectBatchPhotoReferences(batchDraft,after,originalsAfter,localProjectId);
+  const drawingReferences=inspectBatchDrawings(batchDraft,after);
   const reason=replicaComparison?.reviewRequired?'target-review-required':targetPending?'target-pending-order-unverified':
     originalsAfter.unmatchedRows>0?'original-association-unverified':
     after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0?'wal-projection-unverified':
-    photoReferences.missingShared||photoReferences.missingOriginal||photoReferences.metadataMismatch?'photo-reference-unverified':null;
+    photoReferences.missingShared||photoReferences.missingOriginal||photoReferences.metadataMismatch?'photo-reference-unverified':
+    drawingReferences.missingAssociation||drawingReferences.missingFile||drawingReferences.metadataMismatch?'drawing-reference-unverified':null;
   const exposedDraft=reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft;
   // A fingerprint binds the experiment to the observations, not to a lock.
   // It cannot prove physical ownership, complete WAL/file coverage or authorize a sender.
@@ -241,12 +283,12 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
     observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,exposedDraft])),
+      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,drawingReferences,exposedDraft])),
     draft:exposedDraft
   }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
     ...(batchEvidence?{batchEvidence}:{}),
-    oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,photoReferences,crossStoreObservationsMatched:true,
+    oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,photoReferences,drawingReferences,crossStoreObservationsMatched:true,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},

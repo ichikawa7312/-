@@ -58,7 +58,8 @@ async function snapshot(factory,old,localProjectId,check){
     check();
     const captured=await new Promise((resolve,reject)=>{
       const tx=db.transaction([JOURNAL,CONTROL,FILES],'readonly');
-      const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set(),sharedPhotos=[];
+      const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set(),sharedPhotos=[],drawingFiles=[],drawingStates=new Map();
+      let workspaceRaw=null;
       let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
       let pendingProjectIntents=0,ambiguousPendingIntents=0;
       const fail=e=>{error=e;try{tx.abort();}catch{}};
@@ -81,6 +82,11 @@ async function snapshot(factory,old,localProjectId,check){
             else originalOtherRows++;
           }
           add(FILES,item.key,value);
+          if(item.key==='__sentlog_record__:surveyFieldNoteWorkspaceV1')workspaceRaw=value;
+          if(typeof item.key==='string'&&item.key.startsWith('__sentlog_record__:surveyFieldNoteDrawingV1:'))
+            drawingStates.set(item.key.slice('__sentlog_record__:surveyFieldNoteDrawingV1:'.length),value);
+          if(typeof item.key==='string'&&item.key.startsWith('background:')&&value instanceof Blob)
+            drawingFiles.push({key:item.key,size:value.size,blobIndex:blobs.length-1});
           if(typeof item.key==='string'&&item.key.startsWith('photo:')&&value instanceof Blob)
             sharedPhotos.push({key:item.key,size:value.size,blobIndex:blobs.length-1});
           item.continue();
@@ -125,7 +131,7 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,drawingFiles,drawingStates,workspaceRaw,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
     });
@@ -142,7 +148,26 @@ async function snapshot(factory,old,localProjectId,check){
       h.update(JSON.stringify([i,digest])+'\n');
     }
     check();
-    return {sha256:h.digest('hex'),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
+    // The editor stores its durable workspace and drawing JSON alongside
+    // the files. Do not infer drawing ownership from a Blob key alone.
+    let drawingMetadata=null;
+    try{
+      const ws=typeof captured.workspaceRaw==='string'?JSON.parse(captured.workspaceRaw):null;
+      const projects=Array.isArray(ws?.projects)?ws.projects.filter(p=>p?.id===localProjectId):[];
+      if(projects.length===1&&Array.isArray(projects[0].drawings)){
+        const ids=projects[0].drawings.map(x=>x?.id);
+        if(ids.every(valid)&&new Set(ids).size===ids.length&&ws.projects.every(p=>p===projects[0]||
+          (Array.isArray(p?.drawings)&&!p.drawings.some(x=>ids.includes(x?.id))))){
+          drawingMetadata=projects[0].drawings.map(meta=>{
+            const raw=captured.drawingStates.get(meta.id),state=typeof raw==='string'?JSON.parse(raw):null;
+            return {id:meta.id,meta,state:state&&Array.isArray(state.shapes)?{
+              sourceType:state.sourceType??null,fileName:state.fileName??null,pageReplacements:state.pageReplacements??null
+            }:null};
+          });
+        }
+      }
+    }catch{drawingMetadata=null;}
+    return {sha256:h.digest('hex'),drawingMetadata,drawingFileInventory:captured.drawingFiles.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
       pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents:captured.ambiguousPendingIntents,
       originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
       rows:captured.budget.rows,blobBytes:captured.budget.blob,
