@@ -61,7 +61,27 @@ async function makeSink(job,handle){
   return {kind:'direct',write:async bytes=>{check(job);await writer.write(bytes);return bytes.length;},
    close:()=>writer.close(),abort:()=>writer.abort(),file:async()=>handle.getFile()};
  }
- if(!navigator.storage?.getDirectory)throw fault('この端末ではZIPの一時保存機能を使用できません','BACKUP_OPFS');
+ if(!navigator.storage?.getDirectory){
+  // WebKit without OPFS: a tightly bounded, in-memory archive for small
+  // datasets only. Never allow a large iPhone backup to exhaust RAM.
+  const LIMIT=24*1024*1024;
+  let parts=[],size=0,closed=false;
+  notify('このブラウザーには端末内ZIP一時保存機能がありません。少量の記録のみ確認します。');
+  return {kind:'memory',
+   write:async bytes=>{
+    check(job);
+    if(closed||size+bytes.byteLength>LIMIT)throw fault(
+     'この端末では24MiBを超えるZIPを安全に作成できません。データは一切変更していません。元写真などは別途保全してください。',
+     'BACKUP_MEMORY_LIMIT');
+    parts.push(bytes.slice());
+    size+=bytes.byteLength;
+    return bytes.byteLength;
+   },
+   close:async()=>{closed=true;},
+   abort:async()=>{parts=[];size=0;closed=true;},
+   file:async()=>{if(!closed)throw fault('ZIPをまだ保存していません');return new Blob(parts,{type:'application/zip'});}
+  };
+ }
  const estimate=await navigator.storage?.estimate?.();
  if(Number.isFinite(estimate?.quota)&&Number.isFinite(estimate?.usage)&&estimate.quota-estimate.usage<64*1024*1024)
   throw fault('ZIPの一時保存に十分な空き容量を確認できません。端末のデータを消さず、PCへ別途保全してください。','BACKUP_QUOTA');
@@ -164,7 +184,7 @@ async function makeArchive(job,options){
   if(file.size!==archiveBytes)throw fault('出力されたZIPの容量照合に失敗しました','BACKUP_WRITTEN_SIZE');
   job.sink=null;
   completed=sink.kind==='opfs'?sink:null;
-  self.postMessage({type:'ready',file:sink.kind==='opfs'?file:null,method:sink.kind,archiveBytes,
+  self.postMessage({type:'ready',file:sink.kind==='opfs'||sink.kind==='memory'?file:null,method:sink.kind,archiveBytes,
    records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete,manifestSha256});
  }catch(error){
   try{await sink?.abort();}catch{}
