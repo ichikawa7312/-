@@ -94,7 +94,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 def real_peer_loopback(context, url):
     """Real Chromium RTCDataChannel, actual archive Worker, synthetic data.
-    Receiver uses a bounded test-only memory sink and downloads a single ZIP.
+    Receiver writes to a fresh OPFS file using the same handle adapter intended
+    for a PC-selected file, not to an array of memory chunks.
     No external ICE servers, no real device/network or production storage.
     """
     page = context.new_page()
@@ -124,10 +125,22 @@ def real_peer_loopback(context, url):
             const b=new RTCPeerConnection({iceServers:[]});
             const worker=new Worker('./device-backup-worker.js');
             const {port1,port2}=new MessageChannel();
-            const parts=[]; let saved=0,commits=0,aborts=0,receiver=null;
+            const root=await navigator.storage.getDirectory();
+            const folder=await root.getDirectoryHandle('peer-test-'+crypto.randomUUID(),{create:true});
+            const handle=await folder.getFileHandle('rtc-one.zip',{create:true});
+            const existing=await folder.getFileHandle('existing.zip',{create:true});
+            const original=await existing.createWritable();
+            await original.write('preserve');await original.close();
+            let refused=false;
+            try{await SentlogBackupPeer.openEmptyZipDestination(existing);}
+            catch(e){refused=String(e).includes('nonempty');}
+            if(!refused||(await (await existing.getFile()).text())!=='preserve')
+                throw Error('Existing destination was not protected');
+            const destination=await SentlogBackupPeer.openEmptyZipDestination(handle);
+            let saved=0,commits=0,aborts=0,receiver=null;
             let timeout;
             const deadline=new Promise((_,reject)=>{
-                timeout=setTimeout(()=>reject(Error('RTC loopback timeout')),100000);
+                timeout=setTimeout(()=>reject(Error('RTC loopback timeout')),150000);
             });
             const gather=pc=>new Promise(resolve=>{
                 if(pc.iceGatheringState==='complete'){resolve();return;}
@@ -144,11 +157,11 @@ def real_peer_loopback(context, url):
                     receiver=SentlogBackupPeer.attachReceiver(e.channel,{
                         async write(bytes){
                             if(saved+bytes.length>32*1024*1024)throw Error('Fixture limit');
-                            parts.push(bytes.slice());saved+=bytes.length;
+                            await destination.write(bytes);saved+=bytes.length;
                         },
-                        async close(){commits++;},
-                        async size(){return new Blob(parts).size;},
-                        async abort(){aborts++;}
+                        async close(){await destination.close();commits++;},
+                        async size(){return destination.size();},
+                        async abort(){aborts++;await destination.abort();}
                     });
                     resolve();
                 },{once:true}));
@@ -171,17 +184,17 @@ def real_peer_loopback(context, url):
                     localStorage:[{key:'sentlogCloudDeviceV1',value:localStorage.getItem('sentlogCloudDeviceV1')}],
                     excludedLocalCount:1},[port2]);
                 const report=await done;
-                const archive=new Blob(parts,{type:'application/zip'});
+                const archive=await handle.getFile();
                 if(report.method!=='stream'||archive.size!==report.archiveBytes||
                     commits!==1||aborts!==0||archive.size<=24*1024*1024)
                     throw Error('RTC archive completion mismatch');
                 const link=document.createElement('a');link.id='rtc-test-save';
                 link.download='rtc-one.zip';link.href=URL.createObjectURL(archive);
                 link.textContent='Save synthetic RTC ZIP';document.body.append(link);
-                return {bytes:archive.size,records:report.records};
+                return {bytes:archive.size,records:report.records,fileBacked:true,existingDestinationProtected:true};
             };
             try{return await Promise.race([run(),deadline]);}
-            finally{clearTimeout(timeout);worker.terminate();port1.close();a.close();b.close();}
+            finally{clearTimeout(timeout);worker.terminate();port1.close();a.close();b.close();if(!commits)await destination.abort().catch(()=>{});}
         }""")
         with page.expect_download(timeout=30000) as info:
             page.locator('#rtc-test-save').click()
