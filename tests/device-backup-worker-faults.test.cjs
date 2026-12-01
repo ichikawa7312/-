@@ -86,3 +86,32 @@ test('record verification ignores only transport CRC, preserves a user field nam
  assert.equal(await x.context.recordFingerprint(x.job,key,value,stem),expected);
  assert.notEqual(await x.context.recordFingerprint(x.job,key,{...value,crc32:'changed'},stem),expected);
 });
+
+test('final cross-store pass detects edits to an earlier store and newly present databases',async()=>{
+ const x=setup();
+ const schema={keyPath:null,autoIncrement:false,indexes:[]},key='record',base='databases/00/00';
+ const first={comment:'first'},expected=await x.context.recordFingerprint(x.job,key,first,base+'/item-0000001');
+ const meta={name:'files',schema,keysStable:null,valuesStableOnSecondRead:null};
+ const info={name:'surveyFieldNoteDB',present:true,version:1,stores:[meta]};
+ const absent={name:'sentlog-delta-v1',present:false};
+ const discovery={names:[info.name,absent.name],complete:true};
+ const plans=[{info,stores:[{meta,keys:[key],base,fingerprints:[expected]}]},{info:absent,stores:[]}];
+ const db={version:1,objectStoreNames:['files'],close(){}};
+ x.context.indexedDB={cmp:(a,b)=>a===b?0:1};
+ x.context.listNames=async()=>discovery;
+ x.context.existingDb=async name=>name===info.name?db:null;
+ x.context.readSchema=()=>schema;
+ x.context.listKeys=async()=>[key];
+ x.context.readValue=async()=>first;
+ await x.context.verifyExportSources(x.job,discovery,plans);
+ assert.equal(meta.keysStable,true);
+ assert.equal(meta.valuesStableOnSecondRead,true);
+ x.context.readValue=async()=>({comment:'edited during later store export'});
+ await assert.rejects(x.context.verifyExportSources(x.job,discovery,plans),{code:'SOURCE_CHANGED'});
+ x.context.readValue=async()=>first;
+ x.context.existingDb=async()=>db;
+ await assert.rejects(x.context.verifyExportSources(x.job,discovery,plans),{code:'SOURCE_CHANGED'});
+ x.context.existingDb=async name=>name===info.name?db:null;
+ x.context.listNames=async()=>({names:[...discovery.names,'sentlog-new-db'],complete:true});
+ await assert.rejects(x.context.verifyExportSources(x.job,discovery,plans),{code:'SOURCE_CHANGED'});
+});
