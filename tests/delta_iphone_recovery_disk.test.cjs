@@ -5,7 +5,7 @@ const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
-const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
+const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -151,6 +151,39 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal((await fixture(both).evidence()).retainedWal.sha256,batch.retainedWal.sha256);
  assert.equal((await fixture(both).evidence()).cameraOriginalStore.sha256,batch.cameraOriginalStore.sha256);
  console.log('PASS frozen request readback after reopen; incomplete/foreign evidence rejected; replica, WAL, originals and retry row retained');
+ // Use the application transport's read contract (mocked here), with one
+ // immutable unit per page and another device's later sequence after the batch.
+ const multi=new IDBFactory(),second=D.diffRecord(null,C.upgrade({id:'r2',memo:'second pending',photos:[]}),
+   {eventId:'e2',projectId:old.projectId,deviceId:old.deviceId,drawingId:'d'});
+ const multiState={...stable.state,records:{...stable.state.records,[D.keyOf('d','r2')]:second.record},outbox:[event,second]};
+ const multiEnvelope={...stable,state:multiState,provenance:{...stable.provenance,initialStateSha256:hash(multiState)}};
+ await write(multi,multiEnvelope,true);await writeWal(multi,'ABC',true);
+ const multiEvidence=await fixture(multi).batch(),multiOptions={indexedDB:multi,currentScope:now};
+ const multiFrozen=await retainFrozenRequest({...multiOptions,evidence:multiEvidence});
+ const multiReply={status:'exact-retry',ack:{startSeq:1,endSeq:2,receipts:[{seq:1,duplicate:false},{seq:2,duplicate:false}]}};
+ const remoteRows=multiFrozen.request.plan_units.map((u,i)=>({seq:i+1,event:u.target}));
+ let gen=0,reads=0,inspections=0,changed=false,modeHook=null,listHook=null;
+ const mockRead={getScope:()=>now,inspect:async()=>{await modeHook?.(++inspections);return {...now,enabled:true,headSeq:changed?4:3,baseline};},
+   list:async(pid,after,limit)=>{assert.equal(pid,now.projectId);assert.ok(limit>=1);
+     reads++;await listHook?.();const rows=remoteRows.filter(r=>r.seq>after).slice(0,1);
+     Object.defineProperties(rows,{headSeq:{value:3},hasMore:{value:true}});return rows;},
+   push(){throw Error('Never send');},pushGroup(){throw Error('Never send');}};
+ const readOptions={indexedDB:multi,scope:now,currentScope:()=>now,authGeneration:()=>gen,transport:mockRead,reply:multiReply};
+ const observed=await inspectFrozenTransportReadback(readOptions);
+ assert.equal(reads,2);assert.equal(observed.matchedUnits,2);assert.equal(observed.observedHead,3);
+ assert.equal(observed.baselineSha256,multiEvidence.disk.baselineSha256);
+ for(const flag of ['authenticatedTransportVerified','readyForReplay','ackAuthorized'])assert.equal(observed[flag],false);
+ listHook=()=>{gen++;};
+ await assert.rejects(inspectFrozenTransportReadback(readOptions),{code:'RETRY_READBACK_SCOPE_CHANGED'});
+ listHook=null;inspections=0;modeHook=n=>{if(n===2)changed=true;};
+ await assert.rejects(inspectFrozenTransportReadback(readOptions),{code:'RETRY_READBACK_HEAD_CHANGED'});
+ modeHook=null;changed=false;
+ await assert.rejects(inspectFrozenTransportReadback({...readOptions,transport:{...mockRead,inspect:async()=>({...now,enabled:true,headSeq:3,baseline:{...baseline,manifestSha256:'e'.repeat(64)}})}}),{code:'RETRY_READBACK_BASELINE'});
+ await assert.rejects(inspectFrozenTransportReadback({...readOptions,signal:{aborted:true}}),{code:'RETRY_READBACK_SCOPE_CHANGED'});
+ assert.deepEqual(await readFrozenRequest(multiOptions),multiFrozen);
+ assert.deepEqual(await read(multi),multiEnvelope);
+ assert.equal((await fixture(multi).evidence()).retainedWal.sha256,multiEvidence.retainedWal.sha256);
+ console.log('PASS scoped read transport pages frozen batch; auth generation, cancellation, changed head and baseline rejected; source and journal retained');
  const accepted=fixture(both);accepted.setHistory([{seq:1,event}]);
  const acceptedBatch=await accepted.batch();
  assert.equal(acceptedBatch.batchEvidence.draft.reason,'nothing-to-replay');

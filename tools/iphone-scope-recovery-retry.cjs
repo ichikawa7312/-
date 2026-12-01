@@ -21,7 +21,7 @@ function validate(row,current){
   const old=scope(row.oldScope),now=scope(row.currentScope),r=row.request;
   need(canonical(now)===canonical(current)&&old.ownerId===now.ownerId&&old.projectId===now.projectId&&old.deviceId!==now.deviceId,'RETRY_SCOPE');
   need(r&&r.pid===now.projectId&&r.old_did===old.deviceId&&r.new_did===now.deviceId&&valid(r.bid)&&
-    Number.isSafeInteger(r.pinned_head)&&r.pinned_head>=0&&Array.isArray(r.plan_units)&&r.plan_units.length>0&&r.plan_units.length<=64&&hex(row.observationSha256),'RETRY_REQUEST');
+    Number.isSafeInteger(r.pinned_head)&&r.pinned_head>=0&&Array.isArray(r.plan_units)&&r.plan_units.length>0&&r.plan_units.length<=64&&hex(row.observationSha256)&&hex(row.baselineSha256),'RETRY_REQUEST');
   for(const {source,target} of r.plan_units){
     D.validateOutboxEntry(source);D.validateOutboxEntry(target);
     need(source.deviceId===old.deviceId&&target.deviceId===now.deviceId&&source.projectId===now.projectId&&target.projectId===now.projectId,'RETRY_SCOPE');
@@ -29,7 +29,7 @@ function validate(row,current){
   need(r.batch_key==='recovery-batch-v1:'+hash(canonical(['sentlog-recovery-batch-v1',old,now,r.bid,r.plan_units])),'RETRY_KEY');
   const encoded=canonical(r);
   need(Buffer.byteLength(encoded,'utf8')<=5*1024*1024&&row.requestSha256===hash(encoded),'RETRY_DIGEST');
-  need(row.envelopeSha256===hash(canonical([old,now,row.observationSha256,row.requestSha256])),'RETRY_DIGEST');
+  need(row.envelopeSha256===hash(canonical([old,now,row.observationSha256,row.baselineSha256,row.requestSha256])),'RETRY_DIGEST');
   return row;
 }
 function freeze(evidence,current){
@@ -39,9 +39,9 @@ function freeze(evidence,current){
     d?.authorized===false&&d.reason===null&&d.request,'RETRY_EVIDENCE');
   const old=scope(evidence.oldScope),now=scope(evidence.currentScope),request=JSON.parse(canonical(d.request));
   need(evidence.baselineId===request.bid&&evidence.disk?.headSeq===request.pinned_head,'RETRY_EVIDENCE');
-  const requestSha256=hash(canonical(request)),observationSha256=b.observationSha256;
+  const requestSha256=hash(canonical(request)),observationSha256=b.observationSha256,baselineSha256=evidence.disk.baselineSha256;
   return validate({version:1,kind:'isolated-frozen-recovery-request-v1',authorized:false,oldScope:old,currentScope:now,
-    observationSha256,requestSha256,envelopeSha256:hash(canonical([old,now,observationSha256,requestSha256])),request},current);
+    observationSha256,baselineSha256,requestSha256,envelopeSha256:hash(canonical([old,now,observationSha256,baselineSha256,requestSha256])),request},current);
 }
 function open(factory,create){
   return new Promise((resolve,reject)=>{
@@ -102,4 +102,63 @@ async function inspectFrozenReadback({indexedDB,currentScope,reply,page}={}){
     observationSha256:row.observationSha256,frozenRequestObserved:true,
     authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
 }
-module.exports={retainFrozenRequest,readFrozenRequest,inspectFrozenReadback};
+// Development-only readback using the same read interface as the scoped
+// delta transport. No receipt endpoint exists in production; reply is still
+// supplied evidence. A matching result does not authenticate that reply or
+// authorize an ACK. No mutation method is called.
+async function inspectFrozenTransportReadback({indexedDB,scope:input,transport,currentScope,authGeneration,signal,reply}={}){
+  const now=scope(input),same=s=>s&&keys.every(k=>s[k]===now[k]);
+  need(typeof currentScope==='function'&&typeof authGeneration==='function'&&
+    typeof transport?.getScope==='function'&&typeof transport?.inspect==='function'&&
+    typeof transport?.list==='function','RETRY_READBACK_CONFIG');
+  const generation=authGeneration();
+  need(Number.isSafeInteger(generation)&&generation>=0,'RETRY_READBACK_CONFIG');
+  const check=()=>need(!signal?.aborted&&authGeneration()===generation&&same(currentScope())&&
+    same(transport.getScope()),'RETRY_READBACK_SCOPE_CHANGED');
+  check();
+  const row=await readFrozenRequest({indexedDB,currentScope:now});check();
+  need(row!==null,'RETRY_MISSING');
+  const r=row.request;
+  const expectedEnd=r.pinned_head+r.plan_units.reduce((n,u)=>n+D.eventsOf(u.target).length,0);
+  need(Number.isSafeInteger(expectedEnd),'RETRY_READBACK_HISTORY');
+  const receipt=JSON.parse(canonical(reply));
+  const inspect=async()=>{
+    check();const m=await transport.inspect({signal});check();
+    need(same(m)&&m.enabled===true&&m.baseline?.baselineId===r.bid&&
+      hash(canonical(m.baseline))===row.baselineSha256&&Number.isSafeInteger(m.headSeq)&&
+      m.headSeq>=expectedEnd,'RETRY_READBACK_BASELINE');
+    return m.headSeq;
+  };
+  const head=await inspect(),events=[];
+  let cursor=r.pinned_head,total=0;
+  while(cursor<expectedEnd){
+    check();
+    const limit=r.plan_units.length-events.length;
+    need(limit>0,'RETRY_READBACK_HISTORY');
+    const rows=await transport.list(now.projectId,cursor,limit,{signal});check();
+    need(Array.isArray(rows)&&rows.length>0&&rows.length<=limit&&rows.headSeq===head,
+      'RETRY_READBACK_HISTORY');
+    for(const value of rows){
+      const e=JSON.parse(canonical(value));
+      const grouped=Object.prototype.hasOwnProperty.call(e,'group'),entry=grouped?e.group:e.event;
+      D.validateOutboxEntry(entry);
+      const end=grouped?e.endSeq:e.seq;
+      total+=Buffer.byteLength(canonical(e),'utf8');
+      need(total<=64*1024*1024&&e.seq===cursor+1&&Number.isSafeInteger(end)&&
+        end===e.seq+D.eventsOf(entry).length-1&&end<=expectedEnd,'RETRY_READBACK_HISTORY');
+      events.push(e);cursor=end;
+    }
+    need(rows.hasMore===(cursor<head),'RETRY_READBACK_HISTORY');
+  }
+  const checked=inspectBatchReadback({request:r,oldScope:row.oldScope,currentScope:now,reply:receipt,
+    page:{...now,headSeq:head,hasMore:cursor<head,events}});
+  need(checked.requestSha256===row.requestSha256,'RETRY_DIGEST');
+  need(await inspect()===head,'RETRY_READBACK_HEAD_CHANGED');check();
+  const again=await readFrozenRequest({indexedDB,currentScope:now});check();
+  need(again!==null&&canonical(again)===canonical(row),'RETRY_CHANGED');
+  return {...checked,kind:'isolated-scoped-transport-readback-v1',envelopeSha256:row.envelopeSha256,
+    observationSha256:row.observationSha256,baselineSha256:row.baselineSha256,
+    observedHead:head,frozenRequestObserved:true,scopedReadTransportObserved:true,
+    authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
+}
+module.exports={retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenTransportReadback};
