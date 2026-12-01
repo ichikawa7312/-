@@ -357,6 +357,9 @@ jobs:
           node tests/collaboration_sync.test.cjs
           python3 scripts/build_device_scope_diagnostics_release.py
           node tests/device_scope_diagnostics.test.cjs
+          python3 scripts/build_inapp_device_backup_entry.py
+          node --check sentlog/app-settings.js
+          node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
