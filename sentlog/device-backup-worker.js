@@ -67,7 +67,51 @@ function readValue(db,storeName,key){
   }catch(error){reject(error);}
  });
 }
-async function makeSink(job,handle){
+async function makeSink(job,handle,streamPort){
+ if(streamPort){
+  // ZIP blocks are transferred one at a time only when the download stream
+  // requests them. The archive is never accumulated in a giant Blob.
+  let credit=0,waiting=null,failed=null,closed=false,position=0;
+  function notifyWaiter(){
+   const pending=waiting;waiting=null;
+   if(pending){if(failed)pending.reject(failed);else pending.resolve();}
+  }
+  streamPort.onmessage=event=>{
+   const message=event.data||{};
+   if(message.type==='next'){
+    if(!closed&&credit<1){credit=1;notifyWaiter();}
+   }else if(message.type==='abort'){
+    failed=fault('ZIPのダウンロードが中断されました','BACKUP_STREAM_ABORTED');
+    notifyWaiter();
+   }
+  };
+  streamPort.start();
+  async function awaitCredit(){
+   check(job);if(failed)throw failed;
+   if(credit)return;
+   let timer;
+   try{
+    await Promise.race([
+     new Promise((resolve,reject)=>{waiting={resolve,reject};}),
+     new Promise((_,reject)=>{timer=setTimeout(()=>reject(fault('ZIPの保存先が応答しません。元データは変更していません。','BACKUP_STREAM_TIMEOUT')),45000);})
+    ]);
+   }finally{clearTimeout(timer);waiting=null;}
+   check(job);if(failed)throw failed;
+   if(!credit)throw fault('ZIP保存先との通信を確認できません','BACKUP_STREAM_ABORTED');
+  }
+  return {kind:'stream',write:async bytes=>{
+    await awaitCredit();credit=0;
+    const block=bytes.slice();
+    streamPort.postMessage({type:'chunk',buffer:block.buffer},[block.buffer]);
+    position+=bytes.length;
+    return bytes.length;
+   },
+   close:async()=>{closed=true;streamPort.postMessage({type:'end'});streamPort.close();},
+   abort:async()=>{closed=true;failed=fault('バックアップを中止しました');notifyWaiter();try{streamPort.postMessage({type:'abort'});}catch{}streamPort.close();},
+   file:async()=>({size:position})
+  };
+ }
+
  if(handle){
   const writer=await handle.createWritable();
   return {kind:'direct',write:async bytes=>{check(job);await writer.write(bytes);return bytes.length;},
@@ -118,7 +162,7 @@ async function makeArchive(job,options){
  const picked=options.saveHandle||null;
  let sink=null,dbs=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
  try{
-  sink=await makeSink(job,picked);job.sink=sink;
+  sink=await makeSink(job,picked,options.streamPort);job.sink=sink;
   const writer=zip.createWriter({signal:job.cancel.signal,write:sink.write});
   const manifest={format:'sentlog-device-raw-backup',version:1,exportedAt:started,
    backupSource:'read-only-indexeddb',deviceLabel:String(options.deviceLabel||'').slice(0,64),
