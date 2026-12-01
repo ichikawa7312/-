@@ -28,15 +28,16 @@ function fixture(f){let hook=null,current={...now},server={...baseline},head=0,i
  onInspect:fn=>{hook=fn;},advanceAuth:()=>{generation++;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
-async function writeWal(f,bytes,create=false){
+async function writeWal(f,bytes,create=false,{ackedSeq=1,projectIds=[localProjectId],claim=false}={}){
  const db=await new Promise((resolve,reject)=>{const q=f.open(WDB,2);
    q.onupgradeneeded=()=>{if(create)for(const n of [WJ,WC,WF])q.result.createObjectStore(n);else q.transaction.abort();};
    q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
  try{await new Promise((resolve,reject)=>{const t=db.transaction([WJ,WC,WF],'readwrite');
    if(create){t.objectStore(WC).put({version:1,kind:'binding',id:'binding',scope:old,localProjectId,
-     baselineId:baseline.baselineId,phase:'active',ackedSeq:0,cutoffSeq:0},'binding:'+localProjectId);
+     baselineId:baseline.baselineId,phase:'active',ackedSeq,cutoffSeq:0},'binding:'+localProjectId);
+     if(claim)t.objectStore(WC).put({version:1,kind:'claim',id:'claim:1',scope:old,localProjectId,rowIds:['wal:1']},'claim:'+localProjectId);
      t.objectStore(WC).put(1,'clock');t.objectStore(WJ).put({version:1,kind:'sentlog-app-intent',
-       id:'wal:1',seq:1,projectIds:[localProjectId],drawingIds:['d'],changes:[],files:[]},1);}
+       id:'wal:1',seq:1,projectIds,drawingIds:['d'],changes:[],files:[]},1);}
    t.objectStore(WF).put(new Blob([bytes]),'photo:d:p');t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}
  finally{db.close();}
 }
@@ -75,6 +76,23 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal(batch.readyForReplay,false);
  assert.deepEqual(await read(both),stable);
  assert.equal((await fixture(both).batch()).batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ // A stable WAL hash does not establish that the legacy editor intents have
+ // reached the replica. Refuse a draft even when the outbox itself is valid.
+ for(const options of [{ackedSeq:0},{ackedSeq:0,projectIds:[]},{claim:true}]){
+   const incomplete=new IDBFactory();await write(incomplete,stable,true);await writeWal(incomplete,'ABC',true,options);
+   const blocked=await fixture(incomplete).batch();
+   assert.equal(blocked.batchEvidence.draft.reason,'wal-projection-unverified');
+   assert.equal(blocked.batchEvidence.draft.request,null);
+   assert.equal(blocked.readyForReplay,false);
+   assert.deepEqual(await read(incomplete),stable);
+   assert.equal((await fixture(incomplete).evidence()).retainedWal.sha256,blocked.retainedWal.sha256);
+   await assert.rejects(retainFrozenRequest({indexedDB:incomplete,currentScope:now,evidence:blocked}),{code:'RETRY_EVIDENCE'});
+   assert.equal((await incomplete.databases()).some(x=>x.name==='sentlog-isolated-recovery-retry-v1'),false);
+ }
+ const otherProject=new IDBFactory();await write(otherProject,stable,true);
+ await writeWal(otherProject,'ABC',true,{ackedSeq:0,projectIds:['unrelated']});
+ assert.equal((await fixture(otherProject).batch()).batchEvidence.draft.reason,null);
+ console.log('PASS unresolved project/ambiguous WAL and outstanding claim withhold entire draft; unrelated identified intent retained');
  // A logout/login may restore identical account/device/project strings.
  // Reject that ABA across the receipt scan or final server recheck.
  assert.equal(batch.observedAuthGeneration,0);
@@ -115,6 +133,9 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  for(const change of [
    e=>{e.observedAuthGeneration++;},
    e=>{e.retainedWal.sha256='f'.repeat(64);},
+   e=>{e.retainedWal.pendingProjectIntents=1;},
+   e=>{e.retainedWal.ambiguousPendingIntents=1;},
+   e=>{e.retainedWal.claimId='claim:1';},
    e=>{e.cameraOriginalStore.sha256='f'.repeat(64);},
    e=>{e.disk.historySha256='f'.repeat(64);},
    e=>{e.disk.oldReplicaSha256='f'.repeat(64);},

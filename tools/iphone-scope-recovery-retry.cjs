@@ -46,6 +46,7 @@ function freeze(evidence,current){
   need(b.kind==='isolated-disk-batch-evidence-v1'&&valid(evidence.localProjectId)&&
     Number.isSafeInteger(evidence.observedAuthGeneration)&&evidence.observedAuthGeneration>=0&&
     hex(disk.oldReplicaSha256)&&hex(disk.historySha256)&&hex(wal?.sha256)&&
+    wal.pendingProjectIntents===0&&wal.ambiguousPendingIntents===0&&wal.claimId===null&&
     (originals?.present===false?originals.sha256===null:
       originals?.present===true&&hex(originals.sha256)&&originals.unmatchedRows===0)&&
     (target?.present===false?target.sha256===undefined:
@@ -53,7 +54,8 @@ function freeze(evidence,current){
     evidence.replicaComparison?.reviewRequired!==true,'RETRY_OBSERVATION');
   const expected=hash(canonical([old,now,evidence.baselineId,evidence.localProjectId,
     evidence.observedAuthGeneration,disk.oldReplicaSha256,target.sha256??null,wal.sha256,
-    originals.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,d]));
+    originals.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
+    [wal.pendingProjectIntents,wal.ambiguousPendingIntents,wal.claimId],d]));
   need(expected===observationSha256,'RETRY_OBSERVATION');
   return row;
 }

@@ -198,15 +198,17 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const targetPending=targetAfter!==null&&(targetAfter.envelope.state.outbox.length>0||
     (targetAfter.envelope.state.blockedOutbox||[]).length>0);
   const reason=replicaComparison?.reviewRequired?'target-review-required':targetPending?'target-pending-order-unverified':
-    originalsAfter.unmatchedRows>0?'original-association-unverified':null;
+    originalsAfter.unmatchedRows>0?'original-association-unverified':
+    after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0?'wal-projection-unverified':null;
+  const exposedDraft=reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft;
   // A fingerprint binds the experiment to the observations, not to a lock.
   // It cannot prove physical ownership, complete WAL/file coverage or authorize a sender.
   const batchEvidence=experimentalBatch?{
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
     observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-      batchDraft])),
-    draft:reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft
+      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],exposedDraft])),
+    draft:exposedDraft
   }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
     ...(batchEvidence?{batchEvidence}:{}),

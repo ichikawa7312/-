@@ -16,6 +16,7 @@ const inspect=(f,more={})=>inspectRetainedWal({indexedDB:f,oldScope:old,scope:no
  const empty=new IDBFactory();await assert.rejects(inspect(empty),{code:'WAL_MISSING'});assert.equal((await empty.databases()).length,0);
  const f=new IDBFactory();await write(f,[[C,'binding:local',binding],[C,'clock',1],[J,1,row]],true);
  const a=await inspect(f);assert.equal(a.walRows,1);assert.equal(a.blobBytes,3);assert.equal(a.blobCount,1);
+ assert.equal(a.pendingProjectIntents,1);assert.equal(a.ambiguousPendingIntents,0);
  assert.equal(a.retainedRowsReadVerified,true);assert.equal(a.readyForReplay,false);assert.equal(a.walVerified,false);
  assert.equal(a.sha256,(await inspect(f)).sha256);
  assert.equal(await (await read(f,J,1)).files[0].after.text(),'ABC');assert.deepEqual(await read(f,C,'binding:local'),binding);

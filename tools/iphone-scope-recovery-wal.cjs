@@ -60,6 +60,7 @@ async function snapshot(factory,old,localProjectId,check){
       const tx=db.transaction([JOURNAL,CONTROL,FILES],'readonly');
       const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set();
       let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
+      let pendingProjectIntents=0,ambiguousPendingIntents=0;
       const fail=e=>{error=e;try{tx.abort();}catch{}};
       function add(store,key,value){
         need(++budget.rows<=limits.rows,'WAL_LIMIT','Too many retained rows');
@@ -102,7 +103,16 @@ async function snapshot(factory,old,localProjectId,check){
               Array.isArray(row.projectIds)&&Array.isArray(row.drawingIds)&&Array.isArray(row.files)&&
               (intent?Array.isArray(row.changes):Array.isArray(row.resolvedProjectIds)&&Array.isArray(row.proofs)),
               'WAL_FORMAT','Invalid or duplicate retained intent');
-            prevSeq=row.seq;ids.add(row.id);if(intent)walRows++;else retentionRows++;
+            prevSeq=row.seq;ids.add(row.id);if(intent){
+              walRows++;
+              // ackedSeq is the editor-to-replica projection boundary, NOT a
+              // server receipt. A later intent might not yet be in the replica
+              // outbox. Do not draft a partial migration while it is unresolved.
+              if(row.seq>binding.ackedSeq){
+                if(!row.projectIds.length||!row.projectIds.every(valid))ambiguousPendingIntents++;
+                else if(row.projectIds.includes(localProjectId))pendingProjectIntents++;
+              }
+            }else retentionRows++;
             add(JOURNAL,item.key,row);item.continue();
           }catch(e){fail(e);}};
           return;
@@ -112,7 +122,7 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
     });
@@ -129,6 +139,7 @@ async function snapshot(factory,old,localProjectId,check){
     }
     check();
     return {sha256:h.digest('hex'),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
+      pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents:captured.ambiguousPendingIntents,
       originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
       rows:captured.budget.rows,blobBytes:captured.budget.blob,
       blobCount:captured.blobs.length,bindingId:captured.bindingId,baselineId:captured.baselineId,
