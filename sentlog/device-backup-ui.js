@@ -4,7 +4,7 @@
 if(!root.document)return;
 const doc=root.document,$=id=>doc.getElementById(id);
 
-let job=null,done=null,downloaded=false;
+let job=null,done=null,downloaded=false,preparing=false;
 const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),status=$('status'),details=$('details');
 const text=n=>new Intl.NumberFormat('ja-JP').format(n);
 const bytes=n=>Number.isFinite(n)?(n/1024/1024).toFixed(1)+' MiB':'未確認';
@@ -123,13 +123,18 @@ function workerMessage(msg){
    confirm.hidden=false;confirm.disabled=false;
   }
  }
+ else if(data.type==='cleanup-failed'){
+  confirm.disabled=false;
+  status.textContent=data.message;
+ }
  else if(data.type==='removed'){
   const w=done?.worker;cleanupUrl();w?.terminate();start.disabled=false;
   status.textContent='作業用ZIPを整理しました。元の記録・写真・同期履歴には触れていません。端末初期化はまだ禁止です。';
  }
 }
 async function begin(){
- if(job||done)return;
+ if(job||done||preparing)return;
+ preparing=true;start.disabled=true;
  let worker=null;
  try{
   if(typeof root.Worker!=='function'||!root.indexedDB)throw Error('この端末では独立したZIP作成を利用できません');
@@ -142,7 +147,7 @@ async function begin(){
   const ios=isAppleMobile();
   if(!ios&&typeof root.showSaveFilePicker==='function'){
    try{saveHandle=await root.showSaveFilePicker({suggestedName:filename,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
-   catch(error){if(error?.name==='AbortError')return;throw error;}
+   catch(error){if(error?.name==='AbortError'){start.disabled=false;return;}throw error;}
   }else if(!ios){
    // Desktop streaming does not rely on iOS cross-PWA new-window downloads.
    streamPort=await streamDownload(filename);
@@ -158,6 +163,7 @@ async function begin(){
   worker.postMessage({type:'start',deviceLabel:label,saveHandle,streamPort,
    localStorage:snap.list,excludedLocalCount:snap.excluded},streamPort?[streamPort]:[]);
  }catch(error){worker?.terminate();job=null;failed(error?.message||String(error));}
+ finally{preparing=false;}
 }
 start.addEventListener('click',begin);
 stop.addEventListener('click',()=>{if(!job)return;stop.disabled=true;status.textContent='中止しています。元データは残します。';job.worker.postMessage({type:'stop'});});
