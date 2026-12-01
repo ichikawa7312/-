@@ -16,6 +16,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.verify_device_backup import verify
 SEED = r"""async () => {
  const open=(name,version,setup)=>new Promise((resolve,reject)=>{
    const r=indexedDB.open(name,version);
@@ -181,6 +183,10 @@ def run(engine):
                 path = Path(folder) / 'device.zip'
                 dl.save_as(path)
                 summary = check_zip(path)
+                independent = verify(path)
+                assert independent['valid_internal_checksums']
+                assert independent['source_snapshot_complete'] is False
+                assert independent['safe_to_reset_device'] is False
             after = page.evaluate(READONLY)
             assert before == after, f'Original IndexedDB data changed: {before} -> {after}'
             page.once('dialog', lambda dialog: dialog.accept())
