@@ -18,14 +18,14 @@ const make=()=>{const state={version:2,scope:{...old},cursor:0,records:{[D.keyOf
 const open=(f,create=false)=>new Promise((resolve,reject)=>{const q=f.open(dbName,1);q.onupgradeneeded=()=>{if(create)q.result.createObjectStore(store);else q.transaction.abort();};q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
 async function write(f,value,create=false,rowKey=key){const db=await open(f,create);try{await new Promise((resolve,reject)=>{const t=db.transaction(store,'readwrite');t.objectStore(store).put(value,rowKey);t.oncomplete=resolve;t.onabort=()=>reject(t.error);});}finally{db.close();}}
 async function read(f,rowKey=key){const db=await open(f);try{return await new Promise((resolve,reject)=>{const t=db.transaction(store,'readonly'),q=t.objectStore(store).get(rowKey);t.oncomplete=()=>resolve(q.result);t.onabort=()=>reject(t.error);});}finally{db.close();}}
-function fixture(f){let hook=null,current={...now},server={...baseline},head=0,inspections=0,history=[];
+function fixture(f){let hook=null,current={...now},server={...baseline},head=0,inspections=0,history=[],generation=0;
  const transport={getScope:()=>current,inspect:async()=>{await hook?.(++inspections);return {...current,enabled:true,headSeq:head,baseline:server};},
  list:async(project,after)=>{assert.equal(project,old.projectId);const page=history.filter(r=>r.seq>after);
    Object.defineProperties(page,{headSeq:{value:head},hasMore:{value:false}});return page;},push(){throw Error('Never push');}};
  return {inspect:options=>inspectDiskPending({indexedDB:f,oldScope:old,scope:now,localProjectId,transport,currentScope:()=>current,...options}),
- evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
- batch:options=>inspectRecoveryBatchEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,...options}),
- onInspect:fn=>{hook=fn;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
+ evidence:options=>inspectRecoveryEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,authGeneration:()=>generation,...options}),
+ batch:options=>inspectRecoveryBatchEvidence({indexedDB:f,oldScope:old,scope:now,localProjectId,baselineId:baseline.baselineId,transport,currentScope:()=>current,authGeneration:()=>generation,...options}),
+ onInspect:fn=>{hook=fn;},advanceAuth:()=>{generation++;},setHistory:rows=>{history=rows;head=rows.at(-1)?.endSeq??rows.at(-1)?.seq??0;},changeHead:()=>{head++;},changeBaseline:()=>{server={...server,manifestSha256:'e'.repeat(64)};},switchScope:()=>{current={...now,deviceId:'third'};}};
 }
 const WDB='surveyFieldNoteDB',WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
 async function writeWal(f,bytes,create=false){
@@ -75,6 +75,26 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  assert.equal(batch.readyForReplay,false);
  assert.deepEqual(await read(both),stable);
  assert.equal((await fixture(both).batch()).batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ // A logout/login may restore identical account/device/project strings.
+ // Reject that ABA across the receipt scan or final server recheck.
+ assert.equal(batch.observedAuthGeneration,0);
+ await assert.rejects(fixture(both).batch({authGeneration:undefined}),{code:'RECOVERY_AUTH_GENERATION'});
+ await assert.rejects(fixture(both).batch({authGeneration:()=>-1}),{code:'RECOVERY_AUTH_GENERATION'});
+ for(const phase of [1,2,3]){
+   const restarted=fixture(both);
+   restarted.onInspect(n=>{if(n===phase)restarted.advanceAuth();});
+   await assert.rejects(restarted.batch(),{code:'RECOVERY_AUTH_CHANGED'});
+   assert.deepEqual(await read(both),stable);
+ }
+ const newSession=fixture(both);newSession.advanceAuth();
+ const newEvidence=await newSession.batch();
+ assert.equal(newEvidence.observedAuthGeneration,1);
+ assert.notEqual(newEvidence.batchEvidence.observationSha256,batch.batchEvidence.observationSha256);
+ assert.equal(newEvidence.retainedWal.sha256,batch.retainedWal.sha256);
+ assert.equal(newEvidence.cameraOriginalStore.sha256,batch.cameraOriginalStore.sha256);
+ assert.equal(newEvidence.readyForReplay,false);
+ assert.equal((await both.databases()).some(d=>d.name==='sentlog-isolated-recovery-retry-v1'),false);
+ console.log('PASS same-scope authentication restart rejected across recovery evidence; WAL, original and replica unchanged');
  // A separate experimental journal never creates a DB on inspection and
  // persists exactly one unauthorized request, even after competing scans.
  const retryDB='sentlog-isolated-recovery-retry-v1';

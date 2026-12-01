@@ -145,15 +145,26 @@ function compareReplicas(source,target){
 // its own stable snapshot; this coordinator detects intervening committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
 // completeness proof, and must never authorize replay or an ACK.
-async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,signal,experimentalBatch=false}={}){
+async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,authGeneration,signal,experimentalBatch=false}={}){
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]]));
   const current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&
     old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId)&&valid(baselineId),
     'RECOVERY_SCOPE','Invalid evidence scope');
-  const check=()=>need(!signal?.aborted&&same(current,currentScope?.())&&same(current,transport?.getScope?.()),
+  // The same account/device IDs can reappear after a logout/login or
+  // transport restart. Pin the authentication generation across every
+  // nested scanner, not merely the visible scope at its endpoints.
+  need(typeof authGeneration==='function'&&typeof currentScope==='function',
+    'RECOVERY_AUTH_GENERATION','Authentication generation is required for cross-store evidence');
+  const generation=authGeneration();
+  need(Number.isSafeInteger(generation)&&generation>=0,'RECOVERY_AUTH_GENERATION','Invalid authentication generation');
+  const guardedScope=()=>{
+    need(authGeneration()===generation,'RECOVERY_AUTH_CHANGED','Authentication changed; retain all data and restart inspection');
+    return currentScope();
+  };
+  const check=()=>need(!signal?.aborted&&same(current,guardedScope())&&same(current,transport?.getScope?.()),
     'RECOVERY_SCOPE_CHANGED','Recovery registration changed');
-  const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope,signal};
+  const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope:guardedScope,signal};
   check();
   // Observe existing new-registration work, never initialize or replace it.
   const originalsBefore=await inspectOriginalStore(options);check();
@@ -192,7 +203,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   // It cannot prove physical ownership, complete WAL/file coverage or authorize a sender.
   const batchEvidence=experimentalBatch?{
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
-    observationSha256:hash(canon([old,current,baselineId,localProjectId,disk.oldReplicaSha256,
+    observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
       batchDraft])),
     draft:reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft
@@ -203,7 +214,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
-    serverHeadRechecked:true,replicaComparison,
+    serverHeadRechecked:true,observedAuthGeneration:generation,replicaComparison,
     atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
     deviceOwnershipVerified:false,readyForReplay:false};
 }
