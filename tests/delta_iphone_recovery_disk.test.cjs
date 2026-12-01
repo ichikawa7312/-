@@ -196,6 +196,37 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    assert.equal((await h.evidence()).retainedWal.sha256,report.retainedWal.sha256);
  }
  console.log('PASS idle target receive/replay projection detects missing source history and unsupported target cursor without writes');
+ // A third device's concurrent geometry revision is not present in either
+ // saved replica. Even complete revision coverage must not freeze a batch
+ // whose projected result requires a human conflict decision.
+ for(const conflict of [false,true]){
+   const f=new IDBFactory(),base=C.upgrade({id:'r',point:{x:1,y:2},photos:[]});
+   const expectedHeads=C.view(base).fields.point.headIds;
+   const localRecord=C.setField(base,'point',{x:3,y:2},{expectedHeads,revisionId:'local-point',at:1});
+   const remoteRecord=C.setField(base,'point',{x:conflict?5:3,y:2},{expectedHeads,revisionId:'remote-point',at:2});
+   assert.equal(C.mergeRecords(localRecord,remoteRecord).conflicts.length,conflict?1:0);
+   const env=(eventId,deviceId)=>({eventId,deviceId,projectId:old.projectId,drawingId:'d'});
+   const received=D.diffRecord(null,base,env('base-create','third'));
+   const pending=D.diffRecord(base,localRecord,env('local-change',old.deviceId));
+   const remote=D.diffRecord(base,remoteRecord,env('remote-change','third'));
+   const state={...stable.state,cursor:1,records:{[D.keyOf('d','r')]:localRecord},outbox:[pending]};
+   const source={...stable,state,provenance:{...stable.provenance,initialStateSha256:hash(state)}};
+   await write(f,source,true);await write(f,emptyTarget,false,projectionKey);await writeWal(f,'ABC',true);
+   const h=fixture(f);h.setHistory([{seq:1,event:received},{seq:2,event:remote}]);
+   const report=await h.batch();
+   assert.equal(report.replicaComparison.reviewRequired,false);
+   assert.equal(report.disk.targetProjection.state,conflict?'review-required':'matched');
+   assert.equal(report.disk.targetProjection.reason,conflict?'source-projected-conflict':null);
+   assert.equal(report.batchEvidence.draft.reason,conflict?'target-projection-unverified':null);
+   if(conflict){
+     assert.equal(report.batchEvidence.draft.request,null);
+     await assert.rejects(retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report}),{code:'RETRY_EVIDENCE'});
+     assert.equal((await f.databases()).some(x=>x.name==='sentlog-isolated-recovery-retry-v1'),false);
+   }else assert.equal((await retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report})).authorized,false);
+   assert.deepEqual(await read(f),source);assert.deepEqual(await read(f,projectionKey),emptyTarget);
+   assert.equal((await h.evidence()).retainedWal.sha256,report.retainedWal.sha256);
+ }
+ console.log('PASS projected concurrent geometry conflicts withhold frozen batch; agreeing concurrent revisions retain history');
  // A logout/login may restore identical account/device/project strings.
  // Reject that ABA across the receipt scan or final server recheck.
  assert.equal(batch.observedAuthGeneration,0);

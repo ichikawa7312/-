@@ -125,6 +125,10 @@ function createTargetProjection(target,old,current){
       if(!joined.ok||!C.equal(joined.record.collab,C.upgrade(projected).collab)){
         failure='source-revision-missing-or-conflicting';break;
       }
+      // Revision coverage alone is not conflict resolution. A concurrent
+      // server edit may arrive only during catch-up, after the saved target
+      // snapshot, and therefore escape the initial replica comparison.
+      if(joined.conflicts.length){failure='source-projected-conflict';break;}
       checked++;
     }
     return {kind:'isolated-target-projection-v1',state:failure?'review-required':draft.request?'matched':'no-draft',
