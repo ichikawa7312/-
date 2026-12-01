@@ -138,6 +138,15 @@ def verify(path):
             fail('Safety notice missing')
         # Verify the notice CRC as well.
         zf.read('必ず読んでください.txt')
+        comments = manifest.get('commentsCSV')
+        if comments:
+            name = comments.get('path')
+            if name != 'コメント・損傷一覧.csv' or name not in names:
+                fail('Missing comment CSV')
+            csvbytes = zf.read(name)
+            if sha256(csvbytes) != comments.get('sha256') or not csvbytes.startswith(b'\\xef\\xbb\\xbf'):
+                fail('Comment CSV SHA or UTF-8 BOM mismatch')
+            expected.add(name)
         expected |= binary_used
         # Every exported file must be represented in inventory (no hidden payload).
         unexpected=names-expected
