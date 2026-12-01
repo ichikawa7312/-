@@ -56,11 +56,16 @@ function transport(snapshot){
   const hex=Buffer.from(JSON.stringify(request),'utf8').toString('hex');
   const apply="sentlog_delta_private.test_recovery_batch((r->>'pid')::uuid,(r->>'old_did')::uuid,"+
     "(r->>'new_did')::uuid,(r->>'bid')::uuid,(r->>'pinned_head')::bigint,r->>'batch_key',r->'plan_units')";
+  const lookup=apply.replace('test_recovery_batch(','test_recovery_batch_readback(');
   const observed=sql("CREATE TEMP TABLE planner_request AS SELECT convert_from(decode('"+hex+"','hex'),'UTF8')::jsonb AS r;\n"+
+    "CREATE TEMP TABLE planner_unknown AS SELECT "+lookup+" AS reply FROM planner_request;\n"+
     "CREATE TEMP TABLE planner_first AS SELECT "+apply+" AS reply FROM planner_request;\n"+
+    "CREATE TEMP TABLE planner_lookup AS SELECT "+lookup+" AS reply FROM planner_request;\n"+
     "CREATE TEMP TABLE planner_retry AS SELECT "+apply+" AS reply FROM planner_request;\n"+
-    "SELECT jsonb_build_object('first',(SELECT reply FROM planner_first),'retry',(SELECT reply FROM planner_retry),'page',"+page+");");
+    "SELECT jsonb_build_object('first',(SELECT reply FROM planner_first),'retry',(SELECT reply FROM planner_retry),'unknown',(SELECT reply FROM planner_unknown),'lookup',(SELECT reply FROM planner_lookup),'page',"+page+");");
+  assert.deepEqual(observed.unknown,{status:'unknown'});
   assert.equal(observed.first.status,'committed');
+  assert.deepEqual(observed.lookup,observed.retry);
   assert.equal(observed.retry.status,'exact-retry');assert.deepEqual(observed.retry.ack,observed.first.ack);
   assert.equal(observed.first.ack.startSeq,5);assert.equal(observed.first.ack.endSeq,7);
   assert.equal(observed.page.headSeq,7);
@@ -75,6 +80,7 @@ function transport(snapshot){
   assert.equal(checked.matchedUnits,2);assert.equal(checked.exactReadbackObserved,true);
   assert.equal(checked.ackAuthorized,false);assert.equal(checked.readyForReplay,false);
   assert.equal(verify(observed.retry).requestSha256,checked.requestSha256);
+  assert.equal(verify(observed.lookup).requestSha256,checked.requestSha256);
   const badReply=structuredClone(observed.first);badReply.ack.receipts.pop();
   assert.throws(()=>verify(badReply),{code:'RECOVERY_READBACK_ACK'});
   const badUnit=structuredClone(observed.first);badUnit.ack.receipts[1].endSeq--;
