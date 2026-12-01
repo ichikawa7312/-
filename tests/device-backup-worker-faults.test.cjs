@@ -131,3 +131,54 @@ test('final localStorage verification fails closed on changed values or cancella
  await assert.rejects(pending,{code:'BACKUP_CANCELLED'});
  assert.equal(x.job.localCheck,null);
 });
+
+test('stream completion requires matching bridge byte count and ignores extra credit', {timeout:1000},async()=>{
+ const x=setup(),sent=[];
+ const port={start(){},close(){sent.push('closed');},postMessage(m){sent.push(m);}};
+ const sink=await x.context.makeSink(x.job,null,port);
+ port.onmessage({data:{type:'next'}});
+ await sink.write(new Uint8Array(8));
+ const pending=sink.close();
+ assert.equal(sent.at(-1).type,'end');assert.equal(sent.at(-1).bytes,8);
+ port.onmessage({data:{type:'next'}});
+ assert.notEqual(sent.at(-1),'closed');
+ port.onmessage({data:{type:'end-ack',bytes:8}});
+ await pending;assert.equal(sent.at(-1),'closed');
+ assert.deepEqual(x.calls,[]);
+});
+test('stream completion rejects mismatched receiver size, late cancellation and user cancel', {timeout:1000},async()=>{
+ for(const mode of ['size','receiver','user']){
+  const x=setup(),port={start(){},close(){},postMessage(){}};
+  const sink=await x.context.makeSink(x.job,null,port);
+  port.onmessage({data:{type:'next'}});
+  await sink.write(new Uint8Array(8));
+  const pending=sink.close();
+  if(mode==='size')port.onmessage({data:{type:'end-ack',bytes:7}});
+  if(mode==='receiver')port.onmessage({data:{type:'abort'}});
+  if(mode==='user')x.job.cancel.abort();
+  await assert.rejects(pending,{code:mode==='size'?'BACKUP_STREAM_SIZE':mode==='receiver'?'BACKUP_STREAM_ABORTED':'BACKUP_CANCELLED'});
+  await sink.abort();assert.deepEqual(x.calls,[]);
+ }
+});
+test('download bridge acknowledges actual bytes and refuses mismatched streams',async()=>{
+ const src=fs.readFileSync(path.join(__dirname,'../sentlog/device-backup-download/sw.js'),'utf8');
+ for(const count of [8,7,undefined]){
+  const handlers={},sent=[];
+  const ctx=vm.createContext({self:{isSecureContext:true,addEventListener:(name,fn)=>{handlers[name]=fn;}},URL,ReadableStream,Response,ArrayBuffer,Uint8Array});
+  vm.runInContext(src,ctx);
+  const control={postMessage(){},close(){}};
+  const port={postMessage:m=>sent.push(m),close(){},start(){}};
+  const token='12345678-1234-1234-1234-123456789abc';
+  handlers.message({data:{type:'sentlog-zip-open',token,filename:'test.zip'},ports:[control,port]});
+  let response;
+  handlers.fetch({request:{method:'GET',url:'https://example.test/device-backup-download/receive.html?token='+token},respondWith:r=>{response=r;}});
+  const reader=response.body.getReader();
+  const first=reader.read();
+  port.onmessage({data:{type:'chunk',buffer:new ArrayBuffer(8)}});
+  assert.equal((await first).value.byteLength,8);
+  const last=reader.read();
+  port.onmessage({data:{type:'end',bytes:count}});
+  if(count===7){await assert.rejects(last,/ZIP length mismatch/);assert.equal(sent.at(-1).type,'abort');}
+  else{assert.equal((await last).done,true);assert.equal(sent.at(-1).type,'end-ack');assert.equal(sent.at(-1).bytes,8);}
+ }
+});

@@ -126,7 +126,7 @@ async function makeSink(job,handle,streamPort){
  if(streamPort){
   // ZIP blocks are transferred one at a time only when the download stream
   // requests them. The archive is never accumulated in a giant Blob.
-  let credit=0,waiting=null,failed=null,closed=false,position=0;
+  let credit=0,waiting=null,failed=null,closed=false,position=0,ending=false,endAck=false;
   function notifyWaiter(){
    const pending=waiting;waiting=null;
    if(pending){if(failed)pending.reject(failed);else pending.resolve();}
@@ -134,9 +134,13 @@ async function makeSink(job,handle,streamPort){
   streamPort.onmessage=event=>{
    const message=event.data||{};
    if(message.type==='next'){
-    if(!closed&&credit<1){credit=1;notifyWaiter();}
+    if(!closed&&!ending&&credit<1){credit=1;notifyWaiter();}
    }else if(message.type==='abort'){
     failed=fault('ZIPのダウンロードが中断されました','BACKUP_STREAM_ABORTED');
+    notifyWaiter();
+   }else if(message.type==='end-ack'&&ending&&!closed){
+    if(message.bytes!==position)failed=fault('ZIP受信量の照合に失敗しました','BACKUP_STREAM_SIZE');
+    else endAck=true;
     notifyWaiter();
    }
   };
@@ -163,7 +167,24 @@ async function makeSink(job,handle,streamPort){
     position+=bytes.length;
     return bytes.length;
    },
-   close:async()=>{closed=true;streamPort.postMessage({type:'end'});streamPort.close();},
+   close:async()=>{
+    // Require the bridge's byte-count ACK, not merely a successful postMessage.
+    // This still does NOT certify that the browser/OS persisted the file.
+    check(job);if(failed)throw failed;ending=true;
+    let timer;const signal=job.cancel.signal;
+    const onCancel=()=>{failed=fault('バックアップを中止しました','BACKUP_CANCELLED');notifyWaiter();};
+    try{
+     await new Promise((resolve,reject)=>{
+      waiting={resolve,reject};signal.addEventListener('abort',onCancel,{once:true});
+      timer=setTimeout(()=>reject(fault('ZIP受信完了を確認できません。保存済みと判定しません。','BACKUP_STREAM_TIMEOUT')),15000);
+      if(signal.aborted){onCancel();return;}
+      streamPort.postMessage({type:'end',bytes:position});
+     });
+     check(job);if(failed)throw failed;
+     if(!endAck)throw fault('ZIP受信完了を確認できません','BACKUP_STREAM_ABORTED');
+     closed=true;streamPort.close();
+    }finally{clearTimeout(timer);waiting=null;signal.removeEventListener('abort',onCancel);}
+   },
    abort:async()=>{closed=true;failed=fault('バックアップを中止しました');notifyWaiter();try{streamPort.postMessage({type:'abort'});}catch{}streamPort.close();},
    file:async()=>({size:position})
   };
