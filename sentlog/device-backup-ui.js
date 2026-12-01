@@ -168,4 +168,49 @@ confirm.addEventListener('click',()=>{
  if(done.method==='opfs'||done.method==='memory'){confirm.disabled=true;done.worker.postMessage({type:'remove'});}
  else{const w=done.worker;cleanupUrl();w.terminate();start.disabled=false;status.textContent='保存先への書き出しを確認しました。端末初期化はまだ禁止です。';}
 });
+
+/* Read-only inspection of ONLY the backup worker's own temporary ZIP folder.
+ * No IndexedDB reads/writes, no create:true, no removeEntry, no source data access.
+ * A failed archive can have a valid central directory: NEVER auto-delete it.
+ */
+const tempScan=$('tempScan'),tempResult=$('tempResult');
+if(tempScan&&tempResult){
+ const tempBytes=n=>n>=1024*1024*1024?(n/1024**3).toFixed(2)+' GiB':
+   n>=1024*1024?(n/1024**2).toFixed(1)+' MiB':
+   n>=1024?(n/1024).toFixed(1)+' KiB':n+' B';
+ const archiveFolder=/^backup-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+ tempScan.addEventListener('click',async()=>{
+  tempScan.disabled=true;tempResult.textContent='バックアップ専用の一時保存先を確認中（削除しません）';
+  try{
+   const storage=root.navigator?.storage;
+   if(typeof storage?.getDirectory!=='function')throw Error('この環境では一時保存領域を読み取れません');
+   let estimate=null;
+   try{estimate=await storage.estimate?.()||null;}catch{}
+   const localRoot=await storage.getDirectory();
+   let directory=null;
+   try{directory=await localRoot.getDirectoryHandle('sentlog-device-backup-temp-v1');}
+   catch(error){if(error?.name!=='NotFoundError')throw error;}
+   let found=0,total=0,uncertain=0,folders=0;
+   if(directory){
+    if(typeof directory.entries!=='function')throw Error('一時保存先の一覧取得に未対応です');
+    for await(const [name,entry] of directory.entries()){
+     if(!archiveFolder.test(name)||entry.kind!=='directory')continue;
+     if(++folders>500)throw Error('一時保存フォルダが多すぎるため、安全のため確認を停止しました');
+     try{
+      const item=await entry.getFileHandle('snapshot.zip');
+      const file=await item.getFile(); // Metadata only: do NOT read bytes.
+      if(!Number.isSafeInteger(file.size)||file.size<0)throw Error('ファイル容量の形式が不正です');
+      found++;total+=file.size;
+     }catch(error){if(error?.name!=='NotFoundError')uncertain++;}
+    }
+   }
+   const quota=Number.isFinite(estimate?.quota)?' / 保存上限の見積り '+tempBytes(estimate.quota):'';
+   const usage=Number.isFinite(estimate?.usage)?'ブラウザ保存使用量の見積り '+tempBytes(estimate.usage)+quota+'。':'ブラウザ保存使用量は未確認。';
+   const note=uncertain?' 読み取れない一時フォルダが '+uncertain+' 件あり、総量は確定できません。':'';
+   tempResult.textContent='バックアップ専用の一時ZIP：'+text(found)+' 件、合計 '+tempBytes(total)+'。'+note+'\n'+usage+
+    '\nこの結果はiPhone全体のシステムデータ量ではありません。元データ・作業用ZIPとも削除していません。';
+  }catch(error){tempResult.textContent='残存容量は未確認：'+String(error?.message||error)+'。元データは削除していません。';}
+  finally{tempScan.disabled=false;}
+ });
+}
 })(typeof globalThis!=='undefined'?globalThis:window);
