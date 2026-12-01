@@ -85,15 +85,15 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     const blob=fake(CHUNK+3);assert.equal(await context.window.SentlogBlobSha256.digest(blob),expected(blob.size));
   });
   await test('browser native reads abort on pagehide without accepting stale bytes; fresh offline hash remains valid',async()=>{
-    const reads=[],listeners=new Set();
+    const reads=[],listeners=new Set(),shows=new Set();
     class Reader{
       readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
       abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
       async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
     }
     const context=vm.createContext({window:{},console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
-      navigator:{onLine:false},addEventListener(name,fn){if(name==='pagehide')listeners.add(fn);},
-      removeEventListener(name,fn){if(name==='pagehide')listeners.delete(fn);}});
+      navigator:{onLine:false},addEventListener(name,fn){if(name==='pagehide')listeners.add(fn);if(name==='pageshow')shows.add(fn);},
+      removeEventListener(name,fn){if(name==='pagehide')listeners.delete(fn);if(name==='pageshow')shows.delete(fn);}});
     vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
     const hash=context.window.SentlogBlobSha256;
     const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
@@ -103,14 +103,21 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     for(const fn of [...listeners])fn();
     assert.equal(active.aborted,true);
     stale?.();await rejected;
+    // A teardown callback may call digest after pagehide has already fired.
+    // It must not start a native Blob read or accept any hash in that document.
+    await assert.rejects(hash.digest(new Blob(['late teardown'])),e=>e.name==='AbortError');
+    assert.equal(reads.length,1);
+    assert.equal(listeners.size,1,'only the shared document fence remains');
+    assert.equal(shows.size,1);
+    for(const fn of [...shows])fn();
     const fresh=hash.digest(new Blob(['offline after reload']));
     await (await waitRead(2)).complete();
     assert.equal(await fresh,native('offline after reload'));
     assert.equal(reads.length,2,'no cancelled queued or second-chunk read');
-    assert.equal(listeners.size,0);
+    assert.equal(listeners.size,1);
     const large=hash.digest(new Blob([pattern(0,CHUNK+1)]));
     await (await waitRead(3)).complete();await (await waitRead(4)).complete();
-    assert.equal(await large,expected(CHUNK+1));assert.equal(listeners.size,0);
+    assert.equal(await large,expected(CHUNK+1));assert.equal(listeners.size,1);assert.equal(shows.size,1);
   });
   console.log('PASS bounded Blob SHA-256:',passed,'groups; known vectors, boundaries, 100 MiB, serial reads, cancellation, offline browser');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});

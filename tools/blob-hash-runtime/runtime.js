@@ -11,6 +11,15 @@ if (!globalThis[queueKey]) {
   Object.defineProperty(globalThis, queueKey, { value: { tail: Promise.resolve() } });
 }
 const queue = globalThis[queueKey];
+// A pagehide listener attached by a job is too late for jobs created by
+// asynchronous teardown callbacks AFTER pagehide. Fence the whole document,
+// including new callers and repeated script loads, until a genuine pageshow.
+if (!queue.lifecycleInstalled) {
+  queue.lifecycleInstalled = true;
+  queue.pageHidden = false;
+  globalThis.addEventListener?.('pagehide', () => { queue.pageHidden = true; }, true);
+  globalThis.addEventListener?.('pageshow', () => { queue.pageHidden = false; }, true);
+}
 const hex = bytes => Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
 const failure = (code, message, name = 'Error') => Object.assign(new Error(message), { code, name });
 
@@ -26,7 +35,7 @@ export function digest(blob, options = {}) {
   let pageEnded = false;
   let cancelRead;
   function check() {
-    if (pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
+    if (queue.pageHidden || pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
     const result = validate();
     if (result && typeof result.then === 'function') Promise.resolve(result).catch(() => {});
     if (result === false || result && typeof result.then === 'function') {
