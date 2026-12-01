@@ -261,7 +261,7 @@ def run(engine):
                 context = browser.new_context(accept_downloads=True)
             page = context.new_page()
             # Force OPFS staging path; browsers otherwise prompt for a desktop file path.
-            page.add_init_script('window.showSaveFilePicker = undefined;')
+            page.add_init_script("window.showSaveFilePicker=undefined; Object.defineProperty(navigator,'serviceWorker',{value:undefined,configurable:true});")
             page.goto(url)
             page.evaluate(SEED)
             before = page.evaluate(READONLY)

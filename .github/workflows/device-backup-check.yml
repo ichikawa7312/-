@@ -7,6 +7,8 @@ on:
       - 'sentlog/device-backup.html'
       - 'tests/device-backup*.cjs'
       - 'tests/device_backup_ui.py'
+      - 'tests/device_backup_stream_ui.py'
+      - 'sentlog/device-backup-download/sw.js'
       - 'tools/verify_device_backup.py'
       - '.github/workflows/device-backup-check.yml'
   workflow_dispatch:
@@ -64,3 +66,5 @@ jobs:
         run: python -m pip install playwright==1.62.0
       - name: Native browser read-only archive and independent ZIP integrity check
         run: python tests/device_backup_ui.py --engine ${{ matrix.engine }}
+      - name: Verify one-click ZIP streaming beyond 24 MiB
+        run: python tests/device_backup_stream_ui.py ${{ matrix.engine }}

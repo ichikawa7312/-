@@ -8,6 +8,59 @@ let job=null,done=null,downloaded=false;
 const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),status=$('status'),details=$('details');
 const text=n=>new Intl.NumberFormat('ja-JP').format(n);
 const bytes=n=>Number.isFinite(n)?(n/1024/1024).toFixed(1)+' MiB':'未確認';
+const STREAM_BASE='./device-backup-download/';
+let scopedWorker=null;
+async function readyScopedWorker(){
+ if(!root.isSecureContext||!root.navigator?.serviceWorker)return null;
+ if(scopedWorker)return scopedWorker;
+ scopedWorker=(async()=>{
+  const registration=await root.navigator.serviceWorker.register(STREAM_BASE+'sw.js',
+   {scope:STREAM_BASE,updateViaCache:'none'});
+  if(registration.active)return registration.active;
+  return new Promise((resolve,reject)=>{
+   let finished=false;
+   const timer=setTimeout(()=>end(null),15000);
+   function end(worker){if(finished)return;finished=true;clearTimeout(timer);
+    worker?resolve(worker):reject(Error('ZIP保存用のブラウザー機能を起動できません')); }
+   const worker=registration.installing||registration.waiting;
+   if(!worker){end(null);return;}
+   worker.addEventListener('statechange',()=>{if(registration.active)end(registration.active);else if(worker.state==='redundant')end(null);});
+   if(registration.active)end(registration.active);
+  });
+ })().catch(()=>null);
+ return scopedWorker;
+}
+const swInit=readyScopedWorker();
+async function streamDownload(fileName){
+ const worker=await swInit;
+ if(!worker)return null;
+ const token=root.crypto?.randomUUID?.();
+ if(!token)throw Error('ダウンロードの識別番号を生成できません');
+ const control=new MessageChannel(),stream=new MessageChannel();
+ try{
+  const acknowledgement=new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>reject(Error('ZIP保存先の準備を確認できません')),10000);
+   control.port1.onmessage=event=>{clearTimeout(timer);
+    event.data?.type==='ready'?resolve():reject(Error('ZIP保存先の準備に失敗しました'));};
+   control.port1.start();
+  });
+  worker.postMessage({type:'sentlog-zip-open',token,filename:fileName},
+   [control.port2,stream.port1]);
+  await acknowledgement;
+  const link=doc.createElement('a');
+  link.href=STREAM_BASE+'receive.html?token='+encodeURIComponent(token);
+  // Do NOT set HTML 'download': Chromium/WebKit can bypass Service Worker
+  // fetch interception for download-attributed anchors. Content-Disposition
+  // on the streamed Response supplies the ZIP filename.
+  // A separate browsing context keeps the source page and worker alive.
+  link.target='_blank';link.rel='noopener';
+  link.style.display='none';
+  doc.body.append(link);link.click();link.remove();
+  return stream.port2;
+ }catch(error){stream.port2.close();throw error;}
+ finally{control.port1.close();}
+}
+
 function localSnapshot(){
  const list=[];let excluded=0;
  try{
@@ -44,7 +97,11 @@ function workerMessage(msg){
   const limited=data.method==='memory'?'（OPFS非対応のため24MiB以内の小容量バックアップ）':'';
   
   details.textContent='記録 '+text(data.records)+' 件、ファイル '+text(data.binaries)+' 件、ZIP '+bytes(data.archiveBytes)+'。'+found+'。'+limited+' 復元検証は未実施。';
-  if((data.method==='opfs'||data.method==='memory')&&data.file){
+  if(data.method==='stream'){
+   downloaded=true;
+   confirm.hidden=false;confirm.disabled=false;
+   status.textContent='1つのZIPデータをブラウザーへ送信しました。保存先にZIPが完成しているか確認してください。元データは変更していません。';
+  }else if((data.method==='opfs'||data.method==='memory')&&data.file){
    done.url=URL.createObjectURL(data.file);
    const safe=String($('device').value||'端末').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,40);
    save.download='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
@@ -68,17 +125,23 @@ async function begin(){
   // Read only the known functional keys; never include sessions or authentication tokens.
   if(!root.SentlogDeviceBackupCore)throw Error('救出機能が揃っていません');
   const snap=localSnapshot(),label=$('device').value;
-  let saveHandle=null;
+  let saveHandle=null,streamPort=null;
+  const safe=String(label||'端末').replace(/[<>:"/\\|?*\x00-\x1f]/g,'_').slice(0,40);
+  const filename='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
   if(typeof root.showSaveFilePicker==='function'){
-   try{saveHandle=await root.showSaveFilePicker({suggestedName:'セントログ_端末バックアップ.zip',types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
+   try{saveHandle=await root.showSaveFilePicker({suggestedName:filename,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
    catch(error){if(error?.name==='AbortError')return;throw error;}
+  }else{
+   // Prefer true download streaming over creating a second huge ZIP in OPFS.
+   streamPort=await streamDownload(filename);
   }
   cleanupUrl();start.disabled=true;stop.hidden=false;stop.disabled=false;details.textContent='';
   status.textContent='読み取りを開始します。';
   worker=new Worker('./device-backup-worker.js',{name:'sentlog-device-backup'});
   job={worker};worker.addEventListener('message',workerMessage);
   worker.onerror=()=>{if(job?.worker===worker){job=null;worker.terminate();failed('バックアップ用処理を実行できませんでした');}};
-  worker.postMessage({type:'start',deviceLabel:label,saveHandle,localStorage:snap.list,excludedLocalCount:snap.excluded});
+  worker.postMessage({type:'start',deviceLabel:label,saveHandle,streamPort,
+   localStorage:snap.list,excludedLocalCount:snap.excluded},streamPort?[streamPort]:[]);
  }catch(error){worker?.terminate();job=null;failed(error?.message||String(error));}
 }
 start.addEventListener('click',begin);
