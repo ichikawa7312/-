@@ -6,6 +6,7 @@
 const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
+const {inspectBatchReadback}=require('./iphone-scope-recovery-plan.cjs');
 const DB='sentlog-isolated-recovery-retry-v1',STORE='drafts';
 const canonical=v=>JSON.stringify(C.canonical(v));
 const hash=v=>createHash('sha256').update(v).digest('hex');
@@ -88,4 +89,17 @@ async function retainFrozenRequest({indexedDB,evidence,currentScope}){
 async function readFrozenRequest({indexedDB,currentScope}){
   return access(indexedDB,scope(currentScope),null);
 }
-module.exports={retainFrozenRequest,readFrozenRequest};
+// Readback must use the exact durable request, never a newly calculated draft.
+// Supplied evidence is synthetic/untrusted: no transport, send, ACK or deletion.
+async function inspectFrozenReadback({indexedDB,currentScope,reply,page}={}){
+  const now=scope(currentScope),row=await readFrozenRequest({indexedDB,currentScope:now});
+  need(row!==null,'RETRY_MISSING');
+  const checked=inspectBatchReadback({request:row.request,oldScope:row.oldScope,currentScope:now,reply,page});
+  need(checked.requestSha256===row.requestSha256,'RETRY_DIGEST');
+  const again=await readFrozenRequest({indexedDB,currentScope:now});
+  need(again!==null&&canonical(again)===canonical(row),'RETRY_CHANGED');
+  return {...checked,kind:'isolated-frozen-readback-v1',envelopeSha256:row.envelopeSha256,
+    observationSha256:row.observationSha256,frozenRequestObserved:true,
+    authenticatedTransportVerified:false,readyForReplay:false,ackAuthorized:false};
+}
+module.exports={retainFrozenRequest,readFrozenRequest,inspectFrozenReadback};

@@ -5,7 +5,7 @@ const {createHash}=require('node:crypto');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
 const {inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
-const {retainFrozenRequest,readFrozenRequest}=require('../tools/iphone-scope-recovery-retry.cjs');
+const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
 const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
 const key=JSON.stringify(Object.values(old)),dbName='sentlog-delta-v1',store='replicas';
 const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
@@ -130,6 +130,27 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  await assert.rejects(readFrozenRequest({...retryOptions,currentScope:{...now,deviceId:'third'}}),{code:'RETRY_SCOPE'});
  await assert.rejects(retainFrozenRequest({...retryOptions,evidence:{...batch,readyForReplay:true}}),{code:'RETRY_EVIDENCE'});
  assert.deepEqual(await read(both),stable);
+ // Reopen the durable request and verify a synthetic server receipt against
+ // that exact request. A new plan or a forged alternate cannot replace it.
+ const frozenTarget=frozen.request.plan_units[0].target;
+ const reply={status:'exact-retry',ack:{startSeq:1,endSeq:1,receipts:[{seq:1,duplicate:false}]}};
+ const page={...now,headSeq:1,hasMore:false,events:[{seq:1,event:frozenTarget}]};
+ const checked=await inspectFrozenReadback({...retryOptions,reply,page});
+ assert.equal(checked.requestSha256,frozen.requestSha256);
+ assert.equal(checked.envelopeSha256,frozen.envelopeSha256);
+ assert.equal(checked.frozenRequestObserved,true);
+ for(const flag of ['authenticatedTransportVerified','readyForReplay','ackAuthorized'])assert.equal(checked[flag],false);
+ const blank=new IDBFactory();
+ await assert.rejects(inspectFrozenReadback({indexedDB:blank,currentScope:now,reply,page}),{code:'RETRY_MISSING'});
+ assert.equal((await blank.databases()).length,0);
+ await assert.rejects(inspectFrozenReadback({...retryOptions,reply,page:{...page,events:[]}}),{code:'RECOVERY_READBACK_HISTORY'});
+ await assert.rejects(inspectFrozenReadback({...retryOptions,reply,page:{...page,events:[{seq:1,event:{...frozenTarget,eventId:'different'}}]}}),{code:'RECOVERY_READBACK_MISMATCH'});
+ await assert.rejects(inspectFrozenReadback({...retryOptions,currentScope:{...now,deviceId:'third'},reply,page}),{code:'RETRY_SCOPE'});
+ assert.deepEqual(await readFrozenRequest(retryOptions),frozen);
+ assert.deepEqual(await read(both),stable);
+ assert.equal((await fixture(both).evidence()).retainedWal.sha256,batch.retainedWal.sha256);
+ assert.equal((await fixture(both).evidence()).cameraOriginalStore.sha256,batch.cameraOriginalStore.sha256);
+ console.log('PASS frozen request readback after reopen; incomplete/foreign evidence rejected; replica, WAL, originals and retry row retained');
  const accepted=fixture(both);accepted.setHistory([{seq:1,event}]);
  const acceptedBatch=await accepted.batch();
  assert.equal(acceptedBatch.batchEvidence.draft.reason,'nothing-to-replay');
