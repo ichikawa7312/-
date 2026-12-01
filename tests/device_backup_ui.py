@@ -6,6 +6,7 @@ The test inspects actual ZIP contents using Python's independent zipfile reader.
 import argparse
 import hashlib
 import json
+import sys
 import tempfile
 import threading
 import zipfile
@@ -144,7 +145,9 @@ def run(engine):
             browser = None
             if engine == 'webkit':
                 context = p.webkit.launch_persistent_context(
-                    user_data_dir=profile.name, headless=True, accept_downloads=True)
+                    user_data_dir=profile.name, headless=True, accept_downloads=True,
+                    args=['--features=StorageAPI,StorageAPIEstimate,FileSystem,AccessHandle']
+                    if sys.platform == 'linux' else [])
             else:
                 browser = p.chromium.launch(headless=True)
                 context = browser.new_context(accept_downloads=True)
