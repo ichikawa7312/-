@@ -162,7 +162,7 @@ def run(engine):
             # Also verify the independent, human-readable comment rescue.
             page.goto(url.replace('/device-backup.html','/comment-rescue.html'))
             page.locator('#scan').click()
-            page.locator('#csv').wait_for(state='enabled',timeout=20000)
+            page.wait_for_function("() => !document.querySelector('#csv').disabled",timeout=20000)
             with page.expect_download(timeout=15000) as csv_info:
                 page.locator('#csv').click()
             with page.expect_download(timeout=15000) as json_info:
