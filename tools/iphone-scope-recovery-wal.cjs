@@ -58,7 +58,7 @@ async function snapshot(factory,old,localProjectId,check){
     check();
     const captured=await new Promise((resolve,reject)=>{
       const tx=db.transaction([JOURNAL,CONTROL,FILES],'readonly');
-      const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set();
+      const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set(),sharedPhotos=[];
       let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
       let pendingProjectIntents=0,ambiguousPendingIntents=0;
       const fail=e=>{error=e;try{tx.abort();}catch{}};
@@ -80,7 +80,10 @@ async function snapshot(factory,old,localProjectId,check){
             if(value instanceof Blob){originalBlobRows++;originalBlobBytes+=value.size;}
             else originalOtherRows++;
           }
-          add(FILES,item.key,value);item.continue();
+          add(FILES,item.key,value);
+          if(typeof item.key==='string'&&item.key.startsWith('photo:')&&value instanceof Blob)
+            sharedPhotos.push({key:item.key,size:value.size,blobIndex:blobs.length-1});
+          item.continue();
         }catch(e){fail(e);}};
       }
       const a=control.openCursor();
@@ -122,11 +125,11 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
     });
-    const h=createHash('sha256');
+    const h=createHash('sha256'),blobHashes=[];
     for(const row of captured.rows){check();h.update(JSON.stringify(row)+'\n');}
     for(let i=0;i<captured.blobs.length;i++){
       const blob=captured.blobs[i],b=createHash('sha256');
@@ -135,10 +138,11 @@ async function snapshot(factory,old,localProjectId,check){
         need(bytes.byteLength===end-start,'WAL_READ','Incomplete retained byte read');
         b.update(Buffer.from(bytes));
       }
-      h.update(JSON.stringify([i,b.digest('hex')])+'\n');
+      const digest=b.digest('hex');blobHashes.push(digest);
+      h.update(JSON.stringify([i,digest])+'\n');
     }
     check();
-    return {sha256:h.digest('hex'),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
+    return {sha256:h.digest('hex'),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
       pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents:captured.ambiguousPendingIntents,
       originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
       rows:captured.budget.rows,blobBytes:captured.budget.blob,
@@ -195,7 +199,7 @@ async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal
           need(valid(key)&&++budget.rows<=limits.rows,'ORIGINAL_FORMAT','Invalid or excessive original rows');
           if(store==='photos')photos.set(key,value instanceof Blob?value.size:null);
           else meta.set(key,{valid:value?.key===key&&valid(value.drawingId)&&valid(value.photoId)&&
-            key===value.drawingId+':'+value.photoId&&Number.isSafeInteger(value.size)&&value.size>=0,size:value?.size});
+            key===value.drawingId+':'+value.photoId&&Number.isSafeInteger(value.size)&&value.size>=0,size:value?.size,drawingId:value?.drawingId,photoId:value?.photoId,projectId:value?.projectId});
           rows.push([store,capture(key,budget,blobs),capture(value,budget,blobs)]);
           item.continue();
         }catch(e){error=e;try{tx.abort();}catch{}}};
@@ -216,15 +220,17 @@ async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal
       }
       h.update(JSON.stringify([i,b.digest('hex')])+'\n');
     }
-    let unmatched=0,paired=0;
+    let unmatched=0,paired=0;const pairedPhotoInventory=[];
     for(const key of new Set([...captured.photos.keys(),...captured.meta.keys()])){
       const row=captured.meta.get(key),size=captured.photos.get(key);
-      if(row?.valid&&Number.isSafeInteger(size)&&size>0&&row.size===size)paired++;
+      if(row?.valid&&Number.isSafeInteger(size)&&size>0&&row.size===size){
+        paired++;pairedPhotoInventory.push({key,drawingId:row.drawingId,photoId:row.photoId,projectId:row.projectId??null,size});
+      }
       else unmatched++;
     }
     check();
     return {present:true,sha256:h.digest('hex'),photoRows:captured.photos.size,metadataRows:captured.meta.size,
-      pairedRows:paired,unmatchedRows:unmatched,blobBytes:captured.budget.blob,originalFilesVerified:false};
+      pairedRows:paired,unmatchedRows:unmatched,pairedPhotoInventory,blobBytes:captured.budget.blob,originalFilesVerified:false};
   }finally{db.close();}
 }
 module.exports={inspectRetainedWal,inspectOriginalStore};

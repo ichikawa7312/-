@@ -93,6 +93,42 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
  await writeWal(otherProject,'ABC',true,{ackedSeq:0,projectIds:['unrelated']});
  assert.equal((await fixture(otherProject).batch()).batchEvidence.draft.reason,null);
  console.log('PASS unresolved project/ambiguous WAL and outstanding claim withhold entire draft; unrelated identified intent retained');
+ // An unrelated camera original does not cover a proposed photo revision.
+ const photoEvent=(photoId,sha256)=>D.diffRecord(null,C.upgrade({id:'r',memo:'pending photo',
+   photos:[{id:photoId,name:'photo.jpg',size:3,sha256}]}),{eventId:'photo-e',projectId:old.projectId,deviceId:old.deviceId,drawingId:'d'});
+ const abc=createHash('sha256').update('ABC').digest('hex');
+ for(const [mode,id,sha,originalId,expected] of [
+   ['missing shared','different',abc,'different','photo-reference-unverified'],
+   ['missing original','p',abc,null,'photo-reference-unverified'],
+   ['unrelated original','p',abc,'different','photo-reference-unverified'],
+   ['wrong bytes','p','f'.repeat(64),'p','photo-reference-unverified'],
+   ['matching bytes and association','p',abc,'p',null],
+ ]){
+   const f=new IDBFactory(),e=photoEvent(id,sha),state={...stable.state,records:{[D.keyOf('d','r')]:e.record},outbox:[e]};
+   const envelope={...stable,state,provenance:{...stable.provenance,initialStateSha256:hash(state)}};
+   await write(f,envelope,true);await writeWal(f,'ABC',true);
+   if(originalId)await writeOriginal(f,'CAMERA',true,'d:'+originalId);
+   const report=await fixture(f).batch();
+   assert.equal(report.batchEvidence.draft.reason,expected,mode);
+   assert.equal(report.photoReferences.requiredRevisions,1,mode);
+   assert.equal(report.photoReferences.missingShared,mode==='missing shared'?1:0,mode);
+   assert.equal(report.photoReferences.missingOriginal,mode==='missing original'||mode==='unrelated original'?1:0,mode);
+   assert.equal(report.photoReferences.metadataMismatch,mode==='wrong bytes'?1:0,mode);
+   assert.equal(report.photoReferences.coverageVerified,false);
+   assert.equal(report.readyForReplay,false);
+   if(expected){
+     assert.equal(report.batchEvidence.draft.request,null);
+     await assert.rejects(retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report}),{code:'RETRY_EVIDENCE'});
+     assert.equal((await f.databases()).some(x=>x.name==='sentlog-isolated-recovery-retry-v1'),false);
+   }else{
+     const retained=await retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report});
+     assert.equal(retained.authorized,false);
+   }
+   assert.deepEqual(await read(f),envelope);
+   assert.equal((await fixture(f).evidence()).retainedWal.sha256,report.retainedWal.sha256);
+   assert.equal((await fixture(f).evidence()).cameraOriginalStore.sha256,report.cameraOriginalStore.sha256);
+ }
+ console.log('PASS proposed photo revisions require matching shared bytes and paired project camera original; no send authorization');
  // A logout/login may restore identical account/device/project strings.
  // Reject that ABA across the receipt scan or final server recheck.
  assert.equal(batch.observedAuthGeneration,0);
@@ -137,6 +173,7 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    e=>{e.retainedWal.ambiguousPendingIntents=1;},
    e=>{e.retainedWal.claimId='claim:1';},
    e=>{e.cameraOriginalStore.sha256='f'.repeat(64);},
+   e=>{e.photoReferences.sha256='f'.repeat(64);},
    e=>{e.disk.historySha256='f'.repeat(64);},
    e=>{e.disk.oldReplicaSha256='f'.repeat(64);},
    e=>{e.targetReplica={present:true,sha256:'f'.repeat(64),pendingUnits:0,blockedUnits:0};},

@@ -42,11 +42,13 @@ function freeze(evidence,current){
     observationSha256,baselineSha256,requestSha256,envelopeSha256:hash(canonical([old,now,observationSha256,baselineSha256,requestSha256])),request},current);
   // Reject a valid but substituted batch with a stale observation hash.
   // This checks internal consistency, not authentication or send permission.
-  const disk=evidence.disk,wal=evidence.retainedWal,originals=evidence.cameraOriginalStore,target=evidence.targetReplica;
+  const disk=evidence.disk,wal=evidence.retainedWal,originals=evidence.cameraOriginalStore,target=evidence.targetReplica,photos=evidence.photoReferences;
   need(b.kind==='isolated-disk-batch-evidence-v1'&&valid(evidence.localProjectId)&&
     Number.isSafeInteger(evidence.observedAuthGeneration)&&evidence.observedAuthGeneration>=0&&
     hex(disk.oldReplicaSha256)&&hex(disk.historySha256)&&hex(wal?.sha256)&&
     wal.pendingProjectIntents===0&&wal.ambiguousPendingIntents===0&&wal.claimId===null&&
+    Number.isSafeInteger(photos?.requiredRevisions)&&photos.requiredRevisions>=0&&hex(photos.sha256)&&
+    photos.missingShared===0&&photos.missingOriginal===0&&photos.metadataMismatch===0&&photos.coverageVerified===false&&
     (originals?.present===false?originals.sha256===null:
       originals?.present===true&&hex(originals.sha256)&&originals.unmatchedRows===0)&&
     (target?.present===false?target.sha256===undefined:
@@ -55,7 +57,7 @@ function freeze(evidence,current){
   const expected=hash(canonical([old,now,evidence.baselineId,evidence.localProjectId,
     evidence.observedAuthGeneration,disk.oldReplicaSha256,target.sha256??null,wal.sha256,
     originals.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-    [wal.pendingProjectIntents,wal.ambiguousPendingIntents,wal.claimId],d]));
+    [wal.pendingProjectIntents,wal.ambiguousPendingIntents,wal.claimId],photos,d]));
   need(expected===observationSha256,'RETRY_OBSERVATION');
   return row;
 }

@@ -141,6 +141,38 @@ function compareReplicas(source,target){
     reviewRequired:!!(eventIdOverlaps||groupIdOverlaps||pendingRecordOverlaps||conflictingRecords||invalidMerges||(b.blockedOutbox||[]).length),
     mergeAuthorized:false};
 }
+// A stable file-store hash does not prove that the particular photo
+// referenced by an unsent revision exists. Match the shared bytes and
+// separately paired camera original, including history/deletion revisions.
+// Unknown server-only and legacy associations need separate evidence.
+function inspectBatchPhotoReferences(draft,wal,originals,localProjectId){
+  const shared=new Map((wal.sharedPhotoInventory||[]).map(row=>[row.key,row]));
+  const camera=new Map((originals.pairedPhotoInventory||[]).map(row=>[row.key,row]));
+  const rows=[];let missingShared=0,missingOriginal=0,metadataMismatch=0;
+  for(const {source} of draft?.request?.plan_units||[]){
+    for(const event of D.eventsOf(source)){
+      const photos=event.kind==='create'?event.record.collab.photos:event.patch.photos;
+      for(const [photoId,entry] of Object.entries(photos)){
+        for(const rev of entry.revisions){
+          const photo=rev.value,key=event.drawingId+':'+photoId,copy=shared.get('photo:'+key),original=camera.get(key);
+          const noShared=!copy||copy.size<=0;
+          const noOriginal=!original||original.drawingId!==event.drawingId||
+            original.photoId!==photoId||original.projectId!==localProjectId;
+          const bad=!!copy&&((photo.sha256!=null&&photo.sha256!==''&&
+            (typeof photo.sha256!=='string'||!digest(photo.sha256.toLowerCase())||photo.sha256.toLowerCase()!==copy.sha256))||
+            [photo.size,photo.byte_size].some(size=>size!=null&&size!==''&&
+              (!Number.isSafeInteger(Number(size))||Number(size)<0||(Number(size)>0&&Number(size)!==copy.size))));
+          if(noShared)missingShared++;if(noOriginal)missingOriginal++;if(bad)metadataMismatch++;
+          rows.push([event.eventId,event.drawingId,photoId,rev.id,noShared,noOriginal,bad,
+            copy?.sha256??null,copy?.size??null,original?.size??null]);
+          need(rows.length<=200000,'RECOVERY_LIMIT','Photo reference inspection exceeds budget');
+        }
+      }
+    }
+  }
+  return {requiredRevisions:rows.length,missingShared,missingOriginal,metadataMismatch,
+    sha256:hash(canon(rows)),coverageVerified:false};
+}
 // Read-only cross-store evidence bracket. Each individual scanner checks
 // its own stable snapshot; this coordinator detects intervening committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
@@ -197,9 +229,11 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is ahead of authenticated head');
   const targetPending=targetAfter!==null&&(targetAfter.envelope.state.outbox.length>0||
     (targetAfter.envelope.state.blockedOutbox||[]).length>0);
+  const photoReferences=inspectBatchPhotoReferences(batchDraft,after,originalsAfter,localProjectId);
   const reason=replicaComparison?.reviewRequired?'target-review-required':targetPending?'target-pending-order-unverified':
     originalsAfter.unmatchedRows>0?'original-association-unverified':
-    after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0?'wal-projection-unverified':null;
+    after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0?'wal-projection-unverified':
+    photoReferences.missingShared||photoReferences.missingOriginal||photoReferences.metadataMismatch?'photo-reference-unverified':null;
   const exposedDraft=reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft;
   // A fingerprint binds the experiment to the observations, not to a lock.
   // It cannot prove physical ownership, complete WAL/file coverage or authorize a sender.
@@ -207,12 +241,12 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
     observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],exposedDraft])),
+      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,exposedDraft])),
     draft:exposedDraft
   }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
     ...(batchEvidence?{batchEvidence}:{}),
-    oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,crossStoreObservationsMatched:true,
+    oldScope:old,currentScope:current,disk,retainedWal:after,cameraOriginalStore:originalsAfter,photoReferences,crossStoreObservationsMatched:true,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
