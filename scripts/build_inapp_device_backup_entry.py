@@ -1,0 +1,61 @@
+"""Final release-only attachment of the read-only ZIP entry to the PWA.
+
+Runs AFTER all canonical Sentlog builders; never changes original source
+hashes, user databases, login, synchronization, or application behavior.
+"""
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / 'sentlog'
+SW = APP / 'sw.js'
+INDEX = APP / 'index.html'
+
+ASSETS = (
+    'device-backup.html',
+    'device-backup-core.js',
+    'device-backup-ui.js',
+    'device-backup-worker.js',
+    'device-backup-download/sw.js',
+    'original-photo-zip.js',
+    'blob-sha256.js',
+)
+for name in ASSETS:
+    if not (APP / name).is_file():
+        raise RuntimeError('Read-only backup resource absent: ' + name)
+
+worker = SW.read_text(encoding='utf-8')
+needle = 'const FILES=['
+if worker.count(needle) != 1:
+    raise RuntimeError('PWA offline static file registration changed')
+if any("'" + name + "'" in worker for name in ASSETS):
+    raise RuntimeError('Duplicate PWA ZIP backup assets: build already applied')
+worker = worker.replace(
+    needle, needle + ','.join("'" + name + "'" for name in ASSETS) + ',',
+    1,
+)
+
+index = INDEX.read_text(encoding='utf-8')
+end = 'document.body.append(box)}})();'
+if index.count(end) != 1 or 'sentlogInAppRescueLink' in index:
+    raise RuntimeError('Unexpected PWA startup fallback boundary')
+fallback = (
+    'document.body.append(box);'
+    "const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent||'');"
+    "const standalone=!!navigator.standalone||!!window.matchMedia?.('(display-mode: standalone)').matches;"
+    'if(!ios||standalone){'
+    "const zip=document.createElement('a');"
+    "zip.id='sentlogInAppRescueLink';"
+    "zip.href='./device-backup.html';zip.target='_self';"
+    "zip.textContent='この端末の保存済みデータをZIPで保全';"
+    "zip.style.cssText='display:block;margin-top:16px;padding:12px;border-radius:8px;background:#0f5a7d;color:white;text-decoration:none;';"
+    'box.append(zip);'
+    '}'
+    '}})();'
+)
+index = index.replace(end, fallback, 1)
+SW.write_text(worker, encoding='utf-8')
+INDEX.write_text(index, encoding='utf-8')
+subprocess.run(['node', '--check', str(SW)], cwd=ROOT, check=True)
+assert 'id="sentlogDeviceOneZipLink"' in (APP/'app-settings.js').read_text(encoding='utf-8')
+print('PASS: backup entry attached only after verified canonical build, all 7 offline resources cached')
