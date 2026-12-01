@@ -138,8 +138,16 @@ def run(engine):
     url = f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
     try:
         with sync_playwright() as p:
-            browser = getattr(p, engine).launch(headless=True)
-            context = browser.new_context(accept_downloads=True)
+            # WebKit ephemeral contexts may disable OPFS; model the installed PWA's
+            # persistent storage without reusing any real profile.
+            profile = tempfile.TemporaryDirectory() if engine == 'webkit' else None
+            browser = None
+            if engine == 'webkit':
+                context = p.webkit.launch_persistent_context(
+                    user_data_dir=profile.name, headless=True, accept_downloads=True)
+            else:
+                browser = p.chromium.launch(headless=True)
+                context = browser.new_context(accept_downloads=True)
             page = context.new_page()
             # Force OPFS staging path; browsers otherwise prompt for a desktop file path.
             page.add_init_script('window.showSaveFilePicker = undefined;')
@@ -165,7 +173,10 @@ def run(engine):
             page.locator('#confirm').click()
             page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
             context.close()
-            browser.close()
+            if browser:
+                browser.close()
+            if profile:
+                profile.cleanup()
             return summary
     finally:
         server.shutdown()
