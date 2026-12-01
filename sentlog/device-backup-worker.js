@@ -230,6 +230,27 @@ async function cleanupFailedAttempt(sink,error){
   throw fault(String(error?.message||error)+'。今回の作業用ZIPを整理できませんでした。元データには触れていません。再実行すると空き容量をさらに消費する可能性があります。','BACKUP_STAGING_CLEANUP');
  }
 }
+// localStorage is window-only. Ask the source UI to re-read its allowlisted
+// keys before finalizing; an absent/unresponsive UI must not certify the ZIP.
+async function verifyLocalSnapshot(job){
+ check(job);
+ const signal=job.cancel.signal;
+ let timer,abort;
+ try{
+  await new Promise((resolve,reject)=>{
+   abort=()=>reject(fault('バックアップを中止しました','BACKUP_CANCELLED'));
+   job.localCheck=stable=>stable===true?resolve():reject(fault(
+    '書き出し中に端末のローカル保存記録が変更されたか、再照合できませんでした。ZIPは無効です','SOURCE_CHANGED'));
+   signal.addEventListener('abort',abort,{once:true});
+   timer=setTimeout(()=>reject(fault('端末のローカル保存記録を再照合できません。ZIPは無効です','BACKUP_LOCAL_TIMEOUT')),15000);
+   if(signal.aborted){abort();return;}
+   self.postMessage({type:'local-check'});
+  });
+ }finally{
+  clearTimeout(timer);signal.removeEventListener('abort',abort);job.localCheck=null;
+ }
+ check(job);
+}
 async function makeArchive(job,options){
  const started=new Date().toISOString(),discovered=await listNames();
  // The fallback list is incomplete on older Safari. This limitation is explicit in manifest.
@@ -360,6 +381,8 @@ async function makeArchive(job,options){
     note:'一覧の見やすさのための出力。元情報はdatabases/以下のJSONに保存。'};
   const readme='セントログ 端末記録の救出（試作）\n元データを削除していません。端末の初期化・再インストールは禁止。\n認証情報・ブラウザーキャッシュ・OPFS一時ファイル・未保存メモリは含まれません。\nZIPは端末ごとに別名で保存し、復元検証まで原本端末を保持してください。\n';
   await writer.add({path:'必ず読んでください.txt',blob:new Blob([readme],{type:'text/plain;charset=utf-8'})});
+  await verifyLocalSnapshot(job);
+  manifest.localStorage.valuesStableOnSecondRead=true;
   const manifestData=textBlob(JSON.stringify(manifest,null,2));
   const manifestSha256=await hash.digest(manifestData,{signal:job.cancel.signal,validate:()=>{check(job);}});
   await writer.add({path:'manifest.json',blob:manifestData});
@@ -380,6 +403,7 @@ async function makeArchive(job,options){
 self.onmessage=async e=>{
  const data=e.data||{};
  if(data.type==='stop'){current?.cancel.abort();return;}
+ if(data.type==='local-check-result'){current?.localCheck?.(data.stable);return;}
  if(data.type==='remove'){
   if(current)return;
   try{await removeStaging(completed);completed=null;self.postMessage({type:'removed'});}

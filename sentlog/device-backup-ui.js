@@ -84,6 +84,10 @@ function localSnapshot(){
  }catch(error){throw Error('ローカル保存領域を読み取れません：'+error.message);}
  return {list,excluded};
 }
+function sameLocalSnapshot(before,after){
+ const sorted=items=>items.slice().sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0);
+ return JSON.stringify(sorted(before.list))===JSON.stringify(sorted(after.list));
+}
 function cleanupUrl(){
  if(done?.url)URL.revokeObjectURL(done.url);
  done=null;downloaded=false;save.hidden=true;confirm.hidden=true;save.removeAttribute('href');
@@ -95,7 +99,13 @@ function failed(message){
 function workerMessage(msg){
  if((job?.worker||done?.worker)!==msg.currentTarget)return;
  const data=msg.data||{};
- if(data.type==='progress'){
+ if(data.type==='local-check'){
+  if(!job)return;
+  let stable=false;
+  try{stable=sameLocalSnapshot(job.snap,localSnapshot());}catch{}
+  job.worker.postMessage({type:'local-check-result',stable});
+ }
+ else if(data.type==='progress'){
   status.textContent=data.stage+'\n記録 '+text(data.records||0)+' 件、ファイル '+text(data.binaries||0)+' 件、データ '+bytes(data.bytes||0);
  }
  else if(data.type==='failed'){
@@ -158,7 +168,7 @@ async function begin(){
   cleanupUrl();start.disabled=true;stop.hidden=false;stop.disabled=false;details.textContent='';
   status.textContent=ios?'iPhone/iPadの保存領域から1つのZIPを準備しています。完成後、ZIPの保存を確認してください。':'読み取りを開始します。';
   worker=new Worker('./device-backup-worker.js',{name:'sentlog-device-backup'});
-  job={worker};worker.addEventListener('message',workerMessage);
+  job={worker,snap};worker.addEventListener('message',workerMessage);
   worker.onerror=()=>{if(job?.worker===worker){job=null;worker.terminate();failed('バックアップ用処理を実行できませんでした');}};
   worker.postMessage({type:'start',deviceLabel:label,saveHandle,streamPort,
    localStorage:snap.list,excludedLocalCount:snap.excluded},streamPort?[streamPort]:[]);

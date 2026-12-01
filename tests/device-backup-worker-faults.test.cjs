@@ -115,3 +115,19 @@ test('final cross-store pass detects edits to an earlier store and newly present
  x.context.listNames=async()=>({names:[...discovery.names,'sentlog-new-db'],complete:true});
  await assert.rejects(x.context.verifyExportSources(x.job,discovery,plans),{code:'SOURCE_CHANGED'});
 });
+
+test('final localStorage verification fails closed on changed values or cancellation',async()=>{
+ const x=setup();
+ let pending=x.context.verifyLocalSnapshot(x.job);
+ assert.equal(x.messages.at(-1).type,'local-check');
+ x.job.localCheck(true);
+ await pending;
+ assert.equal(x.job.localCheck,null);
+ pending=x.context.verifyLocalSnapshot(x.job);
+ x.job.localCheck(false);
+ await assert.rejects(pending,{code:'SOURCE_CHANGED'});
+ pending=x.context.verifyLocalSnapshot(x.job);
+ x.job.cancel.abort();
+ await assert.rejects(pending,{code:'BACKUP_CANCELLED'});
+ assert.equal(x.job.localCheck,null);
+});

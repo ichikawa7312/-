@@ -105,6 +105,7 @@ def check_zip(path):
         assert databases['sentlog-original-photos-v1']['present']
         assert manifest['schemaCaptured'] is True
         assert manifest['crossDatabaseAtomic'] is False
+        assert manifest['localStorage']['valuesStableOnSecondRead'] is True
         assert all(s['valuesStableOnSecondRead'] is True and s['keysStable'] is True
                    for db in manifest['databases'] for s in db.get('stores',[]))
         metadata = next(s for s in databases['sentlog-original-photos-v1']['stores'] if s['name']=='meta')['schema']
@@ -339,6 +340,24 @@ def run(engine):
             page.once('dialog', lambda dialog: dialog.accept())
             page.locator('#confirm').click()
             page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
+            # Inject an actual localStorage mutation immediately before the
+            # final re-read, without touching the worker or the source IDB.
+            page.evaluate("""() => {
+                const Native=window.Worker;
+                window.Worker=new Proxy(Native,{construct(target,args){
+                    const worker=Reflect.construct(target,args);
+                    worker.addEventListener('message',event=>{
+                        if(event.data?.type==='local-check')
+                            localStorage.setItem('sentlogCloudDeviceV1','PRIVATE_DEVICE_CHANGED');
+                    });
+                    return worker;
+                }});
+            }""")
+            page.locator('#start').click()
+            page.locator('#status').filter(has_text='ZIPは無効です').wait_for(timeout=45000)
+            assert page.locator('#download').is_hidden()
+            assert page.evaluate("localStorage.getItem('sentlogCloudDeviceV1')") == 'PRIVATE_DEVICE_CHANGED'
+            assert page.evaluate(READONLY)==before
             if engine == 'webkit':
                 # This engine lacks OPFS in Linux CI. Explicitly prove that the
                 # 24 MiB bounded fallback refuses large payloads without erasure.
