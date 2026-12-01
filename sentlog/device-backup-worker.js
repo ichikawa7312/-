@@ -136,6 +136,37 @@ async function makeArchive(job,options){
    return {path:out.path,size:out.size,sha256,crc32:out.crc32};
   }
   const textBlob=text=>new Blob([text],{type:'application/json;charset=utf-8'});
+  // Attach a human-readable comment inventory to the SAME one-file ZIP.
+  // Keep all original shapes in the raw per-record JSON; these rows are
+  // convenience output only and never a substitute for the raw state.
+  let commentWorkspace=null;const commentDrawings=new Map();
+  const readCommentSource=(dbName,storeName,key,value)=>{
+   if(dbName!=='surveyFieldNoteDB'||storeName!=='files'||
+      typeof key!=='string'||typeof value!=='string')return;
+   try{
+    if(key==='__sentlog_record__:surveyFieldNoteWorkspaceV1'){
+      const w=JSON.parse(value);if(Array.isArray(w?.projects))commentWorkspace=w;
+    }else if(key.startsWith('__sentlog_record__:surveyFieldNoteDrawingV1:')){
+      const d=JSON.parse(value);
+      if(Array.isArray(d?.shapes))commentDrawings.set(key.slice('__sentlog_record__:surveyFieldNoteDrawingV1:'.length),d);
+    }
+   }catch{ /* Preserve the raw data unchanged, even if preview is malformed. */ }
+  };
+  const csvCell=value=>{
+   let v=value===undefined||value===null?'':String(value);
+   // Guard spreadsheet formula injection, including leading whitespace.
+   if(/^\s*[=+@\-]/.test(v))v="'"+v;
+   return '"'+v.replace(/"/g,'""')+'"';
+  };
+  const shapeComment=shape=>{
+   const keys=['comment','comments','memo','note','notes','description','text','remarks','remark','detail','label'];
+   const all=[];
+   for(const key of keys)if(shape&&Object.prototype.hasOwnProperty.call(shape,key)){
+    const v=shape[key];
+    if(v!==null&&v!==undefined)all.push(key+': '+(typeof v==='object'?JSON.stringify(v):String(v)));
+   }
+   return all.join(' / ');
+  };
   for(let di=0;di<discovered.names.length;di++){
    check(job);const name=discovered.names[di],db=await existingDb(name);
    if(!db){manifest.databases.push({name,present:false});continue;}
@@ -150,6 +181,7 @@ async function makeArchive(job,options){
       check(job);const key=keys[n],value=await readValue(db,storeName,key),stem=base+'/item-'+String(n+1).padStart(7,'0');
       let file=0;
       const toBinary=blob=>blobEntry(blob,stem+'-binary-'+String(++file).padStart(3,'0')+'.bin');
+      readCommentSource(name,storeName,key,value);
       const encodedKey=await codec.encode(key,toBinary),encodedValue=await codec.encode(value,toBinary);
       const json=JSON.stringify({key:encodedKey,value:encodedValue});
       const digest=await hash.digest(textBlob(json),{signal:job.cancel.signal,validate:()=>{check(job);}});
@@ -186,6 +218,34 @@ async function makeArchive(job,options){
    manifest.localStorage.sha256=await hash.digest(textBlob(text),{signal:job.cancel.signal,validate:()=>{check(job);}});
    manifest.localStorage.path=output.path;
   }
+  // One ZIP including both machine-readable originals and Excel-compatible comments.
+  const refs=new Map();
+  for(const project of commentWorkspace?.projects||[]){
+   for(const drawing of project.drawings||[])
+    refs.set(drawing.id,{projectId:project.id||'',projectName:project.name||'',
+                         drawingName:drawing.name||''});
+  }
+  const csvHead=['案件名','案件ID','図面名','図面ID','順番','記録ID','損傷名称（参考）','コメント候補（参考）','ひび割れ幅候補（参考）','記録全文JSON'];
+  const csvRows=[csvHead.map(csvCell).join(',')];let totalComments=0;
+  for(const [drawingId,state] of commentDrawings){
+   const ref=refs.get(drawingId)||{};
+   let i=0;
+   for(const shape of state.shapes){
+    ++i;
+    csvRows.push([
+     ref.projectName||'',ref.projectId||'',ref.drawingName||'',drawingId,i,
+     shape?.id||'',shape?.name||shape?.damageName||shape?.type||'',
+     shapeComment(shape),shape?.crackWidth??shape?.width??'',JSON.stringify(shape)
+    ].map(csvCell).join(','));
+    totalComments++;
+   }
+  }
+  const commentCSV=new Blob(['\uFEFF',csvRows.join('\r\n'),'\r\n'],
+    {type:'text/csv;charset=utf-8'});
+  const csvRef=await writer.add({path:'コメント・損傷一覧.csv',blob:commentCSV});
+  manifest.commentsCSV={path:csvRef.path,rows:totalComments,
+    sha256:await hash.digest(commentCSV,{signal:job.cancel.signal,validate:()=>{check(job);}}),
+    note:'一覧の見やすさのための出力。元情報はdatabases/以下のJSONに保存。'};
   const readme='セントログ 端末記録の救出（試作）\n元データを削除していません。端末の初期化・再インストールは禁止。\n認証情報・ブラウザーキャッシュ・OPFS一時ファイル・未保存メモリは含まれません。\nZIPは端末ごとに別名で保存し、復元検証まで原本端末を保持してください。\n';
   await writer.add({path:'必ず読んでください.txt',blob:new Blob([readme],{type:'text/plain;charset=utf-8'})});
   const manifestData=textBlob(JSON.stringify(manifest,null,2));
