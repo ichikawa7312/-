@@ -7,7 +7,7 @@ const path=require('node:path');
 const codec=require('../sentlog/device-backup-core.js');
 const hash=require('../sentlog/blob-sha256.js');
 const source=fs.readFileSync(path.join(__dirname,'../sentlog/device-backup-worker.js'),'utf8');
-function setup({failOpen=false,failRemove=false,shortWrite=false,quota=false}={}){
+function setup({failOpen=false,failRemove=false,shortWrite=false,quota=false,estimate=null}={}){
  const calls=[],messages=[];
  const writer={write(b){return shortWrite?b.length+1:b.length;},flush(){},close(){calls.push('close');}};
  const file={async createSyncAccessHandle(){if(failOpen)throw Error('simulated access handle failure');return writer;}};
@@ -16,7 +16,7 @@ function setup({failOpen=false,failRemove=false,shortWrite=false,quota=false}={}
   async removeEntry(name,options){calls.push(['remove',name,options.recursive]);if(failRemove)throw Error('simulated locked file');}};
  const root={async getDirectoryHandle(name,options){calls.push(['namespace',name,options.create]);return dir;}};
  const context=vm.createContext({self:{postMessage:m=>messages.push(m),SentlogDeviceBackupCore:codec,SentlogBlobSha256:hash},importScripts(){},
-  navigator:{storage:{getDirectory:async()=>root,estimate:async()=>({quota:1024**3,usage:quota?1024**3:0})}},
+  navigator:{storage:{getDirectory:async()=>root,estimate:estimate|| (async()=>({quota:1024**3,usage:quota?1024**3:0}))}},
   crypto:{randomUUID:()=> 'synthetic-attempt'},AbortController,Blob,Uint8Array,setTimeout,clearTimeout});
  vm.runInContext(source,context);
  return {context,calls,messages,job:{cancel:new AbortController()},dir};
@@ -181,4 +181,39 @@ test('download bridge acknowledges actual bytes and refuses mismatched streams',
   if(count===7){await assert.rejects(last,/ZIP length mismatch/);assert.equal(sent.at(-1).type,'abort');}
   else{assert.equal((await last).done,true);assert.equal(sent.at(-1).type,'end-ack');assert.equal(sent.at(-1).bytes,8);}
  }
+});
+
+test('OPFS staging reserves headroom even if storage estimates lag the actual writes',async()=>{
+ const MiB=1024*1024;
+ let estimates=0;
+ const x=setup({estimate:async()=>{estimates++;return {quota:80*MiB,usage:0};}});
+ const sink=await x.context.makeSink(x.job,null,null);
+ await sink.write(new Uint8Array(8*MiB));
+ await sink.write(new Uint8Array(8*MiB));
+ await assert.rejects(sink.write(new Uint8Array(1)),{code:'BACKUP_QUOTA'});
+ assert.ok(estimates>=3);
+ await sink.abort();await x.context.removeStaging(sink);
+ assert.deepEqual(x.calls.slice(-2),['close',['remove','backup-synthetic-attempt',true]]);
+});
+test('OPFS staging rechecks available quota during export and refuses further writes if it shrinks',async()=>{
+ const MiB=1024*1024;
+ let usage=0;
+ const x=setup({estimate:async()=>({quota:1024*MiB,usage})});
+ const sink=await x.context.makeSink(x.job,null,null);
+ await sink.write(new Uint8Array(8*MiB));
+ usage=1000*MiB;
+ await assert.rejects(sink.write(new Uint8Array(8*MiB)),{code:'BACKUP_QUOTA'});
+ await sink.abort();await x.context.removeStaging(sink);
+ assert.deepEqual(x.calls.slice(-2),['close',['remove','backup-synthetic-attempt',true]]);
+});
+test('direct destination does not create OPFS staging even with exhausted origin quota',async()=>{
+ const x=setup({quota:true});
+ const chunks=[];
+ const handle={async createWritable(){return {async write(bytes){chunks.push(...bytes);},async close(){},async abort(){}};},
+  async getFile(){return new Blob([new Uint8Array(chunks)]);}};
+ const sink=await x.context.makeSink(x.job,handle,null);
+ await sink.write(new Uint8Array([1,2,3]));await sink.close();
+ assert.equal((await sink.file()).size,3);
+ assert.equal(sink.kind,'direct');
+ assert.deepEqual(x.calls,[]);
 });
