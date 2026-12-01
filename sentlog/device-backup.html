@@ -32,6 +32,13 @@ label{display:block;margin:10px 0}input{width:100%;font:inherit;min-height:46px;
 <button id="confirm" class="secondary" hidden>別の場所への保存を確認した（作業用ZIPを整理）</button>
 <p id="details" class="help"></p>
 </section>
+<section id="tempAuditSection">
+<h2>失敗した作業用ZIPの残存確認</h2>
+<p>ZIP作成失敗後に、この端末のバックアップ専用一時領域へZIPが残っていないか確認します。<strong>読取り専用です。写真・図面・記録・同期履歴も、一時ZIPも削除しません。</strong></p>
+<button id="tempScan" class="secondary" type="button">一時ZIPの残存容量を確認（削除しない）</button>
+<p id="tempResult" class="help" role="status" aria-live="polite">未確認</p>
+<p class="help">「検出されない」はシステムデータ全体の原因がないことを意味しません。作業用ZIPが完成済みかはこの診断では確定できないため、整理操作は設けていません。</p>
+</section>
 <section>
 <h2>保全できるもの・できないもの</h2>
 <p>IndexedDBの記録・図面ファイル・元写真・同期履歴などを記録形式を含めてZIP化します。認証トークン、ブラウザーキャッシュ、未保存の画面上の編集、OPFSの一時ファイルは対象外です。</p>
