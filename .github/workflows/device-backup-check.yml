@@ -56,5 +56,10 @@ jobs:
         engine: [chromium, webkit]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned browser adapter
+        run: python -m pip install playwright==1.62.0
       - name: Native browser read-only archive and independent ZIP integrity check
-        run: python3 tests/device_backup_ui.py --engine ${{ matrix.engine }}
+        run: python tests/device_backup_ui.py --engine ${{ matrix.engine }}
