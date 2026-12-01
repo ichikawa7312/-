@@ -141,6 +141,105 @@ def check_zip(path):
                 'originalBytes': path.stat().st_size}
 
 
+
+def isolated_restore(context, path):
+    """Test-only restoration on a new loopback origin; never the source origin.
+    Only tiny synthetic fixtures are accepted here, not real customer archives.
+    """
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    page = context.new_page()
+    try:
+        with zipfile.ZipFile(path) as zf:
+            manifest=json.loads(zf.read('manifest.json'))
+            assert path.stat().st_size < 1024*1024, 'Fixture restore size limit'
+            records={}
+            binaries={}
+            for db in manifest['databases']:
+                for store in db.get('stores',[]):
+                    for entry in store['recordSha256']:
+                        records[entry['path']]=json.loads(zf.read(entry['path']))
+            for name in zf.namelist():
+                if name.endswith('.bin'):
+                    binaries[name]=list(zf.read(name))
+        page.goto(f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html')
+        report=page.evaluate("""async ({manifest,records,binaries}) => {
+            const api=globalThis.SentlogDeviceBackupCore;
+            const databases=await indexedDB.databases?.();
+            if(databases && databases.length)throw Error('Restore origin not empty');
+            const open=(name,version,setup)=>new Promise((resolve,reject)=>{
+                const req=indexedDB.open(name,version);
+                req.onupgradeneeded=()=>setup(req.result);
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+                req.onblocked=()=>reject(Error('blocked'));
+            });
+            const read=(db,name,key)=>new Promise((resolve,reject)=>{
+                const req=db.transaction(name,'readonly').objectStore(name).get(key);
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+            });
+            const count=(db,name)=>new Promise((resolve,reject)=>{
+                const req=db.transaction(name,'readonly').objectStore(name).count();
+                req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+            });
+            const load=async meta=>new Blob([Uint8Array.from(binaries[meta.path])]);
+            const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+            let total=0,verifiedBinary=0;
+            for(const info of manifest.databases.filter(x=>x.present)){
+                const db=await open(info.name,info.version,db=>{
+                    for(const st of info.stores){
+                        const s=st.schema;
+                        const store=db.createObjectStore(st.name,{keyPath:s.keyPath,autoIncrement:s.autoIncrement});
+                        for(const idx of s.indexes)store.createIndex(idx.name,idx.keyPath,
+                          {unique:idx.unique,multiEntry:idx.multiEntry});
+                    }
+                });
+                try{
+                    for(const st of info.stores){
+                        for(const entry of st.recordSha256){
+                            const original=records[entry.path];
+                            const key=await api.decode(original.key,load);
+                            const value=await api.decode(original.value,load);
+                            await new Promise((resolve,reject)=>{
+                                const tx=db.transaction(st.name,'readwrite'),store=tx.objectStore(st.name);
+                                if(st.schema.keyPath===null)store.add(value,key);else store.add(value);
+                                tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+                            });
+                            const actual=await read(db,st.name,key);
+                            // Re-encode restored data, checking binary bytes independently.
+                            let seq=0;
+                            const prefix=entry.path.slice(0,-5);
+                            const pack=async blob=>{
+                                const name=prefix+'-binary-'+String(++seq).padStart(3,'0')+'.bin';
+                                const expected=binaries[name],buf=new Uint8Array(await blob.arrayBuffer());
+                                if(!expected||!equal(Array.from(buf),expected))throw Error('Restored bytes differ');
+                                verifiedBinary++;
+                                const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)))
+                                  .map(x=>x.toString(16).padStart(2,'0')).join('');
+                                // The test compares format metadata and SHA; the PC verifier checks CRC.
+                                return {path:name,size:buf.length,sha256:sha};
+                            };
+                            const actualKey=await api.encode(key,pack),actualValue=await api.encode(actual,pack);
+                            const normalize=obj=>JSON.parse(JSON.stringify(obj,(k,v)=>k==='crc32'?undefined:v));
+                            if(!equal(normalize(actualKey),normalize(original.key))||
+                               !equal(normalize(actualValue),normalize(original.value)))
+                                throw Error('Restored typed record differs: '+entry.path);
+                            total++;
+                        }
+                        if(await count(db,st.name)!==st.records)throw Error('Restored record count differs');
+                    }
+                }finally{db.close();}
+            }
+            return {records:total,binaries:verifiedBinary};
+        }""",dict(manifest=manifest,records=records,binaries=binaries))
+        assert report['records']==sum(s['records'] for db in manifest['databases'] for s in db.get('stores',[]))
+        assert report['binaries']==len(binaries)
+        return report
+    finally:
+        page.close()
+        server.shutdown()
+        server.server_close()
+
 def run(engine):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -215,6 +314,9 @@ def run(engine):
                 assert independent['valid_internal_checksums']
                 assert independent['source_snapshot_complete'] is False
                 assert independent['safe_to_reset_device'] is False
+                restored=isolated_restore(context,path)
+                summary['isolatedRestoredRecords']=restored['records']
+                summary['isolatedRestoredBinaries']=restored['binaries']
                 # A valid ZIP CRC alone is insufficient: tamper a binary
                 # and repackage it with correct CRC, retaining the manifest.
                 tampered = Path(folder) / 'tampered.zip'
