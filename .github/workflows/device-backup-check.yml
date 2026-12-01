@@ -84,7 +84,11 @@ jobs:
 
   native-webkit-opfs:
     runs-on: macos-15-intel
-    timeout-minutes: 18
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [native-large, native-zip64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -94,5 +98,7 @@ jobs:
         run: |
           python -m pip install playwright==1.57.0
           python -m playwright install webkit
-      - name: Verify native WebKit OPFS single ZIP with 1 GiB synthetic originals
-        run: python tests/device_backup_ios_fallback_ui.py webkit --native-large
+      - name: Report runner disk space (not device capacity)
+        run: df -h . "$RUNNER_TEMP"
+      - name: Verify native WebKit OPFS single ZIP with ${{ matrix.fixture }} synthetic originals
+        run: python tests/device_backup_ios_fallback_ui.py webkit --${{ matrix.fixture }}
