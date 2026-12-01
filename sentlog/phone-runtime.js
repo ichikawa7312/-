@@ -6,24 +6,9 @@
   const header = document.querySelector('header');
   if (header?.querySelector('.pill')) header.querySelector('.pill').textContent='試作版 v1.32';
   if (phone && header) {
-    const rootStyle = document.documentElement.style;
-    const measure = () => {
-      const next = header.getBoundingClientRect().height + 'px';
-      if (rootStyle.getPropertyValue('--sl-header-height') !== next)
-        rootStyle.setProperty('--sl-header-height', next);
-    };
+    const measure = () => document.documentElement.style.setProperty('--sl-header-height', header.getBoundingClientRect().height + 'px');
     measure();
-    // Do not write layout-dependent styles during ResizeObserver delivery.
-    // Camera rotation and PDF layout can otherwise trigger nested resize delivery.
-    let measureFrame = null;
-    const scheduleMeasure = () => {
-      if (measureFrame !== null) return;
-      measureFrame = requestAnimationFrame(() => {
-        measureFrame = null;
-        measure();
-      });
-    };
-    if ('ResizeObserver' in window) new ResizeObserver(scheduleMeasure).observe(header);
+    if ('ResizeObserver' in window) new ResizeObserver(measure).observe(header);
   }
   ['projectsView','drawingsView'].forEach(id => {
     const host = document.querySelector('#' + id + ' .manager-shell');
