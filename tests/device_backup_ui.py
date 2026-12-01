@@ -159,6 +159,27 @@ def run(engine):
             page.goto(url)
             page.evaluate(SEED)
             before = page.evaluate(READONLY)
+            # Also verify the independent, human-readable comment rescue.
+            page.goto(url.replace('/device-backup.html','/comment-rescue.html'))
+            page.locator('#scan').click()
+            page.locator('#csv').wait_for(state='enabled',timeout=20000)
+            with page.expect_download(timeout=15000) as csv_info:
+                page.locator('#csv').click()
+            with page.expect_download(timeout=15000) as json_info:
+                page.locator('#json').click()
+            with tempfile.TemporaryDirectory() as tmp:
+                csv_path=Path(tmp)/'records.csv'
+                json_path=Path(tmp)/'records.json'
+                csv_info.value.save_as(csv_path)
+                json_info.value.save_as(json_path)
+                csv_content=csv_path.read_text(encoding='utf-8-sig')
+                assert 'PRIVATE_調査コメント' in csv_content
+                assert 'PRIVATE_案件' in csv_content
+                saved=json.loads(json_path.read_text(encoding='utf-8'))
+                assert saved['drawingStates']['D1']['shapes'][0]['comment']=='PRIVATE_調査コメント'
+                assert saved['missingDrawings']==[]
+            assert page.evaluate(READONLY)==before
+            page.goto(url)
             page.locator('#device').fill(f'{engine}-fixture')
             print('OPFS probe:', page.evaluate("""() => ({
                 secure: isSecureContext,
