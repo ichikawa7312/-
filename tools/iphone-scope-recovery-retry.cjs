@@ -55,11 +55,15 @@ function freeze(evidence,current){
       originals?.present===true&&hex(originals.sha256)&&originals.unmatchedRows===0)&&
     (target?.present===false?target.sha256===undefined:
       target?.present===true&&hex(target.sha256)&&target.pendingUnits===0&&target.blockedUnits===0)&&
-    evidence.replicaComparison?.reviewRequired!==true,'RETRY_OBSERVATION');
+    evidence.replicaComparison?.reviewRequired!==true&&
+    (target.present===false?disk.targetProjection===null:
+      disk.targetProjection?.kind==='isolated-target-projection-v1'&&disk.targetProjection.state==='matched'&&
+      disk.targetProjection.reason===null&&disk.targetProjection.writeAuthorized===false&&hex(disk.targetProjection.targetRecordsSha256)),
+    'RETRY_OBSERVATION');
   const expected=hash(canonical([old,now,evidence.baselineId,evidence.localProjectId,
     evidence.observedAuthGeneration,disk.oldReplicaSha256,target.sha256??null,wal.sha256,
     originals.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-    [wal.pendingProjectIntents,wal.ambiguousPendingIntents,wal.claimId],photos,drawings,d]));
+    [wal.pendingProjectIntents,wal.ambiguousPendingIntents,wal.claimId],photos,drawings,disk.targetProjection??null,d]));
   need(expected===observationSha256,'RETRY_OBSERVATION');
   return row;
 }

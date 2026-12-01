@@ -86,7 +86,7 @@ async function readExisting(factory,scope,{allowAbsent=false}={}){
     return {envelope,sha256:hash(encoded)};
   }finally{db.close();}
 }
-async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null,experimentalBatch=false}={}){
+async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null,targetState=null,experimentalBatch=false}={}){
   need(same(scope,currentScope?.())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]])),current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId),
@@ -101,7 +101,7 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
     }};
   const planner=experimentalBatch?inspectBatchDraft:inspectPending;
   const receipt=await planner({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
-    transport:readOnlyTransport,currentScope,signal,targetCursor});
+    transport:readOnlyTransport,currentScope,signal,targetCursor,targetState});
   const second=await readExisting(indexedDB,old);
   need(first.envelope.revision===second.envelope.revision&&first.sha256===second.sha256,
     'RECOVERY_DISK_CHANGED','Durable replica changed during receipt inspection; preserve it and retry');
@@ -242,7 +242,8 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
   const originalsBefore=await inspectOriginalStore(options);check();
   const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
   const before=await inspectRetainedWal(options);check();
-  const inspected=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null,experimentalBatch});check();
+  const inspected=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null,
+    targetState:experimentalBatch?targetBefore?.envelope.state??null:null,experimentalBatch});check();
   // Never expose the raw draft through the evidence report before all brackets pass.
   const {batchDraft,...disk}=inspected;
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
@@ -283,7 +284,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
     observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,drawingReferences,exposedDraft])),
+      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,drawingReferences,disk.targetProjection??null,exposedDraft])),
     draft:exposedDraft
   }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,

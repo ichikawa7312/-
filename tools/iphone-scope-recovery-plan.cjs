@@ -84,7 +84,55 @@ function batchDraft(units,result,proposals,reviewRequired,old,current,baselineId
     pid:current.projectId,old_did:old.deviceId,new_did:current.deviceId,bid:baselineId,
     pinned_head:head,batch_key:batchKey,plan_units:plan}};
 }
-async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false,experimentalBatch=false,targetCursor=null}={}){
+// Simulate the normal delta receiver on an existing idle target replica.
+// This is disposable metadata only; no store writes, acknowledgement or binding.
+// Verify already-received history against the claimed cursor as well as the
+// catch-up and proposed replay, then check that every old revision survives.
+function createTargetProjection(target,old,current){
+  D.validateState(target,current,true);
+  if(target.outbox.length||(target.blockedOutbox||[]).length)return null;
+  const snapshot=recordsSha(target),cursor=target.cursor;
+  const records=new Map(Object.entries(target.records));
+  let work=0,events=0,failure=null;
+  const charge=(...values)=>{
+    for(const value of values)work+=bytes(canon(value));
+    need(work<=128*1024*1024,'RECOVERY_LIMIT','Target projection exceeds inspection budget');
+  };
+  function apply(entry,covered){
+    if(failure)return;
+    for(const event of D.eventsOf(entry)){
+      need(++events<=200000,'RECOVERY_LIMIT','Target projection exceeds event budget');
+      const key=D.keyOf(event.drawingId,event.recordId),prior=records.get(key)??null;
+      charge(prior,event);
+      let next;
+      try{next=D.combine(prior,event);}catch{failure='invalid-record-application';return;}
+      if(covered){
+        if(!prior||!C.equal(C.upgrade(prior).collab,next.collab)){failure='cursor-record-mismatch';return;}
+      }else records.set(key,next);
+    }
+  }
+  return {apply,finish(draft){
+    need(target.cursor===cursor&&same(target.scope,current)&&recordsSha(target)===snapshot&&
+      !target.outbox.length&&!(target.blockedOutbox||[]).length,
+      'RECOVERY_LOCAL_CHANGED','Target replica changed during projection');
+    if(!failure&&draft.request)for(const {target:unit} of draft.request.plan_units)apply(unit,false);
+    let checked=0;
+    if(!failure&&draft.request)for(const [key,source] of Object.entries(old.records)){
+      const projected=records.get(key);
+      if(!projected){failure='source-record-missing';break;}
+      charge(projected,source);
+      const joined=C.mergeRecords(projected,source);
+      if(!joined.ok||!C.equal(joined.record.collab,C.upgrade(projected).collab)){
+        failure='source-revision-missing-or-conflicting';break;
+      }
+      checked++;
+    }
+    return {kind:'isolated-target-projection-v1',state:failure?'review-required':draft.request?'matched':'no-draft',
+      reason:failure,sourceRecordsChecked:checked,eventsExamined:events,targetRecordsSha256:snapshot,
+      writeAuthorized:false};
+  }};
+}
+async function inspectPending({oldState,scope,baselineId,transport,currentScope,signal,experimentalDraft=false,experimentalBatch=false,targetCursor=null,targetState=null}={}){
   need(oldState?.scope&&scope&&fields.every(k=>valid(oldState.scope[k])&&valid(scope[k]))&&
     oldState.scope.ownerId===scope.ownerId&&oldState.scope.projectId===scope.projectId&&
     oldState.scope.deviceId!==scope.deviceId&&valid(baselineId),
@@ -130,6 +178,9 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
   need(head>=cursorAtStart&&head<=200000,'RECOVERY_LIMIT','Head is outside the verified inspection range');
   need(targetCursor===null||(Number.isSafeInteger(targetCursor)&&targetCursor>=0&&targetCursor<=head),
     'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is outside the authenticated project head');
+  need(targetState===null||(experimentalBatch&&targetState.cursor===targetCursor),
+    'RECOVERY_EVIDENCE_TARGET_HEAD','Target projection must use the pinned replica cursor');
+  const projection=targetState===null?null:createTargetProjection(targetState,oldState,current);
   let cursor=0,readBytes=0;
   const seenEvents=new Set(),seenGroups=new Set(),history=createHash('sha256');
   while(cursor<head){
@@ -166,6 +217,7 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
       for(const e of D.eventsOf(entry))if(proposedEvents.has(e.eventId))observedProposals.add(proposedEvents.get(e.eventId));
       if(grouped&&proposedGroups.has(entry.groupId))observedProposals.add(proposedGroups.get(entry.groupId));
       history.update(canon(row)+'\n');
+      if(projection)projection.apply(entry,end<=targetCursor);
       const affected=new Set(D.eventsOf(entry).map(e=>byEvent.get(e.eventId)).filter(i=>i!==undefined));
       if(grouped&&byGroup.has(entry.groupId))affected.add(byGroup.get(entry.groupId));
       for(const i of affected){
@@ -195,9 +247,13 @@ async function inspectPending({oldState,scope,baselineId,transport,currentScope,
     units:reviewRequired?[]:proposals.filter((_,i)=>result[i].state==='not-in-project-head'),
     sourceAbsenceOwnerWideVerified:false,serverAtomicMigrationVerified:false,authorized:false
   }:null;
+  let batch=experimentalBatch?batchDraft(units,result,proposals,reviewRequired,oldScope,current,baselineId,head):null;
+  const targetProjection=projection?projection.finish(batch):null;
+  if(batch?.request&&targetProjection?.state==='review-required')
+    batch={kind:'isolated-recovery-batch-v1',reason:'target-projection-unverified',request:null,authorized:false};
   return {version:1,kind:'old-device-receipt-inspection',baselineId,headSeq:head,
     ...(replayDraft?{replayDraft}:{}),
-    ...(experimentalBatch?{batchDraft:batchDraft(units,result,proposals,reviewRequired,oldScope,current,baselineId,head)}:{}),
+    ...(experimentalBatch?{batchDraft:batch,targetProjection}:{}),
     oldScope,currentScope:current,queueSha256:hash(snapshot),recordSha256,
     baselineSha256:pinned.baselineSha256,historySha256:history.digest('hex'),units:result,
     counts:{acceptedExact:result.filter(r=>r.state==='accepted-exact').length,

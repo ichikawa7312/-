@@ -162,6 +162,40 @@ async function writeOriginal(f,bytes,create=false,key='d:p',withMeta=true){
    assert.equal((await fixture(f).evidence()).retainedWal.sha256,report.retainedWal.sha256);
  }
  console.log('PASS drawing ownership, retained PDF and latest replacement digest checked before freezing; no send authorization');
+ // Simulate a complete receive/replay against an idle existing target without
+ // advancing its cursor, modifying either replica or acknowledging a request.
+ const projectionKey=JSON.stringify(Object.values(now));
+ const emptyTargetState={version:2,scope:{...now},cursor:0,records:{},outbox:[]};
+ const emptyTarget={...stable,scope:{...now},state:emptyTargetState,
+   provenance:{...stable.provenance,scope:{...now},initialStateSha256:hash(emptyTargetState)}};
+ for(const mode of ['matching','source record missing','cursor missing receipt']){
+   const f=new IDBFactory();let source=stable,target=emptyTarget;
+   if(mode==='source record missing'){
+     const extra=C.upgrade({id:'uncovered',memo:'old retained record',photos:[]});
+     const state={...stable.state,records:{...stable.state.records,[D.keyOf('d','uncovered')]:extra}};
+     source={...stable,state,provenance:{...stable.provenance,initialStateSha256:hash(state)}};
+   }
+   const remote=D.diffRecord(null,C.upgrade({id:'remote',memo:'other device',photos:[]}),
+     {eventId:'remote-e',projectId:old.projectId,deviceId:'third',drawingId:'d'});
+   if(mode==='cursor missing receipt')target={...emptyTarget,revision:2,state:{...emptyTargetState,cursor:1}};
+   await write(f,source,true);await write(f,target,false,projectionKey);await writeWal(f,'ABC',true);
+   const h=fixture(f);h.setHistory([{seq:1,event:remote}]);
+   const report=await h.batch(),p=report.disk.targetProjection;
+   assert.equal(p.state,mode==='matching'?'matched':'review-required',mode);
+   assert.equal(p.reason,mode==='matching'?null:mode==='source record missing'?'source-record-missing':'cursor-record-mismatch',mode);
+   assert.equal(p.writeAuthorized,false);assert.equal(report.readyForReplay,false);
+   assert.equal(report.batchEvidence.draft.reason,mode==='matching'?null:'target-projection-unverified',mode);
+   if(mode==='matching'){
+     assert.equal(p.sourceRecordsChecked,1);assert.equal(p.eventsExamined,2);
+     assert.equal((await retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report})).authorized,false);
+   }else{
+     await assert.rejects(retainFrozenRequest({indexedDB:f,currentScope:now,evidence:report}),{code:'RETRY_EVIDENCE'});
+     assert.equal((await f.databases()).some(x=>x.name==='sentlog-isolated-recovery-retry-v1'),false);
+   }
+   assert.deepEqual(await read(f),source);assert.deepEqual(await read(f,projectionKey),target);
+   assert.equal((await h.evidence()).retainedWal.sha256,report.retainedWal.sha256);
+ }
+ console.log('PASS idle target receive/replay projection detects missing source history and unsupported target cursor without writes');
  // A logout/login may restore identical account/device/project strings.
  // Reject that ABA across the receipt scan or final server recheck.
  assert.equal(batch.observedAuthGeneration,0);
