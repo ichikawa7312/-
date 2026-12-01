@@ -49,7 +49,9 @@ async function streamDownload(fileName){
   await acknowledgement;
   const link=doc.createElement('a');
   link.href=STREAM_BASE+'receive.html?token='+encodeURIComponent(token);
-  link.download=fileName;
+  // Do NOT set HTML 'download': Chromium/WebKit can bypass Service Worker
+  // fetch interception for download-attributed anchors. Content-Disposition
+  // on the streamed Response supplies the ZIP filename.
   // A separate browsing context keeps the source page and worker alive.
   link.target='_blank';link.rel='noopener';
   link.style.display='none';
