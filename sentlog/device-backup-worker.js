@@ -30,6 +30,18 @@ async function listNames(){
  const matches=all.map(x=>x.name).filter(n=>typeof n==='string'&&(KNOWN.includes(n)||n.startsWith('sentlog')||n.startsWith('surveyFieldNote')));
  return {names:[...new Set([...KNOWN,...matches])],complete:true};
 }
+// Capture the actual store/index definitions for isolated restoration, not
+// just the data values. The next auto-increment counter is not exposed by
+// IndexedDB and cannot be reconstructed exactly without a write.
+function readSchema(db,name){
+ const tx=db.transaction(name,'readonly'),store=tx.objectStore(name);
+ return {keyPath:store.keyPath,autoIncrement:store.autoIncrement,
+  nextAutoIncrementKeyKnown:false,
+  indexes:Array.from(store.indexNames).map(indexName=>{
+   const index=store.index(indexName);
+   return {name:index.name,keyPath:index.keyPath,unique:index.unique,multiEntry:index.multiEntry};
+  })};
+}
 function listKeys(db,storeName){
  return new Promise((resolve,reject)=>{
   const keys=[];let tx,done=false;
@@ -112,7 +124,7 @@ async function makeArchive(job,options){
    backupSource:'read-only-indexeddb',deviceLabel:String(options.deviceLabel||'').slice(0,64),
    databaseDiscoveryComplete:discovered.complete,
    excludes:['Authentication credentials','Cache Storage','OPFS temporary archives','In-memory unsaved edits'],
-   restorationVerified:false,resetAllowed:false,crossDatabaseAtomic:false,
+   restorationVerified:false,resetAllowed:false,crossDatabaseAtomic:false,schemaCaptured:true,
    warning:'このZIPの保存だけで端末を初期化してはいけません。再読み込み照合・全端末突合・復元テストが必要です。',
    databases:[],localStorage:{includedKeys:[],excludedKeyCount:options.excludedLocalCount||0}};
   const log=[];
@@ -132,7 +144,7 @@ async function makeArchive(job,options){
     const stores=Array.from(db.objectStoreNames);
     for(let si=0;si<stores.length;si++){
      check(job);const storeName=stores[si],base='databases/'+String(di).padStart(2,'0')+'/'+String(si).padStart(2,'0');
-     const keys=await listKeys(db,storeName),meta={name:storeName,records:0,files:0,keysStable:null,recordSha256:[]};
+     const keys=await listKeys(db,storeName),meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,recordSha256:[]};
      info.stores.push(meta);
      for(let n=0;n<keys.length;n++){
       check(job);const key=keys[n],value=await readValue(db,storeName,key),stem=base+'/item-'+String(n+1).padStart(7,'0');
