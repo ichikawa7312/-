@@ -90,12 +90,14 @@ async function makeSink(job,handle,streamPort){
    check(job);if(failed)throw failed;
    if(credit)return;
    let timer;
+   const signal=job.cancel.signal;
+   const onCancel=()=>{failed=fault('バックアップを中止しました','BACKUP_CANCELLED');notifyWaiter();};
    try{
     await Promise.race([
-     new Promise((resolve,reject)=>{waiting={resolve,reject};}),
+     new Promise((resolve,reject)=>{waiting={resolve,reject};signal.addEventListener('abort',onCancel,{once:true});if(signal.aborted)onCancel();}),
      new Promise((_,reject)=>{timer=setTimeout(()=>reject(fault('ZIPの保存先が応答しません。元データは変更していません。','BACKUP_STREAM_TIMEOUT')),45000);})
     ]);
-   }finally{clearTimeout(timer);waiting=null;}
+   }finally{clearTimeout(timer);waiting=null;signal.removeEventListener('abort',onCancel);}
    check(job);if(failed)throw failed;
    if(!credit)throw fault('ZIP保存先との通信を確認できません','BACKUP_STREAM_ABORTED');
   }
@@ -144,17 +146,34 @@ async function makeSink(job,handle,streamPort){
  const root=await navigator.storage.getDirectory();
  const dir=await root.getDirectoryHandle(NS,{create:true});
  const id='backup-'+crypto.randomUUID();
- const folder=await dir.getDirectoryHandle(id,{create:true});
- const out=await folder.getFileHandle('snapshot.zip',{create:true});
- const writer=await out.createSyncAccessHandle();
- let position=0;
- return {kind:'opfs',dir,id,out,
-  write:async bytes=>{check(job);let at=0;while(at<bytes.length){const n=writer.write(bytes.subarray(at),{at:position});if(!Number.isSafeInteger(n)||n<1)throw fault('ZIPを保存できません');position+=n;at+=n;}return bytes.length;},
-  close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
+ let folder,writer;
+ try{
+  folder=await dir.getDirectoryHandle(id,{create:true});
+  const out=await folder.getFileHandle('snapshot.zip',{create:true});
+  writer=await out.createSyncAccessHandle();
+  check(job);
+  let position=0;
+  return {kind:'opfs',dir,id,out,
+   write:async bytes=>{check(job);let at=0;while(at<bytes.length){const n=writer.write(bytes.subarray(at),{at:position});if(!Number.isSafeInteger(n)||n<1||n>bytes.length-at)throw fault('ZIPを保存できません');position+=n;at+=n;}return bytes.length;},
+   close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
+ }catch(error){
+  try{writer?.close();}catch{}
+  // Only this invocation's randomly named temporary ZIP directory is eligible.
+  // Never scan or remove existing archives, original files or other namespaces.
+  if(folder)await cleanupFailedAttempt({kind:'opfs',dir,id},error);
+  throw error;
+ }
 }
 async function removeStaging(sink){
  if(sink?.kind!=='opfs')return;
- try{await sink.dir.removeEntry(sink.id,{recursive:true});}catch{}
+ try{await sink.dir.removeEntry(sink.id,{recursive:true});}
+ catch(error){if(error?.name!=='NotFoundError')throw error;}
+}
+async function cleanupFailedAttempt(sink,error){
+ try{await removeStaging(sink);}
+ catch(cleanupError){
+  throw fault(String(error?.message||error)+'。今回の作業用ZIPを整理できませんでした。元データには触れていません。再実行すると空き容量をさらに消費する可能性があります。','BACKUP_STAGING_CLEANUP');
+ }
 }
 async function makeArchive(job,options){
  const started=new Date().toISOString(),discovered=await listNames();
@@ -304,7 +323,7 @@ async function makeArchive(job,options){
    records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete,manifestSha256});
  }catch(error){
   try{await sink?.abort();}catch{}
-  await removeStaging(sink);
+  await cleanupFailedAttempt(sink,error);
   throw error;
  }finally{
   for(const db of dbs)try{db.close();}catch{}
@@ -314,8 +333,10 @@ self.onmessage=async e=>{
  const data=e.data||{};
  if(data.type==='stop'){current?.cancel.abort();return;}
  if(data.type==='remove'){
-  if(current)return;const previous=completed;completed=null;await removeStaging(previous);
-  self.postMessage({type:'removed'});return;
+  if(current)return;
+  try{await removeStaging(completed);completed=null;self.postMessage({type:'removed'});}
+  catch(error){self.postMessage({type:'cleanup-failed',message:'作業用ZIPの整理に失敗しました。元データは変更していません。保存済みZIPを確認し、整理を再試行できます。'});}
+  return;
  }
  if(data.type!=='start'||current)return;
  const job={cancel:new AbortController(),sink:null};current=job;
