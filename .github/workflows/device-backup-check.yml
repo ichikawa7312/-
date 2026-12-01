@@ -1,0 +1,83 @@
+name: Device backup read-only prototype checks
+on:
+  pull_request:
+    paths:
+      - 'sentlog/comment-rescue.html'
+      - 'sentlog/device-backup*.js'
+      - 'sentlog/device-backup.html'
+      - 'tests/device-backup*.cjs'
+      - 'tests/device_backup_ui.py'
+      - 'tests/device_backup_stream_ui.py'
+      - 'tests/device_backup_ios_fallback_ui.py'
+      - 'sentlog/device-backup-download/sw.js'
+      - 'sentlog/app-settings.js'
+      - 'sentlog/sw.js'
+      - 'tests/device_backup_inapp_ui.py'
+      - 'scripts/build_inapp_device_backup_entry.py'
+      - 'tools/verify_device_backup.py'
+      - '.github/workflows/device-backup-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backup-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Syntax check all standalone backup scripts
+        run: |
+          node --check sentlog/device-backup-core.js
+          node --check sentlog/device-backup-ui.js
+          node --check sentlog/device-backup-worker.js
+          node --check sentlog/app-settings.js
+          node --check sentlog/sw.js
+          node --check tests/device-backup-core.test.cjs
+      - name: Run backup codec tests
+        run: node --test tests/device-backup-core.test.cjs
+      - name: Refuse destructive operations in standalone export
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          sources='\n'.join(Path('sentlog',x).read_text() for x in [
+            'device-backup-worker.js','device-backup-core.js','device-backup-ui.js'
+          ])
+          forbidden=[
+            'indexedDB.deleteDatabase(', 'localStorage.clear(', 'localStorage.setItem(',
+            'localStorage.removeItem(', 'store.put(', 'store.delete(',
+            'sentlogCloudSessionV1', 'replaceAll(', 'fetch('
+          ]
+          for fragment in forbidden:
+            assert fragment not in sources, f'Destructive or network operation found: {fragment}'
+          print('Standalone backup does not contain known DB mutations, session access or fetch')
+          PY
+
+  browser-backup:
+    runs-on: ubuntu-24.04
+    container:
+      image: mcr.microsoft.com/playwright/python:v1.62.0-noble@sha256:aa81288e738725378becba5b3e06cb0f3a7f012a610e87e8d767a090ea3f740d
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned browser adapter
+        run: python -m pip install playwright==1.62.0
+      - name: Native browser read-only archive and independent ZIP integrity check
+        run: python tests/device_backup_ui.py --engine ${{ matrix.engine }}
+      - name: Verify one-click ZIP streaming beyond 24 MiB
+        run: python tests/device_backup_stream_ui.py ${{ matrix.engine }}
+      - name: Verify iPhone/iPad-style one ZIP without a new-window stream
+        run: python tests/device_backup_ios_fallback_ui.py ${{ matrix.engine }}
+      - name: Attach backup offline assets to synthetic PWA (no app data writes)
+        run: python3 scripts/build_inapp_device_backup_entry.py
+      - name: Verify in-PWA backup navigation and offline source data
+        run: python tests/device_backup_inapp_ui.py ${{ matrix.engine }}

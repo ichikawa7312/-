@@ -358,6 +358,9 @@ jobs:
           python3 scripts/build_device_scope_diagnostics_release.py
           node tests/device_scope_diagnostics.test.cjs
           node tests/iphone_binding_scope_guard.test.cjs
+          python3 scripts/build_inapp_device_backup_entry.py
+          node --check sentlog/app-settings.js
+          node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
         with:
@@ -422,6 +425,9 @@ jobs:
                   'delta-sync-asset-runtime.js','delta-sync-app-journal.js','delta-sync-app-migration.js','delta-sync-migration-recovery.js',
                   'delta-sync-app-runtime.js','delta-sync-metadata-ui.js','delta-sync-capacity.js','delta-sync-capacity-gc.js',
                   'delta-sync-drawing-review.js','sync-status.js','sync-work-status.js']
+          names+=['app-settings.js','device-backup.html','device-backup-core.js','device-backup-ui.js',
+                  'device-backup-worker.js','device-backup-download/sw.js',
+                  'original-photo-zip.js','blob-sha256.js']
           names=['sentlog/'+name for name in names]+['sw.js','sentlog-pc/index.html','sentlog/pc-safe-backup.js']
           base=os.environ['SENTLOG_DEPLOYMENT_URL'].rstrip('/')+'/'
           assert base.startswith('https://')
