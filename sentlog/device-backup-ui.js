@@ -2,7 +2,8 @@
 (function(root){
 'use strict';
 if(!root.document)return;
-const doc=root.document,$=id=>doc.getElementById(id);\n
+const doc=root.document,$=id=>doc.getElementById(id);
+
 let job=null,done=null,downloaded=false;
 const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),status=$('status'),details=$('details');
 const text=n=>new Intl.NumberFormat('ja-JP').format(n);
@@ -28,7 +29,7 @@ function failed(message){
  start.disabled=false;stop.hidden=true;stop.disabled=false;
 }
 function workerMessage(msg){
- if(!job||job.worker!==msg.currentTarget)return;
+ if((job?.worker||done?.worker)!==msg.currentTarget)return;
  const data=msg.data||{};
  if(data.type==='progress'){
   status.textContent=data.stage+'\n記録 '+text(data.records||0)+' 件、ファイル '+text(data.binaries||0)+' 件、データ '+bytes(data.bytes||0);
