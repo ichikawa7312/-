@@ -134,3 +134,75 @@ SELECT sentlog_delta_private.test_recovery_check(
  (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id='double-recovery'),
  'three concurrent recovery clients: exact retry, different-destination rejection and one committed mapping');
 SQL
+
+
+# Repeat the contention test at the actual ordered-batch boundary, rather
+# than just for one unit. A separate reader must see unknown before COMMIT,
+# then the entire receipt after COMMIT. No individual group member may leak.
+batch_race() {
+  local destination=$1 hold=$2 app=$3 lookup=$4
+  PGAPPNAME="$app" stdbuf -oL psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+    -v owner="$owner" -v pid="$p1" -v old="$old" -v new="$destination" -v base="$base" \
+    -v hold="$hold" -v lookup="$lookup" <<'SQL'
+BEGIN;
+SELECT set_config('request.jwt.claim.sub',:'owner',true);
+WITH e AS (
+ SELECT sentlog_delta_private.test_recovery_event('race-batch-a') a,
+        sentlog_delta_private.test_recovery_event('race-batch-b') b,
+        sentlog_delta_private.test_recovery_event('race-batch-c') c
+)
+SELECT jsonb_build_array(
+ jsonb_build_object('source',a,'target',sentlog_delta_private.test_recovery_alternate(a,:'new')),
+ jsonb_build_object('source',sentlog_delta_private.test_recovery_group('race-batch-group',jsonb_build_array(b,c)),
+ 'target',sentlog_delta_private.test_recovery_group('recovery-v1:'||encode(sha256(convert_to('race-batch-group'||:'new','UTF8')),'hex'),
+ jsonb_build_array(sentlog_delta_private.test_recovery_alternate(b,:'new'),sentlog_delta_private.test_recovery_alternate(c,:'new')),:'new'))
+) AS plan FROM e \gset
+\if :lookup
+SELECT sentlog_delta_private.test_recovery_batch_readback(:'pid',:'old',:'new',:'base',6,
+ 'recovery-batch-v1:'||repeat('9',64),:'plan'::jsonb);
+\else
+SELECT sentlog_delta_private.test_recovery_batch(:'pid',:'old',:'new',:'base',6,
+ 'recovery-batch-v1:'||repeat('9',64),:'plan'::jsonb);
+\endif
+\echo WRITTEN
+SELECT pg_sleep(:'hold'::double precision);
+COMMIT;
+SQL
+}
+batch_race "$new" 12 test-recovery-batch-first false >"$dir/batch-first" 2>&1 & a=$!
+written "$dir/batch-first"
+# Separate connection while the writer holds an uncommitted full batch.
+batch_race "$new" 0 test-recovery-batch-unknown true >"$dir/batch-unknown" 2>&1
+grep -q '"status": "unknown"' "$dir/batch-unknown"
+batch_race "$new" 0 test-recovery-batch-retry false >"$dir/batch-retry" 2>&1 & b=$!
+batch_race "$other" 0 test-recovery-batch-other false >"$dir/batch-other" 2>&1 & c=$!
+if ! blocked test-recovery-batch-retry || ! blocked test-recovery-batch-other; then
+  cat "$dir/batch-first" "$dir/batch-retry" "$dir/batch-other"
+  wait "$a" || true; wait "$b" || true; wait "$c" || true; exit 1
+fi
+wait "$a" || { cat "$dir/batch-first"; exit 1; }
+wait "$b" || { cat "$dir/batch-retry"; exit 1; }
+if wait "$c"; then cat "$dir/batch-other"; echo 'different destination accepted duplicate batch' >&2; exit 1; fi
+grep -q '23505.*RECOVERY_BATCH_CONFLICT' "$dir/batch-other" || { cat "$dir/batch-other"; exit 1; }
+grep -q '"status": "committed"' "$dir/batch-first"
+grep -q '"status": "exact-retry"' "$dir/batch-retry"
+batch_race "$new" 0 test-recovery-batch-readback true >"$dir/batch-readback" 2>&1
+grep -q '"status": "exact-retry"' "$dir/batch-readback"
+# Both post-commit connections must return the exact same durable receipt.
+grep '"status": "exact-retry"' "$dir/batch-retry" >"$dir/batch-retry-receipt"
+grep '"status": "exact-retry"' "$dir/batch-readback" >"$dir/batch-readback-receipt"
+cmp "$dir/batch-retry-receipt" "$dir/batch-readback-receipt"
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=9 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
+ (SELECT count(*)=1 FROM sentlog_delta_private.test_recovery_batches) AND
+ (SELECT acknowledgement->>'startSeq'='7' AND acknowledgement->>'endSeq'='9'
+   AND jsonb_array_length(acknowledgement->'receipts')=2
+   AND acknowledgement#>>'{receipts,1,startSeq}'='8'
+   AND acknowledgement#>>'{receipts,1,endSeq}'='9'
+   AND current_device='aaaaaaaa-0000-4000-8000-000000000071'::uuid
+   FROM sentlog_delta_private.test_recovery_batches WHERE batch_id='recovery-batch-v1:'||repeat('9',64)) AND
+ (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id IN ('race-batch-a','race-batch-group')) AND
+ (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id IN ('race-batch-a','race-batch-b','race-batch-c')),
+ 'concurrent ordered batch: unknown before commit, exact retry and readback after commit, one destination and complete group');
+SQL
