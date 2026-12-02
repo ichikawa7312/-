@@ -12,6 +12,7 @@ from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import shutil
 import argparse
 import tempfile
 import threading
@@ -34,7 +35,7 @@ def worker_process():
         print(json.dumps([kind,value],ensure_ascii=True),flush=True)
     worker(Path(request['path']),decode_code(request['code']),emit,cancel)
 
-async def run(receiver_python):
+async def run(receiver_python,gib=0):
     from device_backup_native_receiver_browser import (
         Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
         verify, async_playwright, SIZE,
@@ -57,8 +58,13 @@ async def run(receiver_python):
     try:
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'GUI-日本語.zip'
-            fixture={'count':1,'size':SIZE}
-            expected=expected_hashes(1,SIZE)
+            count,size=(gib*32,32*1024*1024) if gib else (1,SIZE)
+            payload=count*size
+            fixture={'count':count,'size':size}
+            free=shutil.disk_usage(folder).free
+            print(json.dumps({'phase':'disk-preflight','freeBytes':free,'payloadBytes':payload}),flush=True)
+            assert free>2*payload+512*1024*1024, 'Insufficient synthetic runner disk capacity'
+            expected=expected_hashes(count,size)
             async with async_playwright() as p:
                 ctx=await p.chromium.launch_persistent_context(
                     user_data_dir=str(Path(folder)/'source'),headless=True)
@@ -66,6 +72,9 @@ async def run(receiver_python):
                 try:
                     await page.goto(url)
                     await page.evaluate(SEED)
+                    estimate=await page.evaluate('async()=>await navigator.storage.estimate()')
+                    print(json.dumps({'phase':'quota-preflight','availableBytes':estimate['quota']-estimate['usage'],'payloadBytes':payload}),flush=True)
+                    assert estimate['quota']-estimate['usage']>payload+128*1024*1024, 'Insufficient synthetic browser quota'
                     await page.evaluate(SEED_LARGE,fixture)
                     assert await page.evaluate(FINGERPRINT,fixture)==expected
                     before=await page.evaluate(READONLY)
@@ -95,7 +104,7 @@ async def run(receiver_python):
                       }});
                     }""")
                     await page.locator('#start').click()
-                    deadline=time.monotonic()+180
+                    deadline=time.monotonic()+(45*60 if gib else 180)
                     sealed=False
                     while time.monotonic()<deadline:
                         kind,value=await next_event(max(.1,deadline-time.monotonic()))
@@ -119,14 +128,17 @@ async def run(receiver_python):
                         assert z.testzip() is None
                         hashes=[]
                         for item in z.infolist():
-                            if item.file_size!=SIZE:continue
+                            if item.file_size!=size:continue
                             digest=hashlib.sha256()
                             with z.open(item) as stream:
                                 for block in iter(lambda:stream.read(1024*1024),b''):
                                     digest.update(block)
                             hashes.append(digest.hexdigest())
                         assert Counter(hashes)==Counter(expected)
+                    if gib==4:
+                        assert verified_bytes>2**32, 'Expected a ZIP64-size archive'
                     print(json.dumps({'guiWorker':True,'archiveBytes':verified_bytes,
+                         'payloadBytes':payload,'sourceHashesVerified':count,
                          'sourceUnchanged':True,'streamOnly':True,
                          'verifiedBeforeFinished':True,'workerStopped':True}),flush=True)
                 except Exception as exc:
@@ -154,10 +166,11 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--worker',action='store_true')
     parser.add_argument('--receiver-python')
+    parser.add_argument('--gib',type=int,choices=(1,4),default=0)
     args=parser.parse_args()
     if args.worker:
         worker_process()
     elif args.receiver_python:
-        asyncio.run(run(args.receiver_python))
+        asyncio.run(run(args.receiver_python,args.gib))
     else:
         parser.error('--receiver-python is required')

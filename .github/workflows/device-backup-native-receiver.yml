@@ -213,7 +213,17 @@ jobs:
     # in separate processes to retain the exact candidate runtime without
     # a Playwright/pyee version conflict. Same synthetic runner, not physical LAN.
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - size: 27MiB
+            extra: ''
+          - size: 1GiB
+            extra: '--gib 1'
+          - size: 4GiB-ZIP64
+            extra: '--gib 4'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -231,4 +241,4 @@ jobs:
           python -m pip check
           python -m playwright install chromium
       - name: Verify real GUI worker and existing browser sender, single ZIP
-        run: python tests/device_backup_gui_browser.py --receiver-python .receiver-env/Scripts/python.exe
+        run: python tests/device_backup_gui_browser.py --receiver-python .receiver-env/Scripts/python.exe ${{ matrix.extra }}
