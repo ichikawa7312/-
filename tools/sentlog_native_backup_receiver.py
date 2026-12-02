@@ -199,8 +199,12 @@ class Receiver:
         return report
 
     async def close(self):
-        await self.pc.close()
-        self.dest.close()
+        # Release the destination even if the RTC shutdown fails. The
+        # original device is never accessed by this process.
+        try:
+            await asyncio.wait_for(self.pc.close(),10)
+        finally:
+            self.dest.close()
 
 async def run(path):
     print('試験用・未公開。信頼する送信端末のコードを貼り付け、最後に空行を入力してください。')
@@ -229,6 +233,12 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output',type=Path,help='New ZIP path on a trusted PC or external drive')
     args=parser.parse_args()
+    # Standalone receiver has no subprocess-based browser automation.
+    # Windows Proactor UDP shutdown hung in CI even after a valid ZIP;
+    # Selector completed both host-candidate and loopback checks.
+    # Keep this policy local to the executable, never set it on import.
+    if sys.platform=='win32':
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     try:asyncio.run(run(args.output))
     except (Exception,KeyboardInterrupt) as exc:
         # Do not echo SDP, paths in records, addresses or confidential data.

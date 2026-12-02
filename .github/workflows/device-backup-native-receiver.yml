@@ -108,6 +108,51 @@ jobs:
       - name: Compare actual published sender and independent receiver
         run: python tests/device_backup_native_receiver_browser.py --engine chromium
 
+  windows-gib-candidate:
+    # Separate real browser/receiver capacity test, not a release or
+    # a waiver of current-runtime failures. The preceding runtime is
+    # a candidate pending audit and physical LAN/iOS verification.
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install comparison runtime for synthetic tests only
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+      - name: Check dependency consistency
+        run: python -m pip check
+      - name: Install Chromium
+        run: python -m playwright install chromium
+      - name: Verify 1GiB single ZIP on Windows with source and archive hashes
+        run: python tests/device_backup_native_receiver_browser.py --engine chromium --gib
+
+  candidate-dependency-audit:
+    # Audit the resolved standalone runtime only, not Playwright or the
+    # application. Never pass user/device data to package services.
+    # Audit success is necessary, not sufficient, for distribution.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve candidate in isolated environment
+        shell: pwsh
+        run: |
+          python -m venv .candidate-env
+          .candidate-env/Scripts/python.exe -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0
+          .candidate-env/Scripts/python.exe -m pip check
+          .candidate-env/Scripts/python.exe -m pip freeze | Set-Content -Encoding ascii candidate-resolved.txt
+          Get-Content candidate-resolved.txt
+      - name: Audit exact resolved runtime against PyPI advisory service
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip_audit --requirement candidate-resolved.txt --no-deps --disable-pip --strict
+
   windows-native-loop-control:
     # Test only: compare Windows UDP event loop implementations with
     # the same native transport and archive integrity assertions.

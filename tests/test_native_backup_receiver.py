@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
@@ -93,7 +93,27 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
         with patch('aioice.ice.get_host_addresses',return_value=['127.0.0.1']):
             await self.exercise_native_transport()
 
-    async def exercise_native_transport(self):
+    async def test_interrupted_transport_and_fresh_retry(self):
+        # A disconnected transfer must never publish a final ZIP.
+        # Retry is a fresh single ZIP, not byte-offset resume.
+        await self.exercise_native_transport(interrupted=True)
+        await self.exercise_native_transport()
+
+    async def test_destination_closed_if_rtc_close_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=ZipDestination(Path(tmp)/'failed-close.zip')
+            receiver=Receiver(dest)
+            try:
+                with patch.object(receiver.pc,'close',new=AsyncMock(side_effect=RuntimeError('synthetic failure'))):
+                    with self.assertRaises(RuntimeError):await receiver.close()
+                self.assertTrue(dest.output.closed)
+                self.assertTrue(dest.partial.exists())
+                self.assertFalse(dest.path.exists())
+            finally:
+                await receiver.pc.close()
+                dest.close()
+
+    async def exercise_native_transport(self,interrupted=False):
         with tempfile.TemporaryDirectory() as tmp:
             dest=ZipDestination(Path(tmp)/'native.zip')
             receiver=Receiver(dest);sender=RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -121,6 +141,19 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(json.loads(await asyncio.wait_for(messages.get(),10)),{'type':'ready'})
                     data=fixture();ch.send(data)
                     self.assertEqual(json.loads(await asyncio.wait_for(messages.get(),10)),{'type':'ack','bytes':len(data)})
+                    if interrupted:
+                        # Deliberately disconnect after receiving bytes but
+                        # before the end frame; the partial remains intact.
+                        ch.close()
+                        with self.assertRaises(RuntimeError):
+                            await asyncio.wait_for(task,15)
+                        self.assertFalse(dest.published)
+                        self.assertFalse(dest.path.exists())
+                        dest.close()
+                        self.assertEqual(dest.partial.read_bytes(),data)
+                        phase='interrupted-protected'
+                        print(json.dumps({'phase':phase,'bytes':len(data),'published':False}),flush=True)
+                        return
                     ch.send(json.dumps({'type':'end','bytes':len(data)}))
                     self.assertEqual(json.loads(await asyncio.wait_for(messages.get(),10)),{'type':'end-ack','bytes':len(data)})
                     self.assertTrue((await asyncio.wait_for(task,15))['valid_internal_checksums'])
