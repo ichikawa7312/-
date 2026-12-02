@@ -218,6 +218,77 @@ def real_peer_loopback(context, url):
         page.close()
 
 
+def paired_ui_backup(browser, source_context, url):
+    """Actual two-browser-context pairing, source Worker and PC-side file adapter.
+    Picker is replaced by an isolated test OPFS handle; no real PC/USB claim.
+    """
+    receiver_context = browser.new_context(accept_downloads=True)
+    source = source_context.new_page()
+    target = receiver_context.new_page()
+    try:
+        target.add_init_script("""window.showSaveFilePicker=async()=>{
+            const root=await navigator.storage.getDirectory();
+            const folder=await root.getDirectoryHandle('peer-ui-test-'+crypto.randomUUID(),{create:true});
+            const handle=await folder.getFileHandle('received.zip',{create:true});
+            window.testReceivedHandle=handle;return handle;
+        };""")
+        source.goto(url)
+        target.goto(url)
+        before=source.evaluate(READONLY)
+        source.locator('#peer-send').click()
+        source.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
+        assert source.locator('#start').is_disabled()
+        target.locator('#peer-receive').click()
+        target.locator('#peer-remote').fill(source.locator('#peer-local').input_value())
+        target.locator('#peer-apply').click()
+        target.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
+        assert target.locator('#start').is_disabled()
+        source.locator('#peer-remote').fill(target.locator('#peer-local').input_value())
+        source.locator('#peer-apply').click()
+        source.wait_for_function("() => !document.querySelector('#start').disabled",timeout=30000)
+        source.evaluate("""() => {
+            const Native=Worker;
+            window.Worker=new Proxy(Native,{construct(target,args){
+                const w=Reflect.construct(target,args),post=w.postMessage.bind(w);
+                w.postMessage=(m,t)=>{
+                    if(m.type==='start'&&(!m.streamPort||m.saveHandle))
+                        throw Error('Peer UI did not select the stream-only sink');
+                    return post(m,t);
+                };return w;
+            }});
+        }""")
+        source.locator('#start').click()
+        source.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=150000)
+        target.locator('#peer-status').filter(has_text='PC側の単一ZIP保存と容量照合を確認').wait_for(timeout=15000)
+        assert source.locator('#download').is_hidden()
+        assert source.evaluate(READONLY)==before
+        size=target.evaluate("""async()=>{
+            const file=await testReceivedHandle.getFile();
+            const a=document.createElement('a');a.id='pc-test-zip';
+            a.href=URL.createObjectURL(file);a.download='pc-test.zip';a.textContent='Test ZIP';
+            document.body.append(a);return file.size;
+        }""")
+        assert size>24*1024*1024
+        with target.expect_download(timeout=30000) as info:
+            target.locator('#pc-test-zip').click()
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'pc-test.zip'
+            info.value.save_as(path)
+            assert path.stat().st_size==size
+            assert verify(path)['valid_internal_checksums']
+            with zipfile.ZipFile(path) as z:
+                assert z.testzip() is None
+                expected=bytearray(27*1024*1024)
+                expected[0]=173;expected[-1]=91
+                large=[n for n in z.namelist() if z.getinfo(n).file_size==len(expected)]
+                assert len(large)==1
+                assert hashlib.sha256(z.read(large[0])).digest()==hashlib.sha256(expected).digest()
+        return {'bytes':size,'sourceUnchanged':True,'twoContexts':True,'simulatedPicker':True}
+    finally:
+        source.close()
+        receiver_context.close()
+
+
 def check_zip(path):
     with zipfile.ZipFile(path) as archive:
         assert archive.testzip() is None, 'ZIP CRC check failed'
@@ -513,6 +584,7 @@ def run(engine):
                 assert page.locator('#download').is_hidden()
             if engine == 'chromium':
                 summary['realRtcLoopback']=real_peer_loopback(context,url)
+                summary['pairedUiBackup']=paired_ui_backup(browser,context,url)
             context.close()
             if browser:
                 browser.close()
