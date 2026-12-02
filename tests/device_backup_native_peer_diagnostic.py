@@ -6,6 +6,7 @@ writes by the exporter, or modification of browser security settings.
 This is not a distributable receiver or a physical iOS/LAN verification.
 """
 import argparse
+from collections import Counter
 import asyncio
 import hashlib
 import json
@@ -21,6 +22,53 @@ from playwright.async_api import async_playwright
 from device_backup_ui import Handler, SEED, READONLY, verify
 
 SIZE=27*1024*1024
+SEED_LARGE = r"""async ({count,size}) => {
+ const db = await new Promise((resolve,reject)=>{
+  const req=indexedDB.open('surveyFieldNoteDB');
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });
+ try {
+  for(let i=0;i<count;i++){
+   let bytes=new Uint8Array(size);
+   bytes[0]=i+1;bytes[size-1]=255-i;
+   let blob=new Blob([bytes],{type:'image/jpeg'});bytes=null;
+   await new Promise((resolve,reject)=>{
+    const tx=db.transaction('files','readwrite');
+    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    tx.objectStore('files').put(blob,'photo:D1:GB-'+i);
+   });blob=null;
+  }
+ }finally{db.close();}
+}"""
+FINGERPRINT = r"""async ({count,size}) => {
+ const db=await new Promise((resolve,reject)=>{
+  const req=indexedDB.open('surveyFieldNoteDB');
+  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ });
+ try {
+  const result=[];
+  for(let i=0;i<count;i++){
+   const b=await new Promise((resolve,reject)=>{
+    const req=db.transaction('files','readonly').objectStore('files').get('photo:D1:GB-'+i);
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+   });
+   if(!(b instanceof Blob)||b.size!==size)throw Error('Missing synthetic source blob');
+   const digest=await crypto.subtle.digest('SHA-256',await b.arrayBuffer());
+   result.push(Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join(''));
+  }
+  return result;
+ }finally{db.close();}
+}"""
+def expected_hashes(count,size):
+    result=[]
+    payload=bytearray(size)
+    for i in range(count):
+        payload[0]=i+1
+        payload[-1]=255-i
+        result.append(hashlib.sha256(payload).hexdigest())
+    return result
+
+
 SEED_PHOTO=r"""async size=>{
  const db=await new Promise((resolve,reject)=>{
   const req=indexedDB.open('surveyFieldNoteDB');
@@ -50,7 +98,11 @@ def host_only(sdp):
     assert candidates and all(' typ host' in x for x in candidates)
     return len(candidates)
 
-async def run(engine):
+async def run(engine,gib=False):
+    count,size=(32,32*1024*1024) if gib else (1,SIZE)
+    payload_bytes=count*size
+    fixture={'count':count,'size':size}
+    expected=expected_hashes(count,size)
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     url=f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
@@ -91,7 +143,7 @@ async def run(engine):
                                 msg=json.loads(message)
                                 if state=='hello' and msg.get('type')=='hello':
                                     state='data';send(ch,{'type':'ready'});return
-                                if state=='data' and msg.get('type')=='end' and msg.get('bytes')==received and received>SIZE:
+                                if state=='data' and msg.get('type')=='end' and msg.get('bytes')==received and received>payload_bytes:
                                     output.flush();os.fsync(output.fileno());output.close()
                                     assert path.stat().st_size==received
                                     state='complete'
@@ -99,7 +151,7 @@ async def run(engine):
                                     completed.set();return
                                 raise ValueError('Unexpected control')
                             assert state=='data' and isinstance(message,bytes)
-                            assert 0<len(message)<=16384 and received+len(message)<=64*1024*1024
+                            assert 0<len(message)<=16384 and received+len(message)<=payload_bytes+64*1024*1024
                             assert output.write(message)==len(message)
                             received+=len(message)
                             send(ch,{'type':'ack','bytes':received})
@@ -111,8 +163,12 @@ async def run(engine):
                 try:
                     await page.goto(url)
                     await page.evaluate(SEED)
-                    await page.evaluate(SEED_PHOTO,SIZE)
+                    estimate=await page.evaluate('async()=>await navigator.storage.estimate()')
+                    assert estimate['quota']-estimate['usage']>payload_bytes+128*1024*1024
+                    await page.evaluate(SEED_LARGE,fixture)
+                    assert await page.evaluate(FINGERPRINT,fixture)==expected
                     before=await page.evaluate(READONLY)
+                    print(json.dumps({'phase':'seeded','engine':engine,'payloadBytes':payload_bytes}),flush=True)
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
                     offer=await page.evaluate(DECODE,await page.locator('#peer-local').input_value())
@@ -126,6 +182,7 @@ async def run(engine):
                     await page.locator('#peer-remote').fill(json.dumps(answer))
                     await page.locator('#peer-apply').click()
                     await asyncio.wait_for(channel_open.wait(),timeout=40)
+                    print(json.dumps({'phase':'paired','engine':engine,'nativeState':pc.connectionState}),flush=True)
                     assert error is None
                     await page.wait_for_function("()=>!document.querySelector('#start').disabled",timeout=15000)
                     await page.evaluate("""()=>{
@@ -139,18 +196,25 @@ async def run(engine):
                       }});
                     }""")
                     await page.locator('#start').click()
-                    await asyncio.wait_for(completed.wait(),timeout=120)
+                    await asyncio.wait_for(completed.wait(),timeout=40*60 if gib else 120)
                     assert error is None and state=='complete'
                     await page.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=15000)
                     assert await page.evaluate(READONLY)==before
+                    assert await page.evaluate(FINGERPRINT,fixture)==expected
                     assert verify(path)['valid_internal_checksums']
-                    expected=bytearray(SIZE);expected[0]=173;expected[-1]=91
+                    hashes=[]
                     with zipfile.ZipFile(path) as z:
                         assert z.testzip() is None
-                        items=[i for i in z.infolist() if i.file_size==SIZE]
-                        assert len(items)==1 and hashlib.sha256(z.read(items[0])).digest()==hashlib.sha256(expected).digest()
+                        for item in z.infolist():
+                            if item.file_size!=size:continue
+                            h=hashlib.sha256()
+                            with z.open(item) as stream:
+                                for block in iter(lambda:stream.read(2*1024*1024),b''):
+                                    h.update(block)
+                            hashes.append(h.hexdigest())
+                    assert Counter(hashes)==Counter(expected)
                     return {'engine':engine,'nativeReceiver':True,'status':'passed',
-                            'archiveBytes':received,'sourceUnchanged':True,
+                            'archiveBytes':received,'payloadBytes':payload_bytes,'sourceHashesVerified':count,'sourceUnchanged':True,
                             'streamOnly':True,'offerCandidates':offer_candidates,
                             'answerCandidates':answer_candidates}
                 except Exception as exc:
@@ -170,5 +234,6 @@ async def run(engine):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--engine',required=True,choices=['chromium','webkit'])
+    parser.add_argument('--gib',action='store_true')
     args=parser.parse_args()
-    print(json.dumps(asyncio.run(run(args.engine))),flush=True)
+    print(json.dumps(asyncio.run(run(args.engine,args.gib))),flush=True)

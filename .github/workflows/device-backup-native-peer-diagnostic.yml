@@ -15,10 +15,14 @@ jobs:
         include:
           - engine: chromium
             runner: ubuntu-24.04
+            fixture: small
+            args: ''
           - engine: webkit
             runner: macos-15-intel
+            fixture: gib
+            args: --gib
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,4 +37,4 @@ jobs:
             python -m playwright install --with-deps chromium
           fi
       - name: Test published sender against native receiver using only synthetic data
-        run: python tests/device_backup_native_peer_diagnostic.py --engine ${{ matrix.engine }}
+        run: python tests/device_backup_native_peer_diagnostic.py --engine ${{ matrix.engine }} ${{ matrix.args }}
