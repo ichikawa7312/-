@@ -1,8 +1,9 @@
-"""Exercise the actual GUI worker in a separate thread with a real sender.
+"""Exercise the actual GUI worker in its exact candidate environment.
 
-Uses the exact proposed Windows runtime, default Playwright event loop,
-and the GUI worker's own Selector loop. No Tk UI automation, real device
-data, external relay, browser security override, or production writes.
+A separate subprocess avoids Playwright's conflicting pyee dependency.
+The private stdin/stdout pipe carries only synthetic test pairing/events.
+No Tk UI automation, real device data, external relay, browser security
+override, or production writes.
 """
 import asyncio
 from collections import Counter
@@ -10,41 +11,49 @@ import hashlib
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
-import queue
+import sys
+import argparse
 import tempfile
 import threading
 import time
 import zipfile
 
-from device_backup_native_receiver_browser import (
-    Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
-    decode_code, verify, async_playwright, SIZE,
-)
-from sentlog_native_backup_gui import worker
+def worker_process():
+    # No browser-test imports in the candidate environment.
+    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+    from sentlog_native_backup_gui import worker
+    from sentlog_native_backup_receiver import decode_code
+    request=json.loads(sys.stdin.readline())
+    cancel=threading.Event()
+    def watch_cancel():
+        # EOF also cancels if the test controller dies.
+        sys.stdin.readline()
+        cancel.set()
+    threading.Thread(target=watch_cancel,daemon=True).start()
+    def emit(kind,value):
+        print(json.dumps([kind,value],ensure_ascii=True),flush=True)
+    worker(Path(request['path']),decode_code(request['code']),emit,cancel)
 
-async def run():
+async def run(receiver_python):
+    from device_backup_native_receiver_browser import (
+        Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
+        verify, async_playwright, SIZE,
+    )
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     url=f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
-    cancel=threading.Event()
-    events=queue.Queue()
     kinds=[]
-    th=None
+    process=None
     verified_bytes=None
     async def next_event(timeout):
-        deadline=time.monotonic()+timeout
-        while time.monotonic()<deadline:
-            try:
-                kind,value=events.get_nowait()
-            except queue.Empty:
-                await asyncio.sleep(.05)
-                continue
-            kinds.append(kind)
-            if kind in ('failed','cleanup-warning'):
-                # The worker emits only sanitized exception type names.
-                raise RuntimeError(kind+': '+str(value))
-            return kind,value
-        raise TimeoutError('GUI event deadline')
+        line=await asyncio.wait_for(process.stdout.readline(),timeout)
+        if not line:
+            raise RuntimeError('GUI worker exited before completion')
+        kind,value=json.loads(line)
+        kinds.append(kind)
+        if kind in ('failed','cleanup-warning'):
+            raise RuntimeError(kind)
+        return kind,value
     try:
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'GUI-日本語.zip'
@@ -62,10 +71,14 @@ async def run():
                     before=await page.evaluate(READONLY)
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
-                    offer=decode_code(await page.locator('#peer-local').input_value())
-                    th=threading.Thread(target=worker,args=(path,offer,
-                        lambda kind,value:events.put((kind,value)),cancel),daemon=False)
-                    th.start()
+                    code=await page.locator('#peer-local').input_value()
+                    process=await asyncio.create_subprocess_exec(
+                        str(Path(receiver_python).resolve()), '-u', str(Path(__file__).resolve()),
+                        '--worker', stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                        limit=1024*1024)
+                    process.stdin.write((json.dumps({'path':str(path),'code':code})+'\n').encode('ascii'))
+                    await process.stdin.drain()
                     kind,answer=await next_event(70)
                     assert kind=='answer' and not path.exists()
                     await page.locator('#peer-remote').fill(answer)
@@ -94,8 +107,8 @@ async def run():
                         elif kind=='finished':
                             break
                     assert kinds[-1]=='finished' and verified_bytes is not None
-                    await asyncio.to_thread(th.join,10)
-                    assert not th.is_alive()
+                    process.stdin.close()
+                    assert await asyncio.wait_for(process.wait(),10)==0
                     assert path.stat().st_size==verified_bytes
                     assert not path.with_name(path.name+'.partial').exists()
                     await page.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=15000)
@@ -116,14 +129,35 @@ async def run():
                     print(json.dumps({'guiWorker':True,'archiveBytes':verified_bytes,
                          'sourceUnchanged':True,'streamOnly':True,
                          'verifiedBeforeFinished':True,'workerStopped':True}),flush=True)
+                except Exception as exc:
+                    # Do not print pairing codes or paths from browser exceptions.
+                    print(json.dumps({'guiWorker':True,'status':'failed',
+                        'exception':type(exc).__name__,'events':kinds[-10:]}),flush=True)
+                    raise SystemExit(1) from None
                 finally:
-                    cancel.set()
-                    if th is not None:
-                        await asyncio.to_thread(th.join,75)
-                        assert not th.is_alive()
-                    await ctx.close()
+                    try:
+                        if process is not None and process.returncode is None:
+                            process.stdin.close()
+                            try:
+                                # Drain the private pipe to allow orderly cancellation.
+                                await asyncio.wait_for(process.communicate(),75)
+                            except asyncio.TimeoutError:
+                                process.kill()
+                                await process.wait()
+                                raise RuntimeError('GUI worker cancellation timeout') from None
+                    finally:
+                        await ctx.close()
     finally:
         server.shutdown();server.server_close()
 
 if __name__=='__main__':
-    asyncio.run(run())
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--worker',action='store_true')
+    parser.add_argument('--receiver-python')
+    args=parser.parse_args()
+    if args.worker:
+        worker_process()
+    elif args.receiver_python:
+        asyncio.run(run(args.receiver_python))
+    else:
+        parser.error('--receiver-python is required')
