@@ -2,7 +2,7 @@
 import argparse, functools, json, tempfile, threading
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 p=argparse.ArgumentParser()
 p.add_argument('--root',type=Path,required=True)
 p.add_argument('--engine',choices=['webkit','chromium'],required=True)
@@ -18,7 +18,8 @@ try:
         page.goto(url)
         page.locator('#start:enabled').wait_for(timeout=20000)
         page.locator('#start').click()
-        page.wait_for_function("document.querySelector('#result').textContent.includes('1: uncertain retained')",timeout=20000)
+        # Locator assertions do not evaluate a JavaScript string under the trial's strict CSP.
+        expect(page.locator('#result')).to_contain_text('1: uncertain retained', timeout=20000)
         first=json.loads(page.locator('#result').inner_text())
         context.close()
         context=engine.launch_persistent_context(profile,headless=True)
@@ -27,7 +28,7 @@ try:
         page.goto(url,wait_until='domcontentloaded')
         page.locator('#resume:enabled').wait_for(timeout=20000)
         page.locator('#resume').click()
-        page.wait_for_function("document.querySelector('#result').textContent.includes('2: exact receipt verified')",timeout=20000)
+        expect(page.locator('#result')).to_contain_text('2: exact receipt verified', timeout=20000)
         result=json.loads(page.locator('#result').inner_text())
         assert result['requestSha256']==first['requestSha256'] and result['sends']==1
         assert result['events']==3 and result['matchedUnits']==2 and result['sourceAckAuthorized'] is False
