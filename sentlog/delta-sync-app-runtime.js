@@ -28,13 +28,17 @@
   function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,authorizeScope=async()=>{},
     install,applyProjection,readFile,withFileLock,actor,onStatus=()=>{},onPhotoReceived=()=>{},onFileJournaled=()=>{},canProject=()=>true,recoverShared=null,
     network=()=>root.navigator?.onLine!==false,visible=()=>!root.document?.hidden,
-    factories={},inspectRecoveryEvidence=null,retainRecoveryRequest=null,fetch:fetcher=root.fetch}={}){
+    factories={},inspectRecoveryEvidence=null,retainRecoveryRequest=null,
+    inspectRecoveryReceipt=null,lookupRecoveryReceipt=null,fetch:fetcher=root.fetch}={}){
     insist(records?.deltaJournal&&[session,ensureSession,authGeneration,subscribeAuth,deviceId,install,
       applyProjection,readFile,withFileLock,actor,canProject,onFileJournaled].every(x=>typeof x==='function')&&(recoverShared===null||typeof recoverShared==='function'),
       'DELTA_APP_CONFIG','編集・保存・同期の接続方法を確認できません');
     insist(inspectRecoveryEvidence===null||typeof inspectRecoveryEvidence==='function','DELTA_APP_CONFIG','復旧診断の設定が不正です');
     insist(retainRecoveryRequest===null||(typeof retainRecoveryRequest==='function'&&inspectRecoveryEvidence!==null),
       'DELTA_APP_CONFIG','復旧準備の設定が不正です');
+    insist((inspectRecoveryReceipt===null&&lookupRecoveryReceipt===null)||
+      (typeof inspectRecoveryReceipt==='function'&&typeof lookupRecoveryReceipt==='function'&&retainRecoveryRequest!==null),
+      'DELTA_APP_CONFIG','復旧受領照合の設定が不正です');
     const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve(),recoveryInspection=false;
     const heavy=['controller','bridge','replica','assets','assetTransport','assetStore','store'];
     const J=()=>root.SentlogDeltaAppJournal||(typeof module==='object'&&module.exports?require('./delta-sync-app-journal.js'):null);
@@ -184,15 +188,22 @@
     // refresh auth, create a replica, subscribe to realtime, or send/ACK.
     // The production constructor does not enable the scanner.
     async function inspectHistoricRecovery(cp,options={}){
-      return historicRecovery(cp,options,false);
+      return historicRecovery(cp,options,'inspect');
     }
     // Explicit CI-only opt-in: retain an immutable, unauthorized request in
     // the isolated retry journal. No send, ACK, rebind or source-store write.
     async function prepareHistoricRecovery(cp,options={}){
       insist(retainRecoveryRequest!==null,'DELTA_RECOVERY_DISABLED','復旧準備は未提供です');
-      return historicRecovery(cp,options,true);
+      return historicRecovery(cp,options,'prepare');
     }
-    async function historicRecovery(cp,{signal}={},prepare){
+    // CI-only receipt lookup after a lost response or restart. It must use
+    // the previously retained request, not recalculate a new recovery plan.
+    // No production receipt endpoint or send/ACK is enabled.
+    async function inspectHistoricRecoveryReceipt(cp,options={}){
+      insist(inspectRecoveryReceipt!==null,'DELTA_RECOVERY_DISABLED','復旧受領照合は未提供です');
+      return historicRecovery(cp,options,'receipt');
+    }
+    async function historicRecovery(cp,{signal}={},mode){
       insist(inspectRecoveryEvidence!==null,'DELTA_RECOVERY_DISABLED','復旧診断は未提供です');
       insist(!closed&&!recoveryInspection&&!signal?.aborted&&cp?.id&&cp?.client_key,
         'DELTA_RECOVERY_BUSY','復旧診断を開始できません');
@@ -235,6 +246,37 @@
             insist(pid===scope.projectId,'DELTA_RECOVERY_SCOPE','別案件を診断できません');
             const value=await transport.list(pid,after,limit,{...options,signal});verify();return value;}
         });
+        if(mode==='receipt'){
+          // The adapter is explicitly injected by the disposable harness.
+          // It receives only the frozen request and current scoped identity.
+          // Validate binding before and after each lookup; no new draft.
+          let lookedUp=false;
+          const receiptTransport=Object.freeze({...readOnly,
+            lookupRecoveryReceipt:async(request)=>{
+              verify();
+              const before=await journal.readBindingState(project.client_key);verify();
+              insist(C.equal(binding,before)&&request?.pid===scope.projectId&&
+                request.old_did===binding.scope.deviceId&&request.new_did===scope.deviceId&&
+                request.bid===binding.baselineId,
+                'DELTA_RECOVERY_CHANGED','保存済み復旧要求の所属が一致しません');
+              insist(!lookedUp,'DELTA_RECOVERY_EVIDENCE','復旧受領照合が重複しました');
+              lookedUp=true;
+              const reply=await lookupRecoveryReceipt({request:copy(request),scope:copy(scope),signal});verify();
+              const after=await journal.readBindingState(project.client_key);verify();
+              insist(C.equal(binding,after),'DELTA_RECOVERY_CHANGED','照合中に保存先が変わりました');
+              return reply;
+            }});
+          const result=await inspectRecoveryReceipt({indexedDB:root.indexedDB,scope:copy(scope),
+            transport:receiptTransport,currentScope:current,authGeneration,signal});
+          verify();
+          const finalBinding=await journal.readBindingState(project.client_key);verify();
+          insist(C.equal(binding,finalBinding),'DELTA_RECOVERY_CHANGED','照合中に保存先が変わりました');
+          insist(lookedUp&&result?.frozenRequestObserved===true&&
+            result.authenticatedTransportVerified===false&&result.readyForReplay===false&&result.ackAuthorized===false&&
+            ['unknown','matched-exact'].includes(result.receiptState),
+            'DELTA_RECOVERY_EVIDENCE','復旧受領照合の安全条件が一致しません');
+          return result;
+        }
         const evidence=await inspectRecoveryEvidence({indexedDB:root.indexedDB,oldScope:copy(binding.scope),
           scope:copy(scope),localProjectId:project.client_key,baselineId:binding.baselineId,
           transport:readOnly,currentScope:current,authGeneration,signal});
@@ -245,7 +287,7 @@
           same(evidence.oldScope,binding.scope)&&same(evidence.currentScope,scope)&&
           evidence.localProjectId===project.client_key&&evidence.baselineId===binding.baselineId,
           'DELTA_RECOVERY_EVIDENCE','診断結果の安全条件が一致しません');
-        if(!prepare)return evidence;
+        if(mode!=='prepare')return evidence;
         const draft=evidence.batchEvidence?.draft;
         insist(draft?.authorized===false&&draft.reason===null&&draft.request&&
           evidence.observedAuthGeneration===generation,
@@ -519,7 +561,7 @@
       check(c);await c.controller.project();check(c);return {saved:true};
       });
     }
-    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
+    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,inspectHistoricRecoveryReceipt,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
       isActive:id=>contexts.get(id)?.mode?.enabled===true,
       wake(){for(const c of contexts.values())if(current(c)){c.transport.wake();
         if(c.parked)queueParked(c);else{c.replica?.onOnline();projectSoon(c);}}},

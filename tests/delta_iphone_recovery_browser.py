@@ -84,8 +84,11 @@ SETUP=r"""async()=>{
  assert(disabledRejected&&rpcReads===0,'default app must not start diagnostic');
  disabledRejected=false;
  try{await disabled.prepareHistoricRecovery(cp);}catch(error){disabledRejected=error.code==='DELTA_RECOVERY_DISABLED';}
- finally{disabled.close();}
  assert(disabledRejected&&rpcReads===0,'default app must not prepare retry');
+ disabledRejected=false;
+ try{await disabled.inspectHistoricRecoveryReceipt(cp);}catch(error){disabledRejected=error.code==='DELTA_RECOVERY_DISABLED';}
+ finally{disabled.close();}
+ assert(disabledRejected&&rpcReads===0,'default app must not look up receipt');
  const integrated=RecoveryTest.app.createRuntime({...appOptions,inspectRecoveryEvidence:disk.inspectRecoveryBatchEvidence,
   retainRecoveryRequest:retry.retainFrozenRequest});
  let frozen=null,durability='strict';
@@ -171,6 +174,58 @@ RESTORE=r"""async saved=>{
    baselineId:'base',transport:received,currentScope:()=>now,authGeneration:()=>0});
   assert(later.batchEvidence.draft.request===null&&!later.readyForReplay,'observed alternate authorized new draft');
   assert(C.equal(saved.before,[later.disk.oldReplicaSha256,later.retainedWal.sha256,later.cameraOriginalStore.sha256]),'receipt changed source bytes');
+  // Reopen through the application coordinator, not a new recovery plan.
+  // This adapter is deliberately CI-only and cannot access a production RPC.
+  const forbidden=()=>{throw Error('receipt entered normal writer or replanned');};
+  let appGeneration=0,lookupCalls=0,closeCalls=0,source=transport;
+  const readBindingState=async id=>{
+   assert(id===localProjectId,'wrong binding');
+   const db=await new Promise((resolve,reject)=>{const q=indexedDB.open('surveyFieldNoteDB',2);
+    q.onupgradeneeded=()=>q.transaction.abort();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+   try{return await new Promise((resolve,reject)=>{const tx=db.transaction('sentlog_delta_control_v1','readonly');
+    const q=tx.objectStore('sentlog_delta_control_v1').get('binding:'+id);let value;
+    q.onsuccess=()=>{value=q.result;};tx.oncomplete=()=>resolve(value);tx.onabort=()=>reject(tx.error);});}
+   finally{db.close();}
+  };
+  let changeAuth=false;
+  const app=RecoveryTest.app.createRuntime({records:{deltaJournal:{readBindingState}},
+   session:()=>({user:{id:now.ownerId}}),ensureSession:forbidden,authGeneration:()=>appGeneration,
+   subscribeAuth:()=>()=>{},deviceId:()=>now.deviceId,authorizeScope:forbidden,install:forbidden,
+   applyProjection:forbidden,readFile:forbidden,withFileLock:forbidden,actor:forbidden,
+   inspectRecoveryEvidence:forbidden,retainRecoveryRequest:forbidden,
+   inspectRecoveryReceipt:retry.inspectFrozenReceiptLookup,
+   lookupRecoveryReceipt:async({request,scope})=>{
+    assert(C.equal(request,r)&&C.equal(scope,now),'app lookup changed identity');
+    lookupCalls++;const result=await source.lookupRecoveryReceipt(request);
+    if(changeAuth)appGeneration++;
+    return result;
+   },
+   factories:{store:forbidden,replica:forbidden,provider:()=>({rpc:async(name,args)=>{
+    assert(args.p_project_id===now.projectId&&args.p_device_id===now.deviceId,'wrong read identity');
+    if(name==='sentlog_delta_inspect_v1')return source.inspect();
+    if(name==='sentlog_delta_list_groups_v1')return source.list(args.p_project_id,args.after,args.limit);
+    return forbidden();
+   }}),transport:({scope,provider})=>({getScope:()=>scope,
+    inspect:()=>provider.rpc('sentlog_delta_inspect_v1',{p_project_id:scope.projectId,p_device_id:scope.deviceId}),
+    list:(pid,after,limit)=>provider.rpc('sentlog_delta_list_groups_v1',{p_project_id:pid,p_device_id:scope.deviceId,after,limit}),
+    push:forbidden,close(){closeCalls++;}})}});
+  try{
+   const cp={id:now.projectId,client_key:localProjectId};
+   const unknown=await app.inspectHistoricRecoveryReceipt(cp);
+   assert(unknown.receiptState==='unknown'&&!unknown.ackAuthorized&&!unknown.readyForReplay,'app unknown unsafe');
+   source=received;
+   const matched=await app.inspectHistoricRecoveryReceipt(cp);
+   assert(matched.receiptState==='matched-exact'&&matched.requestSha256===row.requestSha256&&
+    !matched.readyForReplay&&!matched.ackAuthorized,'app exact receipt unsafe');
+   changeAuth=true;let stopped=false;
+   try{await app.inspectHistoricRecoveryReceipt(cp);}catch(error){stopped=error.code==='DELTA_RECOVERY_CHANGED';}
+   assert(stopped&&lookupCalls===3&&closeCalls===3,'app auth change or transport cleanup failed');
+  }finally{app.close();}
+  assert(C.equal(row,await retry.readFrozenRequest({indexedDB,currentScope:now})),'app readback altered frozen request');
+  const preserved=await disk.inspectRecoveryBatchEvidence({indexedDB,oldScope:old,scope:now,localProjectId,
+   baselineId:'base',transport:received,currentScope:()=>now,authGeneration:()=>0});
+  assert(C.equal(saved.before,[preserved.disk.oldReplicaSha256,preserved.retainedWal.sha256,preserved.cameraOriginalStore.sha256]),
+   'app readback changed source bytes');
   exactReadback=true;
  }
  return {preserved:true,retryReopened:!!row,unknownNeverAuthorizes:!!row,exactReadback};
