@@ -22,6 +22,7 @@ try:
         # Locator assertions do not evaluate a JavaScript string under the trial's strict CSP.
         expect(page.locator('#result')).to_contain_text('1: uncertain retained', timeout=20000)
         first=json.loads(page.locator('#result').inner_text())
+        assert first['cachedAssets']==7 and first['controlled'] is True
         context.close()
         # Make origin access impossible independently of browser emulation.
         # A successful second navigation must use persistent offline assets.
@@ -33,13 +34,18 @@ try:
             assert probe.connect_ex(('127.0.0.1',server.server_port)) != 0, 'Trial origin still reachable'
         context=engine.launch_persistent_context(profile,headless=True)
         page=context.pages[0]
-        context.set_offline(True)
+        # WebKit may reject navigation under Playwright's offline emulation
+        # before the persisted service worker can handle it. The real origin
+        # is already unreachable: do not emulate until the document exists.
+        # No HTTP fallback, route interception or online server restart.
         page.goto(url,wait_until='domcontentloaded')
         page.locator('#resume:enabled').wait_for(timeout=20000)
-        # Reapply the offline transition to the live document: the restored
-        # service-worker navigation can retain a stale online indicator.
-        # The origin stays stopped even during this emulation transition.
-        context.set_offline(False)
+        # Exercise the actual transport's offline gate in the restored document.
+        # The origin stays stopped throughout; successful navigation already
+        # required a persisted offline shell independent of this emulation.
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            assert probe.connect_ex(('127.0.0.1',server.server_port)) != 0, 'Trial origin became reachable'
         context.set_offline(True)
         expect(page.locator('#network')).to_have_text('offline', timeout=20000)
         page.locator('#resume').click()

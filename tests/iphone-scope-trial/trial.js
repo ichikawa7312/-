@@ -64,7 +64,7 @@ async function stage1(){
   ok(rejected,'Expected uncertain delivery');const stored=await session.read(row.id);
   ok(stored.state==='uncertain'&&canon(stored.request)===canon(r)&&read('accepted')?.sends===1,'Uncertain evidence not retained');
   write('checkpoint',{id:row.id,requestSha256:row.requestSha256,page:pageId});
-  show({stage:'1: uncertain retained',build,requestSha256:row.requestSha256,sends:1,sourceAckAuthorized:false,instruction:'画面を閉じて再度開いてください。'});
+  show({stage:'1: uncertain retained',build,requestSha256:row.requestSha256,sends:1,cachedAssets,controlled:!!navigator.serviceWorker.controller,sourceAckAuthorized:false,instruction:'画面を閉じて再度開いてください。'});
  }finally{close();}
 }
 async function stage2(){
@@ -92,6 +92,16 @@ async function stage2(){
  }finally{close();}
 }
 let busy=false;const pageId=crypto.randomUUID();
+let cachedAssets=0;
+async function verifyOfflineShell(){
+ const names=['index.html','trial.css','trial.js','record-collaboration.js','delta-sync-core.js','delta-sync-transport.js','delta-sync-recovery-session.js'];
+ const cacheName='sentlog-physical-receipt-trial-'+build;
+ ok((await caches.keys()).includes(cacheName),'Build cache missing');
+ const cache=await caches.open(cacheName);
+ for(const name of names){const response=await cache.match(new URL('./'+name,location.href).href);ok(response?.ok,'Missing cached asset: '+name);}
+ ok(navigator.serviceWorker.controller,'Offline shell not controlled');
+ return names.length;
+}
 function networkStatus(){ $('network').textContent=navigator.onLine?'online':'offline'; }
 window.addEventListener('online',networkStatus);
 window.addEventListener('offline',networkStatus);
@@ -107,6 +117,7 @@ try{
  await navigator.serviceWorker.register('./sw.js',{scope:'./'});
  await navigator.serviceWorker.ready;
  if(!navigator.serviceWorker.controller)await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('Offline shell not controlled')),10000);navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);resolve();},{once:true});if(navigator.serviceWorker.controller){clearTimeout(timer);resolve();}});
+ cachedAssets=await verifyOfflineShell();
  $('start').onclick=run(stage1);$('resume').onclick=run(stage2);buttons();
  show(read('checkpoint')?'再起動後の照合を実行できます。':'合成データ試験の準備完了');
 }catch(e){show({stage:'STOP',error:e.message,build});}
