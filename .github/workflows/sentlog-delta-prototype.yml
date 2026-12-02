@@ -1,5 +1,7 @@
 name: Sentlog delta-sync prototype safety tests
 on:
+  push:
+    branches: ['fix/iphone-mixed-bound-project-scopes-20261130']
   pull_request:
     paths:
       - 'sentlog/delta-sync-*.js'
