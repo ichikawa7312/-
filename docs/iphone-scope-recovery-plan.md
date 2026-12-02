@@ -75,3 +75,25 @@ The opt-in application coordinator can now reopen the frozen request for receipt
 The native PostgreSQL planner contract now derives the exact batch from the actual WAL/replica/PDF/camera-original evidence reader and immutable retry journal (pinned in-memory IndexedDB adapter). It reopens that request before calling the private rollback-only SQL test transaction, verifies native receipts against the frozen row, and checks unchanged protected hashes and retry row. No production sender, physical ownership proof, native iPhone storage or recovery authorization is supplied.
 
 The disposable native race suite also exercises concurrent complete ordered batches (one solo and one atomic group), a separate receipt lookup before commit, an exact same-destination retry and a competing destination, followed by a fresh-connection receipt comparison. The test requires actual lock overlap and checks the complete sequence range and durable mapping. Missing receipt is not replay authority. No production sender, device ownership proof, app ACK, or live data changes are introduced.
+# 2026-12-03: 実送信経路の追加（本番未適用）
+
+検証専用の再送トランザクションを `db/device_scope_recovery_v1.sql` へ移し、
+現在の認証ユーザー・端末で呼ぶ復旧RPCと受領照会RPCを追加した。
+既存のSQL試験はこの実装を呼び、別の試験専用本体を保持しない。
+
+アプリの `sendHistoricRecovery(cp)` は、保存済みの旧bindingと実レプリカから
+作った要求を専用IndexedDBへ永続化してから送信する。通信結果が不明なら
+同じ要求の受領結果を先に照会し、実際のイベント履歴と一致した場合だけ
+そのバッチを確認済みとする。旧端末IDでは送信せず、元WALや旧bindingは変更しない。
+
+`tests/delta_recovery_app_e2e.cjs` は実際のrecord-store、IndexedDB、配信用の
+ブラウザー証跡モジュール、アプリランタイム、REST transport、認証ロールの
+PostgreSQL RPCを接続して検証する。単独編集と原子グループの一括受領、
+受領直後の通信断、再起動後の照会、重複送信防止、写真・PDFの合成バイトと
+元レプリカ・WAL・bindingの不変を確認する。物理iPhoneの試験ではない。
+
+この追加だけでは通常同期への復帰は完了しない。`syncResumed` と
+`ackAuthorized` はfalseのままである。残る実装は未投影WALの保護付き取込み、
+複数バッチを順に扱うコーディネーター、実端末容量に対応する読取り、
+受領済み全履歴の現登録レプリカへの適用と照合後のbinding引継ぎである。
+DBスクリプトの本番適用、PRのmainへの反映、実機での旧11案件復旧は未実施。

@@ -143,6 +143,8 @@ jobs:
           node tests/delta_legacy_unicode_pglite.cjs
           node tests/delta_checkpoint_pglite.cjs
           node tests/delta_app_backend.test.cjs
+          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs
+          node tests/delta_recovery_app_e2e.cjs
           node tests/delta_release_pglite.cjs
           node tests/delta_receipt_cache_pglite.cjs
           node tests/delta_activation_performance_pglite.cjs
@@ -305,6 +307,7 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/sentlog-recovery-sql-deps/node_modules"
           psql -v ON_ERROR_STOP=1 -f tests/delta_iphone_recovery_server.sql
+          psql -v ON_ERROR_STOP=1 -f tests/delta_device_scope_recovery_rpc.sql
           node tests/delta_iphone_recovery_planner_sql.cjs
           bash tests/delta_iphone_recovery_server_races.sh
 

@@ -66,7 +66,7 @@ expect_collision() {
   local pid=$1 logfile=$2
   if wait "$pid"; then cat "$logfile"; echo 'both transactions accepted the same original ID' >&2; return 1; fi
   # Distinguish a real reservation conflict from timeout, setup, or SQL error.
-  grep -q '23505' "$logfile" && grep -q 'test_recovery_ids_pkey' "$logfile" || { cat "$logfile"; return 1; }
+  grep -q '23505' "$logfile" && grep -q 'device_recovery_ids_pkey' "$logfile" || { cat "$logfile"; return 1; }
 }
 
 normal old-wins 5 test-recovery-old-first >"$dir/old-first" 2>&1 & a=$!

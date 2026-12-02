@@ -28,7 +28,7 @@
   function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,authorizeScope=async()=>{},
     install,applyProjection,readFile,withFileLock,actor,onStatus=()=>{},onPhotoReceived=()=>{},onFileJournaled=()=>{},canProject=()=>true,recoverShared=null,
     network=()=>root.navigator?.onLine!==false,visible=()=>!root.document?.hidden,
-    factories={},inspectRecoveryEvidence=null,retainRecoveryRequest=null,
+    factories={},inspectRecoveryEvidence=root.SentlogScopeRecovery?.inspectRecoveryBatchEvidence||null,retainRecoveryRequest=null,
     inspectRecoveryReceipt=null,lookupRecoveryReceipt=null,fetch:fetcher=root.fetch}={}){
     insist(records?.deltaJournal&&[session,ensureSession,authGeneration,subscribeAuth,deviceId,install,
       applyProjection,readFile,withFileLock,actor,canProject,onFileJournaled].every(x=>typeof x==='function')&&(recoverShared===null||typeof recoverShared==='function'),
@@ -203,12 +203,19 @@
       insist(inspectRecoveryReceipt!==null,'DELTA_RECOVERY_DISABLED','復旧受領照合は未提供です');
       return historicRecovery(cp,options,'receipt');
     }
+    // Explicit authenticated resend. The exact request is durable before any
+    // network write, and accepted history is read back before reporting it.
+    // This entry point never impersonates the old device, changes the source
+    // binding, ACKs its WAL, or resumes ordinary sync prematurely.
+    async function sendHistoricRecovery(cp,options={}){
+      return historicRecovery(cp,options,'send');
+    }
     async function historicRecovery(cp,{signal}={},mode){
       insist(inspectRecoveryEvidence!==null,'DELTA_RECOVERY_DISABLED','復旧診断は未提供です');
       insist(!closed&&!recoveryInspection&&!signal?.aborted&&cp?.id&&cp?.client_key,
         'DELTA_RECOVERY_BUSY','復旧診断を開始できません');
       recoveryInspection=true;
-      let transport;
+      let transport,recoverySession;
       try{
         const project=copy(cp),generation=authGeneration();
         const scope={ownerId:session()?.user?.id,projectId:project.id,deviceId:deviceId(project)};
@@ -226,14 +233,18 @@
           typeof binding.scope?.deviceId==='string'&&binding.scope.deviceId&&binding.scope.deviceId!==scope.deviceId&&
           typeof binding.baselineId==='string'&&binding.baselineId,
           'DELTA_RECOVERY_SCOPE','以前の保存先を確認できません');
+        const verifyBinding=async()=>{verify();const latest=await journal.readBindingState(project.client_key);verify();
+          insist(C.equal(binding,latest),'DELTA_RECOVERY_CHANGED','復旧中に案件の保存先が変わりました');};
         const raw=make.provider({url,key,session,fetch:fetcher});
-        // The transport may use POST for a read RPC. Allow only the two
-        // known read operations, with the exact CURRENT project/device.
+        // A resend can call only the dedicated atomic recovery protocol.
+        // Ordinary append, registration and baseline activation remain denied.
         const provider={getSession:()=>raw.getSession(),peekSession:()=>raw.peekSession(),
           getUser:(...args)=>raw.getUser(...args),
           rpc(name,args,options){
             verify();
-            insist(['sentlog_delta_inspect_v1','sentlog_delta_list_groups_v1'].includes(name)&&
+            const allowed=['sentlog_delta_inspect_v1','sentlog_delta_list_groups_v1',
+              ...(mode==='send'?['sentlog_delta_recover_batch_v1','sentlog_delta_recover_receipt_v1']:[])];
+            insist(allowed.includes(name)&&
               args?.p_project_id===scope.projectId&&args?.p_device_id===scope.deviceId,
               'DELTA_RECOVERY_READ_ONLY','復旧診断から変更を送信できません');
             return raw.rpc(name,args,options);
@@ -241,11 +252,46 @@
         transport=make.transport({provider,scope:copy(scope),currentScope:current,online:network});
         const readOnly=Object.freeze({
           getScope:()=>{verify();return transport.getScope();},
-          inspect:async options=>{verify();const value=await transport.inspect({...options,signal});verify();return value;},
+          inspect:async options=>{verify();const value=await transport.inspect({...options,signal});verify();
+            if(mode==='send')await verifyBinding();return value;},
           list:async(pid,after,limit,options)=>{verify();
             insist(pid===scope.projectId,'DELTA_RECOVERY_SCOPE','別案件を診断できません');
-            const value=await transport.list(pid,after,limit,{...options,signal});verify();return value;}
+            const value=await transport.list(pid,after,limit,{...options,signal});verify();
+            if(mode==='send')await verifyBinding();return value;}
         });
+        if(mode==='send'){
+          const sessionApi=root.SentlogDeltaRecoverySession||(typeof module==='object'&&module.exports?
+            require('./delta-sync-recovery-session.js'):null);
+          insist(typeof sessionApi?.createSession==='function','DELTA_RECOVERY_DISABLED','復旧送信を読み込めません');
+          // Check the original binding immediately around every network step.
+          // A stale tab can retain an uncertain request but cannot adopt a new
+          // account, device, baseline or binding while its response is in flight.
+          const guarded=Object.freeze({...readOnly,
+            recoverBatch:async(request,options)=>{
+              verify();const before=await journal.readBindingState(project.client_key);verify();
+              insist(C.equal(binding,before)&&request.old_did===binding.scope.deviceId&&
+                request.bid===binding.baselineId,'DELTA_RECOVERY_CHANGED','復旧送信の保存先が変わりました');
+              const reply=await transport.recoverBatch(request,{...options,signal});verify();
+              insist(C.equal(binding,await journal.readBindingState(project.client_key)),
+                'DELTA_RECOVERY_CHANGED','送信中に保存先が変わりました');verify();return reply;
+            },
+            lookupRecoveryReceipt:async(request,options)=>{
+              verify();const before=await journal.readBindingState(project.client_key);verify();
+              insist(C.equal(binding,before)&&request.old_did===binding.scope.deviceId&&
+                request.bid===binding.baselineId,'DELTA_RECOVERY_CHANGED','保存済み復旧要求の所属が一致しません');
+              const reply=await transport.lookupRecoveryReceipt(request,{...options,signal});verify();await verifyBinding();return reply;
+            }});
+          recoverySession=sessionApi.createSession({indexedDB:root.indexedDB,scope:copy(scope),
+            currentScope:current,authGeneration,transport:guarded});
+          const pending=await recoverySession.current();verify();
+          if(pending&&pending.state!=='not-accepted'){
+            // Recover the outcome of the prior frozen request before planning
+            // anything new. Never invent a replacement after a lost response.
+            const row=await recoverySession.resume(pending.id,{signal});verify();await verifyBinding();
+            if(row.state!=='not-accepted')return {kind:'app-historic-recovery-send-v1',row,
+              sourceRetained:true,syncResumed:false,ackAuthorized:false};
+          }
+        }
         if(mode==='receipt'){
           // The adapter is explicitly injected by the disposable harness.
           // It receives only the frozen request and current scoped identity.
@@ -287,7 +333,7 @@
           same(evidence.oldScope,binding.scope)&&same(evidence.currentScope,scope)&&
           evidence.localProjectId===project.client_key&&evidence.baselineId===binding.baselineId,
           'DELTA_RECOVERY_EVIDENCE','診断結果の安全条件が一致しません');
-        if(mode!=='prepare')return evidence;
+        if(mode!=='prepare'&&mode!=='send')return evidence;
         const draft=evidence.batchEvidence?.draft;
         insist(draft?.authorized===false&&draft.reason===null&&draft.request&&
           evidence.observedAuthGeneration===generation,
@@ -296,6 +342,16 @@
         // preparation. A later auth/binding change stops the operation but
         // must never remove a request that may already be durably frozen.
         verify();
+        if(mode==='send'){
+          const prepared=await recoverySession.prepare(copy(draft.request),{
+            baselineSha256:evidence.disk.baselineSha256,
+            observationSha256:evidence.batchEvidence.observationSha256});verify();
+          insist(C.equal(binding,await journal.readBindingState(project.client_key)),
+            'DELTA_RECOVERY_CHANGED','復旧準備中に保存先が変わりました');verify();
+          const row=await recoverySession.resume(prepared.id,{signal});verify();await verifyBinding();
+          return {kind:'app-historic-recovery-send-v1',row,
+            sourceRetained:true,syncResumed:false,ackAuthorized:false};
+        }
         const row=await retainRecoveryRequest({indexedDB:root.indexedDB,evidence,currentScope:copy(scope)});
         verify();
         const finalBinding=await journal.readBindingState(project.client_key);verify();
@@ -304,7 +360,7 @@
           C.equal(row.request,draft.request)&&row.observationSha256===evidence.batchEvidence.observationSha256,
           'DELTA_RECOVERY_EVIDENCE','保持した復旧要求が診断結果と一致しません');
         return {kind:'isolated-app-recovery-preparation-v1',row,readyForReplay:false,ackAuthorized:false};
-      }finally{try{transport?.close();}finally{recoveryInspection=false;}}
+      }finally{try{recoverySession?.close();transport?.close();}finally{recoveryInspection=false;}}
     }
     function assertConfirmable(c,local){
       insist(local?.phase==='active'&&c.mode?.enabled===true,'DELTA_APP_CONFIRM_PENDING',
@@ -561,7 +617,7 @@
       check(c);await c.controller.project();check(c);return {saved:true};
       });
     }
-    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,inspectHistoricRecoveryReceipt,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
+    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,inspectHistoricRecoveryReceipt,sendHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
       isActive:id=>contexts.get(id)?.mode?.enabled===true,
       wake(){for(const c of contexts.values())if(current(c)){c.transport.wake();
         if(c.parked)queueParked(c);else{c.replica?.onOnline();projectSoon(c);}}},
