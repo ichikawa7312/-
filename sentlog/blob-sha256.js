@@ -376,7 +376,7 @@ var SentlogBlobSha256Build = (() => {
     let pageEnded = false;
     let cancelRead;
     function check() {
-      if (queue.pageHidden || pageEnded || signal?.aborted) throw failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError");
+      if (queue.pageHidden || queue.navigationPending || pageEnded || signal?.aborted) throw failure("BLOB_HASH_ABORTED", "\u30D5\u30A1\u30A4\u30EB\u5185\u5BB9\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F", "AbortError");
       const result = validate();
       if (result && typeof result.then === "function") Promise.resolve(result).catch(() => {
       });
@@ -444,6 +444,16 @@ var SentlogBlobSha256Build = (() => {
         pageEnded = true;
         abort();
       };
+      const onBeforeUnload = () => {
+        if (!queue.navigationPending) {
+          queue.navigationPending = true;
+          setTimeout(() => {
+            queue.navigationPending = false;
+          }, 0);
+        }
+        onPageHide();
+      };
+      globalThis.addEventListener?.("beforeunload", onBeforeUnload, { once: true, capture: true });
       globalThis.addEventListener?.("pagehide", onPageHide, { once: true });
       signal?.addEventListener("abort", abort, { once: true });
       if (signal?.aborted) abort();
@@ -494,6 +504,7 @@ var SentlogBlobSha256Build = (() => {
         } finally {
           hasher?.destroy();
           signal?.removeEventListener("abort", abort);
+          globalThis.removeEventListener?.("beforeunload", onBeforeUnload, true);
           globalThis.removeEventListener?.("pagehide", onPageHide);
           release();
         }

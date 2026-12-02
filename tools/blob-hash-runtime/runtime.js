@@ -35,7 +35,7 @@ export function digest(blob, options = {}) {
   let pageEnded = false;
   let cancelRead;
   function check() {
-    if (queue.pageHidden || pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
+    if (queue.pageHidden || queue.navigationPending || pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
     const result = validate();
     if (result && typeof result.then === 'function') Promise.resolve(result).catch(() => {});
     if (result === false || result && typeof result.then === 'function') {
@@ -90,6 +90,18 @@ export function digest(blob, options = {}) {
       pageEnded = true;
       abort();
     };
+    // WebKit may invalidate a native Blob URL before pagehide during reload.
+    // Cancel active and queued reads at beforeunload as an earlier fence.
+    // If navigation is cancelled, allow fresh jobs on the next task; the
+    // interrupted jobs must never resume, and pagehide remains authoritative.
+    const onBeforeUnload = () => {
+      if (!queue.navigationPending) {
+        queue.navigationPending = true;
+        setTimeout(() => { queue.navigationPending = false; }, 0);
+      }
+      onPageHide();
+    };
+    globalThis.addEventListener?.('beforeunload', onBeforeUnload, { once: true, capture: true });
     globalThis.addEventListener?.('pagehide', onPageHide, { once: true });
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -144,6 +156,7 @@ export function digest(blob, options = {}) {
       } finally {
         hasher?.destroy();
         signal?.removeEventListener('abort', abort);
+        globalThis.removeEventListener?.('beforeunload', onBeforeUnload, true);
         globalThis.removeEventListener?.('pagehide', onPageHide);
         release();
       }

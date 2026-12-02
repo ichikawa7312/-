@@ -119,5 +119,44 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     await (await waitRead(3)).complete();await (await waitRead(4)).complete();
     assert.equal(await large,expected(CHUNK+1));assert.equal(listeners.size,1);assert.equal(shows.size,1);
   });
+  await test('beforeunload cancels native reads before pagehide, including a cancelled navigation',async()=>{
+    const reads=[],events=new Map();
+    class Reader {
+      readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
+      abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
+      async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
+    }
+    const context=vm.createContext({window:{},console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
+      addEventListener(name,fn){if(!events.has(name))events.set(name,new Set());events.get(name).add(fn);},
+      removeEventListener(name,fn){events.get(name)?.delete(fn);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256,fire=name=>{for(const fn of [...(events.get(name)||[])])fn();};
+    const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
+    const first=hash.digest(new Blob([pattern(0,CHUNK+1)])),queued=hash.digest(new Blob(['queued']));
+    const rejected=Promise.all([assert.rejects(first,e=>e.name==='AbortError'),assert.rejects(queued,e=>e.name==='AbortError')]);
+    const active=await waitRead(1),stale=active.onload;
+    fire('beforeunload');
+    assert.equal(active.aborted,true);
+    await assert.rejects(hash.digest(new Blob(['late navigation callback'])),e=>e.name==='AbortError');
+    stale?.();await rejected;
+    assert.equal(reads.length,1);
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(events.get('beforeunload').size,0);
+    const fresh=hash.digest(new Blob(['still here']));
+    await (await waitRead(2)).complete();
+    assert.equal(await fresh,native('still here'));
+    const next=hash.digest(new Blob([pattern(0,CHUNK+1)]));
+    const nextRejected=assert.rejects(next,e=>e.name==='AbortError');
+    const nextRead=await waitRead(3);
+    fire('beforeunload');fire('pagehide');
+    assert.equal(nextRead.aborted,true);await nextRejected;
+    await new Promise(r=>setTimeout(r,10));
+    await assert.rejects(hash.digest(new Blob(['hidden'])),e=>e.name==='AbortError');
+    fire('pageshow');
+    const restored=hash.digest(new Blob(['restored']));
+    await (await waitRead(4)).complete();
+    assert.equal(await restored,native('restored'));
+    assert.equal(events.get('beforeunload').size,0);
+  });
   console.log('PASS bounded Blob SHA-256:',passed,'groups; known vectors, boundaries, 100 MiB, serial reads, cancellation, offline browser');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});
