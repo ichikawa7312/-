@@ -299,8 +299,11 @@ jobs:
         run: bash tests/delta_archive_races.sh
       - name: Verify certified snapshot and real archive races through separate connections
         run: bash tests/delta_checkpoint_races.sh
+      - name: Install pinned IndexedDB adapter for durable recovery SQL contract
+        run: npm install --prefix "$RUNNER_TEMP/sentlog-recovery-sql-deps" --ignore-scripts --no-audit --no-fund --save-exact fake-indexeddb@6.2.8
       - name: Verify isolated old-device recovery transaction and owner-wide write races
         run: |
+          export NODE_PATH="$RUNNER_TEMP/sentlog-recovery-sql-deps/node_modules"
           psql -v ON_ERROR_STOP=1 -f tests/delta_iphone_recovery_server.sql
           node tests/delta_iphone_recovery_planner_sql.cjs
           bash tests/delta_iphone_recovery_server_races.sh

@@ -3,6 +3,10 @@
 // No live account, device or original bytes. All changes are rolled back.
 const assert=require('node:assert/strict');
 const {execFileSync}=require('node:child_process');
+const {createHash}=require('node:crypto');
+const {IDBFactory}=require('fake-indexeddb');
+const {inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
+const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
 const {inspectBatchDraft,inspectBatchReadback}=require('../tools/iphone-scope-recovery-plan.cjs');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
@@ -15,7 +19,8 @@ const old={ownerId,projectId,deviceId:'aaaaaaaa-0000-4000-8000-000000000001'};
 const current={...old,deviceId:'aaaaaaaa-0000-4000-8000-000000000071'};
 const baselineId='77777777-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 // Synthetic manifest receipt: this tests the batch protocol, not baseline coverage.
-const baseline={baselineId,ownerId,projectId,state:'active',deltaEnabled:true,
+const localProjectId='recovery-fixture';
+const baseline={schema:1,baselineId,ownerId,projectId,clientProjectId:localProjectId,snapshotRevision:1,state:'active',deltaEnabled:true,
   manifestSha256:'a'.repeat(64),metadataManifestSha256:'b'.repeat(64),snapshotSha256:'c'.repeat(64)};
 const page="sentlog_delta_private.list_groups('"+projectId+"','"+current.deviceId+"',0,100)";
 function sql(body){
@@ -41,6 +46,42 @@ function transport(snapshot){
       Object.defineProperties(rows,{headSeq:{value:snapshot.headSeq},hasMore:{value:false}});return rows;
     }};
 }
+// Disposable IndexedDB fixtures. Use the actual evidence and retry modules
+// before dispatch to the private, rollback-only native PostgreSQL test.
+const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
+async function seed(f,name,version,stores,write){
+ const db=await new Promise((resolve,reject)=>{
+  const q=f.open(name,version);
+  q.onupgradeneeded=()=>{for(const [n,o] of stores)q.result.createObjectStore(n,o);};
+  q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);
+ });
+ try{await new Promise((resolve,reject)=>{
+  const t=db.transaction(stores.map(x=>x[0]),'readwrite');
+  t.oncomplete=resolve;t.onabort=()=>reject(t.error);write(t);
+ });}finally{db.close();}
+}
+async function seedProtected(f,state){
+ const envelope={storageVersion:1,revision:1,scope:old,state,
+  provenance:{version:1,scope:old,baseline,source:{localProjectId,fingerprint:'d'.repeat(64)},initialStateSha256:hash(state)}};
+ await seed(f,'sentlog-delta-v1',1,[['replicas']],t=>
+  t.objectStore('replicas').put(envelope,JSON.stringify([ownerId,projectId,old.deviceId])));
+ const WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files',d='recovery-drawing';
+ await seed(f,'surveyFieldNoteDB',2,[[WJ],[WC],[WF]],t=>{
+  t.objectStore(WC).put({version:1,kind:'binding',id:'binding',scope:old,localProjectId,baselineId,phase:'active',ackedSeq:1,cutoffSeq:0},'binding:'+localProjectId);
+  t.objectStore(WC).put(1,'clock');
+  t.objectStore(WJ).put({version:1,kind:'sentlog-app-intent',id:'wal:1',seq:1,projectIds:[localProjectId],drawingIds:[d],changes:[],files:[]},1);
+  const meta={id:d,sourceType:'pdf',fileName:'fixture.pdf'};
+  t.objectStore(WF).put(JSON.stringify({projects:[{id:localProjectId,drawings:[meta]}]}),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
+  t.objectStore(WF).put(JSON.stringify({...meta,shapes:[]}),'__sentlog_record__:surveyFieldNoteDrawingV1:'+d);
+  t.objectStore(WF).put(new Blob(['PDF']),'background:'+d);
+  t.objectStore(WF).put(new Blob(['SHARED']),'photo:'+d+':p');
+ });
+ await seed(f,'sentlog-original-photos-v1',1,[['photos'],['meta',{keyPath:'key'}]],t=>{
+  const key=d+':p',blob=new Blob(['CAMERA'],{type:'image/jpeg'});
+  t.objectStore('photos').put(blob,key);
+  t.objectStore('meta').put({key,drawingId:d,photoId:'p',size:blob.size,projectId:localProjectId,originalRevision:'original-v1'});
+ });
+}
 (async()=>{
   const before=fixture();
   assert.equal(before.page.headSeq,4,'run after server fixture and before race suite');
@@ -48,7 +89,21 @@ function transport(snapshot){
   for(const unit of local.outbox)for(const e of D.eventsOf(unit))local.records[D.keyOf(e.drawingId,e.recordId)]=e.record;
   const original=structuredClone(local);
   const plan=snapshot=>inspectBatchDraft({oldState:local,scope:current,baselineId,currentScope:()=>current,transport:transport(snapshot)});
-  const first=await plan(before.page),request=first.batchDraft.request;
+  const first=await plan(before.page);
+  const f=new IDBFactory();await seedProtected(f,local);
+  const evidence=snapshot=>inspectRecoveryBatchEvidence({indexedDB:f,oldScope:old,scope:current,
+    localProjectId,baselineId,transport:transport(snapshot),currentScope:()=>current,authGeneration:()=>0});
+  const scanned=await evidence(before.page);
+  assert.equal(scanned.retainedWal.pendingProjectIntents,0);
+  assert.equal(scanned.drawingReferences.requiredDrawings,1);
+  assert.equal(scanned.drawingReferences.missingFile,0);
+  assert.equal(scanned.cameraOriginalStore.pairedRows,1);
+  const retryOptions={indexedDB:f,currentScope:current};
+  const frozen=await retainFrozenRequest({...retryOptions,evidence:scanned});
+  const reopened=await readFrozenRequest(retryOptions);
+  assert.deepEqual(reopened,frozen);assert.equal(reopened.authorized,false);
+  const request=reopened.request;
+  assert(C.equal(request,first.batchDraft.request),'durable request differs from isolated planner');
   assert.equal(first.readyForReplay,false);assert.equal(first.batchDraft.authorized,false);
   assert.equal(first.counts.absentFromProjectHead,2);assert.equal(request.pinned_head,4);
   assert.equal(request.plan_units.length,2);
@@ -77,6 +132,19 @@ function transport(snapshot){
   const verify=(reply=observed.first,page=observed.page,r=request)=>inspectBatchReadback({
     request:r,oldScope:old,currentScope:current,reply,page});
   const checked=verify();
+  for(const reply of [observed.first,observed.retry,observed.lookup]){
+    const durable=await inspectFrozenReadback({...retryOptions,reply,page:observed.page});
+    assert.equal(durable.requestSha256,frozen.requestSha256);
+    assert.equal(durable.exactReadbackObserved,true);
+    assert.equal(durable.ackAuthorized,false);
+  }
+  const retained=await evidence(observed.page);
+  assert.equal(retained.batchEvidence.draft.request,null);
+  for(const [a,b] of [[retained.disk.oldReplicaSha256,scanned.disk.oldReplicaSha256],
+    [retained.retainedWal.sha256,scanned.retainedWal.sha256],
+    [retained.cameraOriginalStore.sha256,scanned.cameraOriginalStore.sha256]])assert.equal(a,b);
+  assert.deepEqual(await readFrozenRequest(retryOptions),frozen);
+  console.log('PASS durable evidence -> frozen request -> native SQL batch -> exact retained receipt; protected hashes unchanged');
   assert.equal(checked.matchedUnits,2);assert.equal(checked.exactReadbackObserved,true);
   assert.equal(checked.ackAuthorized,false);assert.equal(checked.readyForReplay,false);
   assert.equal(verify(observed.retry).requestSha256,checked.requestSha256);
