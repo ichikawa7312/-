@@ -76,7 +76,53 @@ RESTORE=r"""async saved=>{
  }
  const e=await disk.inspectRecoveryBatchEvidence({indexedDB,oldScope:old,scope:now,localProjectId,baselineId:'base',transport,currentScope:()=>now,authGeneration:()=>0});
  assert(C.equal(saved.before,[e.disk.oldReplicaSha256,e.retainedWal.sha256,e.cameraOriginalStore.sha256]),'source changed after restart');
- return {preserved:true,retryReopened:!!row,unknownNeverAuthorizes:!!row};
+ // A lost response is not a license to recalculate or resend. Simulate a
+ // committed server fixture on reconnect, using the exact durable request.
+ // This is a read-only mocked transport, not a production recovery sender.
+ let exactReadback=false;
+ if(row){
+  const {D}=RecoveryTest,r=row.request;
+  let seq=r.pinned_head;
+  const receipts=[],history=[];
+  for(const {target} of r.plan_units){
+   const start=seq+1;seq+=D.eventsOf(target).length;
+   if(target.kind==='atomic-group'){
+    history.push({seq:start,endSeq:seq,group:target});
+    receipts.push({startSeq:start,endSeq:seq,duplicate:false});
+   }else{
+    history.push({seq,event:target});
+    receipts.push({seq,duplicate:false});
+   }
+  }
+  const reply={status:'exact-retry',ack:{startSeq:r.pinned_head+1,endSeq:seq,receipts}};
+  const received={...transport,inspect:async()=>({...now,enabled:true,headSeq:seq,baseline}),
+   lookupRecoveryReceipt:async request=>{assert(C.equal(request,r),'lookup changed frozen request');return reply;},
+   list:async(pid,after,limit)=>{
+    assert(pid===now.projectId,'wrong project');const rows=history.filter(x=>x.seq>after).slice(0,limit);
+    Object.defineProperties(rows,{headSeq:{value:seq},hasMore:{value:(rows.at(-1)?.endSeq??rows.at(-1)?.seq??after)<seq}});
+    return rows;
+   }};
+  const check=extra=>retry.inspectFrozenReceiptLookup({indexedDB,scope:now,transport:received,
+   currentScope:()=>now,authGeneration:()=>0,...extra});
+  const confirmed=await check({});
+  assert(confirmed.receiptState==='matched-exact'&&confirmed.matchedUnits===r.plan_units.length&&
+   confirmed.requestSha256===row.requestSha256&&!confirmed.readyForReplay&&!confirmed.ackAuthorized,'exact receipt unsafe');
+  let refused=false;
+  try{await check({transport:{...received,lookupRecoveryReceipt:async()=>({...reply,ack:{...reply.ack,endSeq:seq+1}})}});}
+  catch(error){refused=error.code==='RECOVERY_READBACK_ACK';}
+  assert(refused,'wrong receipt range accepted');
+  let generation=0;refused=false;
+  try{await check({authGeneration:()=>generation,transport:{...received,lookupRecoveryReceipt:async()=>{generation++;return reply;}}});}
+  catch(error){refused=error.code==='RETRY_READBACK_SCOPE_CHANGED';}
+  assert(refused,'same-scope reauthentication accepted during lookup');
+  assert(C.equal(row,await retry.readFrozenRequest({indexedDB,currentScope:now})),'readback changed frozen request');
+  const later=await disk.inspectRecoveryBatchEvidence({indexedDB,oldScope:old,scope:now,localProjectId,
+   baselineId:'base',transport:received,currentScope:()=>now,authGeneration:()=>0});
+  assert(later.batchEvidence.draft.request===null&&!later.readyForReplay,'observed alternate authorized new draft');
+  assert(C.equal(saved.before,[later.disk.oldReplicaSha256,later.retainedWal.sha256,later.cameraOriginalStore.sha256]),'receipt changed source bytes');
+  exactReadback=true;
+ }
+ return {preserved:true,retryReopened:!!row,unknownNeverAuthorizes:!!row,exactReadback};
 }"""
 def main():
  p=argparse.ArgumentParser()
