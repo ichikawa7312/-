@@ -83,5 +83,44 @@ const snapshot=h=>JSON.stringify([...h.bindings]);
   await assert.rejects(detached.check(detached.projects[0]),blocked);
   assert.deepEqual(existing.stats(),{reads:0,writes:0});assert.deepEqual(detached.stats(),{reads:0,writes:0});
   console.log('PASS: current/unbound paths unchanged; detached mismatches protected');
+  // Exercise the actual application coordinator's explicit recovery
+  // boundary without enabling it in the production constructor.
+  const {createRuntime}=require('../sentlog/delta-sync-app-runtime.js');
+  const cp=a.projects[0],original={...a.bindings.get(cp.client_key),localProjectId:cp.client_key,baselineId:'baseline'};
+  let saved=structuredClone(original),generation=1,marker=CURRENT,closed=0,reads=0,intercept;
+  const forbidden=()=>{throw Error('normal sync or write must not run');};
+  const runtimeOptions={records:{deltaJournal:{readBindingState:async()=>structuredClone(saved)}},
+    session:()=>({user:{id:OWNER}}),ensureSession:forbidden,authGeneration:()=>generation,subscribeAuth:()=>()=>{},
+    deviceId:()=>marker,authorizeScope:forbidden,install:forbidden,applyProjection:forbidden,readFile:forbidden,
+    withFileLock:forbidden,actor:forbidden,factories:{store:forbidden,replica:forbidden,
+      provider:options=>{assert.equal(options.refreshSession,undefined);return {rpc:async()=>{reads++;return {}},getSession:async()=>null,peekSession:()=>null,getUser:forbidden};},
+      transport:({scope,provider})=>{assert.equal(scope.deviceId,CURRENT);return {
+        getScope:()=>scope,inspect:()=>provider.rpc('sentlog_delta_inspect_v1',{p_project_id:scope.projectId,p_device_id:scope.deviceId}),
+        list:()=>provider.rpc('sentlog_delta_list_groups_v1',{p_project_id:scope.projectId,p_device_id:scope.deviceId}),
+        close(){closed++;},push:forbidden};}
+    }};
+  const disabled=createRuntime(runtimeOptions);
+  await assert.rejects(disabled.inspectHistoricRecovery(cp),{code:'DELTA_RECOVERY_DISABLED'});disabled.close();
+  const rt=createRuntime({...runtimeOptions,inspectRecoveryEvidence:async opts=>{
+    assert.equal(opts.oldScope.deviceId,OLD);assert.equal(opts.scope.deviceId,CURRENT);
+    assert.equal(opts.transport.push,undefined);assert.equal(opts.transport.subscribe,undefined);
+    await opts.transport.inspect();await opts.transport.list(cp.id,0,100);
+    await assert.rejects(opts.transport.list('other',0,100),{code:'DELTA_RECOVERY_SCOPE'});
+    await intercept?.();
+    return {readyForReplay:false,batchEvidence:{authorized:false},oldScope:opts.oldScope,currentScope:opts.scope,
+      localProjectId:opts.localProjectId,baselineId:opts.baselineId};
+  }});
+  const evidence=await rt.inspectHistoricRecovery(cp);assert.equal(evidence.readyForReplay,false);
+  assert.deepEqual(saved,original);assert.equal(reads,2);assert.equal(closed,1);
+  intercept=async()=>{generation++;};
+  await assert.rejects(rt.inspectHistoricRecovery(cp),{code:'DELTA_RECOVERY_CHANGED'});
+  intercept=async()=>{saved={...saved,baselineId:'changed'};};
+  await assert.rejects(rt.inspectHistoricRecovery(cp),{code:'DELTA_RECOVERY_CHANGED'});
+  saved=structuredClone(original);intercept=async()=>{await assert.rejects(rt.inspectHistoricRecovery(cp),{code:'DELTA_RECOVERY_BUSY'});};
+  await rt.inspectHistoricRecovery(cp);
+  marker=OLD;
+  await assert.rejects(rt.inspectHistoricRecovery(cp),{code:'DELTA_RECOVERY_SCOPE'});
+  assert.deepEqual(saved,original);assert.equal(closed,4);rt.close();
+  console.log('PASS: app coordinator read-only recovery boundary uses only current identity, denies normal writes and stale evidence');
   console.log('RELEASE BLOCKER: physical ownership of historic ID still requires a trustworthy recovery protocol and real-device verification.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

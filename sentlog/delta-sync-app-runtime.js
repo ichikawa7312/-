@@ -29,11 +29,12 @@
   function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,authorizeScope=async()=>{},
     install,applyProjection,readFile,withFileLock,actor,onStatus=()=>{},onPhotoReceived=()=>{},onFileJournaled=()=>{},canProject=()=>true,recoverShared=null,
     network=()=>root.navigator?.onLine!==false,visible=()=>!root.document?.hidden,
-    factories={},fetch:fetcher=root.fetch}={}){
+    factories={},inspectRecoveryEvidence=null,fetch:fetcher=root.fetch}={}){
     insist(records?.deltaJournal&&[session,ensureSession,authGeneration,subscribeAuth,deviceId,install,
       applyProjection,readFile,withFileLock,actor,canProject,onFileJournaled].every(x=>typeof x==='function')&&(recoverShared===null||typeof recoverShared==='function'),
       'DELTA_APP_CONFIG','編集・保存・同期の接続方法を確認できません');
-    const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve();
+    insist(inspectRecoveryEvidence===null||typeof inspectRecoveryEvidence==='function','DELTA_APP_CONFIG','復旧診断の設定が不正です');
+    const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve(),recoveryInspection=false;
     const heavy=['controller','bridge','replica','assets','assetTransport','assetStore','store'];
     const J=()=>root.SentlogDeltaAppJournal||req('delta-sync-app-journal');
     const M=()=>root.SentlogDeltaMetadata||req('delta-sync-metadata');
@@ -175,6 +176,67 @@
       insist(!local||!['active','detached'].includes(local.phase)||c.mode.enabled,'DELTA_APP_DOWNGRADE','切替済み案件の旧保存へ戻すことはできません。変更を保持しています');
       return copy(c.mode);
       });
+    }
+    // Explicit development-only integration boundary for the read-only
+    // recovery evidence scanner. Never enters context()/sync()/install(),
+    // never uses the old device as the transport identity, and does not
+    // refresh auth, create a replica, subscribe to realtime, or send/ACK.
+    // The production constructor does not enable the scanner.
+    async function inspectHistoricRecovery(cp,{signal}={}){
+      insist(inspectRecoveryEvidence!==null,'DELTA_RECOVERY_DISABLED','復旧診断は未提供です');
+      insist(!closed&&!recoveryInspection&&!signal?.aborted&&cp?.id&&cp?.client_key,
+        'DELTA_RECOVERY_BUSY','復旧診断を開始できません');
+      recoveryInspection=true;
+      let transport;
+      try{
+        const project=copy(cp),generation=authGeneration();
+        const scope={ownerId:session()?.user?.id,projectId:project.id,deviceId:deviceId(project)};
+        const current=()=>!closed&&!signal?.aborted&&authGeneration()===generation&&
+          session()?.user?.id===scope.ownerId&&deviceId(project)===scope.deviceId?copy(scope):null;
+        const verify=()=>insist(same(current(),scope),'DELTA_RECOVERY_CHANGED','診断中にログインまたは端末が変わりました');
+        const journal=records.deltaJournal;
+        insist(SCOPE.every(k=>typeof scope[k]==='string'&&scope[k])&&typeof journal.readBindingState==='function',
+          'DELTA_RECOVERY_SCOPE','保存済み案件を確認できません');
+        verify();
+        const saved=await journal.readBindingState(project.client_key);verify();
+        const binding=copy(saved);
+        insist(binding?.phase==='active'&&binding.localProjectId===project.client_key&&
+          binding.scope?.ownerId===scope.ownerId&&binding.scope?.projectId===scope.projectId&&
+          typeof binding.scope?.deviceId==='string'&&binding.scope.deviceId&&binding.scope.deviceId!==scope.deviceId&&
+          typeof binding.baselineId==='string'&&binding.baselineId,
+          'DELTA_RECOVERY_SCOPE','以前の保存先を確認できません');
+        const raw=make.provider({url,key,session,fetch:fetcher});
+        // The transport may use POST for a read RPC. Allow only the two
+        // known read operations, with the exact CURRENT project/device.
+        const provider={getSession:()=>raw.getSession(),peekSession:()=>raw.peekSession(),
+          getUser:(...args)=>raw.getUser(...args),
+          rpc(name,args,options){
+            verify();
+            insist(['sentlog_delta_inspect_v1','sentlog_delta_list_groups_v1'].includes(name)&&
+              args?.p_project_id===scope.projectId&&args?.p_device_id===scope.deviceId,
+              'DELTA_RECOVERY_READ_ONLY','復旧診断から変更を送信できません');
+            return raw.rpc(name,args,options);
+          }};
+        transport=make.transport({provider,scope:copy(scope),currentScope:current,online:network});
+        const readOnly=Object.freeze({
+          getScope:()=>{verify();return transport.getScope();},
+          inspect:async options=>{verify();const value=await transport.inspect({...options,signal});verify();return value;},
+          list:async(pid,after,limit,options)=>{verify();
+            insist(pid===scope.projectId,'DELTA_RECOVERY_SCOPE','別案件を診断できません');
+            const value=await transport.list(pid,after,limit,{...options,signal});verify();return value;}
+        });
+        const evidence=await inspectRecoveryEvidence({indexedDB:root.indexedDB,oldScope:copy(binding.scope),
+          scope:copy(scope),localProjectId:project.client_key,baselineId:binding.baselineId,
+          transport:readOnly,currentScope:current,authGeneration,signal});
+        verify();
+        const latest=await journal.readBindingState(project.client_key);verify();
+        insist(C.equal(binding,latest),'DELTA_RECOVERY_CHANGED','診断中に保存先が変わりました');
+        insist(evidence?.readyForReplay===false&&evidence?.batchEvidence?.authorized===false&&
+          same(evidence.oldScope,binding.scope)&&same(evidence.currentScope,scope)&&
+          evidence.localProjectId===project.client_key&&evidence.baselineId===binding.baselineId,
+          'DELTA_RECOVERY_EVIDENCE','診断結果の安全条件が一致しません');
+        return evidence;
+      }finally{try{transport?.close();}finally{recoveryInspection=false;}}
     }
     function assertConfirmable(c,local){
       insist(local?.phase==='active'&&c.mode?.enabled===true,'DELTA_APP_CONFIRM_PENDING',
@@ -431,7 +493,7 @@
       check(c);await c.controller.project();check(c);return {saved:true};
       });
     }
-    return {inspect,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
+    return {inspect,inspectHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
       isActive:id=>contexts.get(id)?.mode?.enabled===true,
       wake(){for(const c of contexts.values())if(current(c)){c.transport.wake();
         if(c.parked)queueParked(c);else{c.replica?.onOnline();projectSoon(c);}}},
