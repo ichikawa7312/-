@@ -1,0 +1,176 @@
+/* Optional, user-paired peer ZIP path. No app/sync imports, cloud, storage writes
+ * on the source, automatic discovery, external ICE servers, or fallback to OPFS.
+ * Connection descriptions must be exchanged directly with a trusted peer.
+ */
+(function(root){
+'use strict';
+if(!root.document)return;
+const $=id=>root.document.getElementById(id);
+const LABEL='sentlog-device-zip-v1';
+function init({available,enableStart}){
+ const panel=$('peer-panel'),send=$('peer-send'),receive=$('peer-receive'),apply=$('peer-apply'),reset=$('peer-reset'),
+  local=$('peer-local'),remote=$('peer-remote'),status=$('peer-status');
+ if(!panel||!root.SentlogBackupPeer||typeof root.RTCPeerConnection!=='function')return null;
+ let role=null,phase='idle',pc=null,ch=null,dest=null,receiver=null,sender=null,busy=false,serial=0;
+ let received=0;
+ const peer=root.SentlogBackupPeer;
+ const canReceive=typeof root.showSaveFilePicker==='function';
+ panel.hidden=false;
+ function refresh(){
+  const configurable=available()&&!busy;
+  send.disabled=!configurable||role!==null;
+  receive.disabled=!configurable||role!==null||!canReceive;
+  apply.disabled=!configurable||phase!=='await-remote';
+  reset.disabled=!configurable||role===null;
+  remote.disabled=!configurable||phase!=='await-remote';
+  if(available())enableStart(role===null||(role==='sender'&&phase==='connected'));
+ }
+ function release(){
+  const s=sender,r=receiver,d=dest,c=pc;
+  sender=receiver=dest=pc=ch=null;
+  try{s?.abort();}catch{}
+  try{if(r)void Promise.resolve(r.abort()).catch(()=>{});else if(d)void d.abort().catch(()=>{});}catch{}
+  try{c?.close();}catch{}
+ }
+ function stopWith(message){
+  serial++;phase='failed';busy=false;release();
+  local.value=remote.value='';
+  status.textContent=message+'。元データは変更していません。PC側に空または未確認のファイルが残る場合があります。';
+  refresh();
+ }
+ function createConnection(){
+  const c=new root.RTCPeerConnection({iceServers:[]});
+  pc=c;
+  c.addEventListener('connectionstatechange',()=>{
+   if(pc!==c||phase==='complete'||phase==='failed')return;
+   if(c.connectionState==='failed'||c.connectionState==='closed'||c.connectionState==='disconnected')
+    stopWith('PCとの通信が中断されました。保存済みとは判定しません');
+  });
+  return c;
+ }
+ function gather(c){
+  if(c.iceGatheringState==='complete')return Promise.resolve();
+  return new Promise((resolve,reject)=>{
+   const finish=(error)=>{clearTimeout(timer);c.removeEventListener('icegatheringstatechange',listener);error?reject(error):resolve();};
+   const listener=()=>{if(c.iceGatheringState==='complete')finish();};
+   const timer=setTimeout(()=>finish(Error('接続情報を取得できません')),15000);
+   c.addEventListener('icegatheringstatechange',listener);
+   listener();
+  });
+ }
+ function description(value,type){
+  if(value.length>128*1024)throw Error('接続情報が大きすぎます');
+  let data;
+  try{data=JSON.parse(value);}catch{throw Error('接続情報を正しく貼り付けてください');}
+  if(data?.type!==type||typeof data.sdp!=='string'||!data.sdp.startsWith('v=0')||
+    !/^m=application /m.test(data.sdp)||/^m=(audio|video) /m.test(data.sdp)||
+    !/^a=fingerprint:sha-256 /im.test(data.sdp)||
+    !/^a=candidate:/m.test(data.sdp)||
+    data.sdp.split(/\r?\n/).some(line=>line.startsWith('a=candidate:')&&!/ typ host(?: |$)/.test(line)))
+   throw Error('信頼できる相手の直接接続情報を指定してください');
+  return {type:data.type,sdp:data.sdp};
+ }
+ function watchChannel(c,channel){
+  ch=channel;
+  if(channel.label!==LABEL||!channel.ordered||channel.maxRetransmits!=null||channel.maxPacketLifeTime!=null)
+   throw Error('未対応の接続');
+  const opened=()=>{
+   if(pc!==c||phase==='failed'||phase==='complete')return;
+   phase='connected';
+   status.textContent=role==='sender'?'PCとの接続ができました。上のZIP作成ボタンを1回押してください。':'送信端末からのZIPを待っています。';
+   refresh();
+  };
+  channel.addEventListener('open',opened);
+  channel.addEventListener('close',()=>{
+   if(pc===c&&phase!=='complete'&&phase!=='failed')stopWith('通信が終了しました。ZIPの完全性は未確認です');
+  });
+  if(channel.readyState==='open')opened();
+ }
+ async function chooseRole(next){
+  if(!available()||role||busy)return;
+  const ticket=++serial;
+  role=next;phase='preparing';busy=true;refresh();
+  try{
+   if(next==='receiver'){
+    const filename='セントログ_PC受信_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
+    const handle=await root.showSaveFilePicker({suggestedName:filename,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});
+    dest=await peer.openEmptyZipDestination(handle);
+    const c=createConnection();
+    c.addEventListener('datachannel',event=>{
+     if(pc!==c)return;
+     if(ch||!dest){event.channel.close();stopWith('複数または未承認の接続を拒否しました');return;}
+     try{
+      watchChannel(c,event.channel);
+      const output=dest;received=0;
+      receiver=peer.attachReceiver(event.channel,{
+       async write(bytes){
+        if(phase!=='receiving'){phase='receiving';status.textContent='PCの指定ファイルへZIPを直接保存中です。';refresh();}
+        await output.write(bytes);received+=bytes.length;
+       },
+       async close(){status.textContent='PC側ファイルを確定しています。';await output.close();},
+       async size(){
+        const actual=await output.size();
+        if(actual!==received)throw Error('保存サイズ不一致');
+        phase='complete';
+        status.textContent='PC側の単一ZIP保存と容量照合を確認しました（'+actual+' bytes）。ZIP内部の全件照合・実機保全完了は未確認です。';
+        refresh();return actual;
+       },
+       async abort(){await output.abort();}
+      });
+     }catch(error){stopWith(error.message);}
+    });
+    phase='await-remote';status.textContent='送信端末の接続情報を貼り付け、適用してください。';
+   }else{
+    const c=createConnection();
+    watchChannel(c,c.createDataChannel(LABEL,{ordered:true}));
+    await c.setLocalDescription(await c.createOffer());await gather(c);
+    if(ticket!==serial)return;
+    local.value=JSON.stringify(description(JSON.stringify(c.localDescription),'offer'));
+    phase='await-remote';status.textContent='接続情報をPCに渡し、PCからの応答を貼り付けてください。';
+   }
+  }catch(error){
+   if(ticket!==serial)return;
+   if(error?.name==='AbortError'){release();role=null;phase='idle';status.textContent='保存先の選択を中止しました。';}
+   else stopWith(error?.message||String(error));
+  }finally{if(ticket===serial){busy=false;refresh();}}
+ }
+ async function applyRemote(){
+  if(!available()||busy||phase!=='await-remote'||!pc)return;
+  const ticket=serial,c=pc;busy=true;phase='connecting';refresh();
+  try{
+   await c.setRemoteDescription(description(remote.value,role==='sender'?'answer':'offer'));
+   if(role==='receiver'){
+    await c.setLocalDescription(await c.createAnswer());await gather(c);
+    if(ticket!==serial)return;
+    local.value=JSON.stringify(description(JSON.stringify(c.localDescription),'answer'));
+    if(phase!=='connected')status.textContent='PCの接続情報を送信端末に渡してください。';
+   }
+   if(ticket!==serial)return;
+   remote.value='';
+  }catch(error){if(ticket===serial)stopWith(error?.message||String(error));}
+  finally{if(ticket===serial){busy=false;refresh();}}
+ }
+ send.addEventListener('click',()=>void chooseRole('sender'));
+ receive.addEventListener('click',()=>void chooseRole('receiver'));
+ apply.addEventListener('click',()=>void applyRemote());
+ reset.addEventListener('click',()=>{
+  if(!available()||busy)return;
+  serial++;phase='idle';release();role=null;local.value=remote.value='';status.textContent='接続を解除しました。';refresh();
+ });
+ refresh();
+ return {
+  active:()=>role!==null,
+  takePort(){
+   if(role!=='sender'||phase!=='connected'||ch?.readyState!=='open')
+    throw Error('PCとの接続が完了していません。端末内保存へは切り替えません');
+   const {port1,port2}=new MessageChannel();
+   try{sender=peer.attachSender(ch,port1);phase='sending';status.textContent='PCへ単一ZIPを転送中です。';refresh();return port2;}
+   catch(error){port1.close();port2.close();throw error;}
+  },
+  finish(){phase='complete';status.textContent='PCへの転送と受信サイズの確認が終了しました。';release();local.value=remote.value='';refresh();},
+  fail(){if(role==='sender')stopWith('PC直接保存が完了しませんでした');},
+  refresh
+ };
+}
+root.SentlogBackupPeerUI={init};
+})(typeof globalThis!=='undefined'?globalThis:window);
