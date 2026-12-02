@@ -11,6 +11,14 @@ await build({absWorkingDir:here,stdin:{resolveDir:here,loader:'js',contents:
   "export const retry=require('../iphone-scope-recovery-retry.cjs');\n"+
   "export const C=require('../../sentlog/record-collaboration.js');\n"+
   "export const D=require('../../sentlog/delta-sync-core.js');\n"+
+  "Object.assign(globalThis,{SentlogRecordCollaboration:C,SentlogDeltaSyncCore:D,\n"+
+  "SentlogDeltaIndexedDB:require('../../sentlog/delta-sync-indexeddb.js'),\n"+
+  "SentlogDeltaTransport:require('../../sentlog/delta-sync-transport.js'),\n"+
+  "SentlogDeltaAppBridge:require('../../sentlog/delta-sync-app-bridge.js'),\n"+
+  "SentlogDeltaAssets:require('../../sentlog/delta-sync-assets.js'),\n"+
+  "SentlogDeltaAssetTransport:require('../../sentlog/delta-sync-asset-transport.js'),\n"+
+  "SentlogDeltaAssetRuntime:require('../../sentlog/delta-sync-asset-runtime.js')});\n"+
+  "export const app=require('../../sentlog/delta-sync-app-runtime.js');\n"+
   "export {createHash} from 'node:crypto';"},
   outfile,bundle:true,platform:'browser',format:'iife',globalName:'RecoveryTest',target:'es2020',
   define:{Buffer:'__recoveryBytes'},

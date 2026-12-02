@@ -51,6 +51,46 @@ SETUP=r"""async()=>{
  assert(e.photoReferences.requiredRevisions>0&&e.photoReferences.missingOriginal===0,'photo reference');
  assert(e.readyForReplay===false&&e.batchEvidence.authorized===false,'unauthorized only');
  const before=[e.disk.oldReplicaSha256,e.retainedWal.sha256,e.cameraOriginalStore.sha256];
+
+ // Exercise the actual app coordinator with the actual evidence scanner and
+ // native IndexedDB. Only a disposable, current-identity read transport
+ // is supplied. No server, production constructor or writer is enabled.
+ const forbidden=()=>{throw Error('recovery diagnosis entered normal writer');};
+ async function readBindingState(id){
+  assert(id===localProjectId,'wrong binding');
+  const db=await new Promise((resolve,reject)=>{
+   const q=indexedDB.open('surveyFieldNoteDB',2);
+   q.onupgradeneeded=()=>q.transaction.abort();q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);
+  });
+  try{return await new Promise((resolve,reject)=>{
+   const tx=db.transaction(WC,'readonly'),q=tx.objectStore(WC).get('binding:'+id);
+   let value;q.onsuccess=()=>{value=q.result;};tx.oncomplete=()=>resolve(value);tx.onabort=()=>reject(tx.error);
+  });}finally{db.close();}
+ }
+ let rpcReads=0,transportClosed=0;
+ const appOptions={records:{deltaJournal:{readBindingState}},session:()=>({user:{id:now.ownerId}}),
+  ensureSession:forbidden,authGeneration:()=>generation,subscribeAuth:()=>()=>{},deviceId:()=>now.deviceId,
+  authorizeScope:forbidden,install:forbidden,applyProjection:forbidden,readFile:forbidden,withFileLock:forbidden,actor:forbidden,
+  factories:{store:forbidden,replica:forbidden,provider:()=>({rpc:async(name,args)=>{
+   assert(name==='sentlog_delta_inspect_v1'&&args.p_device_id===now.deviceId&&args.p_project_id===now.projectId,'wrong RPC');
+   rpcReads++;return transport.inspect();
+  }}),transport:({scope,provider})=>({getScope:()=>scope,
+   inspect:()=>provider.rpc('sentlog_delta_inspect_v1',{p_project_id:scope.projectId,p_device_id:scope.deviceId}),
+   list:forbidden,push:forbidden,close(){transportClosed++;}})}};
+ const cp={id:now.projectId,client_key:localProjectId};
+ const disabled=RecoveryTest.app.createRuntime(appOptions);
+ let disabledRejected=false;
+ try{await disabled.inspectHistoricRecovery(cp);}catch(error){disabledRejected=error.code==='DELTA_RECOVERY_DISABLED';}
+ finally{disabled.close();}
+ assert(disabledRejected&&rpcReads===0,'default app must not start diagnostic');
+ const integrated=RecoveryTest.app.createRuntime({...appOptions,inspectRecoveryEvidence:disk.inspectRecoveryBatchEvidence});
+ try{
+  const actual=await integrated.inspectHistoricRecovery(cp);
+  assert(actual.readyForReplay===false&&actual.batchEvidence.authorized===false,'app boundary authorized recovery');
+  assert(C.equal(before,[actual.disk.oldReplicaSha256,actual.retainedWal.sha256,actual.cameraOriginalStore.sha256]),'app scanner changed source');
+  assert(actual.batchEvidence.draft.request?.plan_units.length===1,'app scanner did not inspect durable pending edit');
+ }finally{integrated.close();}
+ assert(rpcReads>0&&transportClosed===1,'app diagnostic did not close read transport');
  let rejected=false;
  try{await disk.inspectRecoveryBatchEvidence({...opts,transport:{...transport,inspect:async()=>{generation++;return transport.inspect();}}});}
  catch(error){rejected=error.code==='RECOVERY_AUTH_CHANGED';}
@@ -61,7 +101,7 @@ SETUP=r"""async()=>{
  catch(error){if(error.code!=='RETRY_DURABILITY')throw error;durability='unsupported';}
  const after=await disk.inspectRecoveryBatchEvidence(opts);
  assert(JSON.stringify(before)===JSON.stringify([after.disk.oldReplicaSha256,after.retainedWal.sha256,after.cameraOriginalStore.sha256]),'source changed');
- return {before,durability,frozen,old,now,localProjectId,baseline};
+ return {before,durability,frozen,old,now,localProjectId,baseline,appBoundaryVerified:true};
 }"""
 RESTORE=r"""async saved=>{
  const {disk,retry,C}=RecoveryTest,{old,now,localProjectId,baseline}=saved;
@@ -148,7 +188,7 @@ self.addEventListener('fetch',e=>e.respondWith(caches.match(e.request).then(r=>r
     page.goto(url)
     page.evaluate("async()=>{await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;}")
     page.wait_for_function('!!navigator.serviceWorker.controller')
-    saved=page.evaluate(SETUP);report['strict_durability']=saved['durability']
+    saved=page.evaluate(SETUP);report['strict_durability']=saved['durability'];report['app_boundary_verified']=saved['appBoundaryVerified']
     context.set_offline(True);page.reload(wait_until='domcontentloaded')
     report['offline_reload']=page.evaluate(RESTORE,saved)
     context.close()
