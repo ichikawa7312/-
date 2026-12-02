@@ -1,4 +1,31 @@
-# Old device recovery: receipt inspection (development only)
+# Old device recovery: implementation and verification
+
+## Current development state — 2026-12-03 (not deployed)
+
+The development branch now contains an application recovery path, not only a receipt-inspection experiment:
+
+- `db/device_scope_recovery_v1.sql` provides authenticated current-device recovery and exact receipt lookup. Owner-wide original/alternate ID reservations serialize ordinary writers and competing recoveries; complete ordered batches commit atomically.
+- `delta-sync-recovery-session.js` freezes requests in strict IndexedDB transactions before transmission. An uncertain outcome retains its exact request; only an authenticated definitive negative permits replanning that request.
+- `delta-sync-recovery-shadow.js` and the record-store readonly preview API turn unprojected editor WAL into immutable shadow revisions without writing or acknowledging the original replica/WAL. The shadow ledger retains the same identities across restart and subsequent input.
+- `iphone-scope-recovery-batches.cjs` sends FIFO batches within the 64-unit/4 MiB limits without splitting an atomic group. Completed original/alternate mappings are excluded only after authenticated exact receipt and history checks.
+- The file reader hashes relevant bytes sequentially in slices of at most 1 MiB; there is no aggregate 1 GiB rejection. Files are skipped only when ownership proves they belong elsewhere. A before/after bracket replaces four complete passes with two. Unknown ownership, historic references, and retained WAL file references remain protected.
+- `delta-sync-recovery-cutover.js` independently reconstructs the verified server baseline and accepted history. It checks every source revision, archives the original target before CAS, verifies the saved current-device target, then uses a guarded editor transaction to archive the old binding/claim and move the active project binding. Historical WAL rows and cutoff references remain pinned against compaction.
+- `recoverHistoricProject(cp)` performs the handover and requires a fresh ordinary sync with no pending changes and successful projection before reporting `syncResumed:true`. `sendHistoricRecovery(cp)` can send and verify all batches but never changes the binding itself. The global current device marker is unchanged.
+- The scoped recovery notice exposes an explicit one-project action after the existing binding guard stops sync. Merely showing the notice never sends. Its phase display, cancellation, durable retry, and auth/project-selection guards are connected to the actual runtime; a pending normal-sync result is not displayed as completed.
+
+The actual application-to-SQL regression uses synthetic fixtures: 65 old queue units (including an atomic group), an undrained real editor WAL change, response loss after the first server commit, application restart, exact receipt reconciliation without duplicate resend, remaining-batch delivery, binding handover, and a subsequent normal current-device editor write. It verifies the old replica envelope, every original WAL row, archived old binding, and synthetic PDF/photo hashes. Separate tests cover interrupted handover, stale auth/WAL, concurrent shadow staging, strict durability, metadata/PDF ownership, and immutable retention through compaction.
+
+The large-file test hashes an actual 1.0625 GiB synthetic local Blob. The foreign-file fixture represents more than 16 GiB using shared immutable backing bytes. These are runtime tests, not iPhone capacity or performance measurements. JavaScript browser-style bundle execution is not physical Safari verification.
+
+### Remaining release gates and intentional stops
+
+Production SQL/Storage, `main`, and the two iPhones have not been changed by this work. The latest published development commit must pass the full existing CI and the generated-artifact checks; both physical iPhones, the old 11 projects, photos, drawings, records and pending input still need device verification before production release. A local synthetic pass is not recovery of the user's projects.
+
+Conflicting histories, unknown file ownership, missing referenced bytes, unsupported archive-restore WAL, pending current-target edits, or changed source/auth/clock state stop safely and retain all evidence. Resolve those concrete findings rather than weakening their checks or repeating already-passed tests on unchanged code. Production rollout remains subject to the original agreed safeguards.
+
+## Historical implementation log
+
+The following entries describe earlier incremental experiments. Their statements about missing application integration, total-byte limits, or remaining code describe those earlier stages; the current implementation is summarized above.
 
 The production device marker, journal binding, WAL and replica state are not modified by this module. It does not run from the app or use a live account. The isolated test invokes the current registration's mock read transport only, compares complete atomic units against a fixed project head, and retains exact, absent and conflicting units distinctly. A second head and complete baseline receipt check, stable local queue and record fingerprints, and rejection of repeated event/group IDs prevent ambiguous receipt classification. The result carries SHA-256 fingerprints for the inspected queue, replica records, baseline receipt and accepted history. These identify the inspected material but do not certify the separate WAL or authorize migration.
 
@@ -75,7 +102,7 @@ The opt-in application coordinator can now reopen the frozen request for receipt
 The native PostgreSQL planner contract now derives the exact batch from the actual WAL/replica/PDF/camera-original evidence reader and immutable retry journal (pinned in-memory IndexedDB adapter). It reopens that request before calling the private rollback-only SQL test transaction, verifies native receipts against the frozen row, and checks unchanged protected hashes and retry row. No production sender, physical ownership proof, native iPhone storage or recovery authorization is supplied.
 
 The disposable native race suite also exercises concurrent complete ordered batches (one solo and one atomic group), a separate receipt lookup before commit, an exact same-destination retry and a competing destination, followed by a fresh-connection receipt comparison. The test requires actual lock overlap and checks the complete sequence range and durable mapping. Missing receipt is not replay authority. No production sender, device ownership proof, app ACK, or live data changes are introduced.
-# 2026-12-03: 実送信経路の追加（本番未適用）
+### 2026-12-03: 最初の実送信経路の追加（f6e1023時点、本番未適用）
 
 検証専用の再送トランザクションを `db/device_scope_recovery_v1.sql` へ移し、
 現在の認証ユーザー・端末で呼ぶ復旧RPCと受領照会RPCを追加した。

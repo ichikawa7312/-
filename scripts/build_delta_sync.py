@@ -243,12 +243,14 @@ modules = ['delta-sync-core', 'delta-sync-indexeddb', 'delta-sync-legacy-preflig
            'delta-sync-migration', 'delta-sync-metadata', 'delta-sync-reconcile', 'delta-sync-bootstrap',
            'delta-sync-transport', 'delta-sync-app-bridge', 'delta-sync-assets', 'delta-sync-asset-transport',
            'delta-sync-asset-runtime', 'delta-sync-app-journal', 'delta-sync-app-migration',
-           'scope-recovery-evidence', 'delta-sync-recovery-session',
+           'scope-recovery-evidence', 'delta-sync-recovery-session', 'delta-sync-recovery-shadow', 'delta-sync-recovery-cutover', 'delta-sync-recovery-ui',
            'delta-sync-app-runtime', 'delta-sync-metadata-ui', 'delta-sync-capacity', 'delta-sync-capacity-gc']
 index = 'sentlog/index.html'
 deps = ','.join("['" + name + '.js?v=' + TOKEN + "','" + {
     'delta-sync-indexeddb': 'SentlogDeltaIndexedDB', 'delta-sync-core': 'SentlogDeltaSyncCore',
-    'scope-recovery-evidence': 'SentlogScopeRecovery', 'delta-sync-recovery-session': 'SentlogDeltaRecoverySession'
+    'scope-recovery-evidence': 'SentlogScopeRecovery', 'delta-sync-recovery-session': 'SentlogDeltaRecoverySession',
+    'delta-sync-recovery-shadow': 'SentlogDeltaRecoveryShadow', 'delta-sync-recovery-cutover': 'SentlogDeltaRecoveryCutover',
+    'delta-sync-recovery-ui': 'SentlogDeltaRecoveryUI'
 }.get(name, 'SentlogDelta') + "']" for name in modules)
 change(index, 'const deps=[', 'const deps=[' + deps + ',')
 scripts = ''.join('<script src="./' + name + '.js?v=' + TOKEN + '"></\'+\'script>' for name in modules)

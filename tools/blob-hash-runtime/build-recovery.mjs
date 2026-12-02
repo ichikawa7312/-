@@ -5,7 +5,9 @@ import {dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const here=dirname(fileURLToPath(import.meta.url));
 await build({absWorkingDir:here,stdin:{resolveDir:here,loader:'js',contents:
-  "export {inspectRecoveryBatchEvidence} from '../iphone-scope-recovery-disk.cjs';"},
+  "export {inspectRecoveryBatchEvidence,readRecoverySource} from '../iphone-scope-recovery-disk.cjs';\n"+
+  "export {readRecoveryBaseline} from '../iphone-scope-recovery-baseline.cjs';\n"+
+  "export {inspectBatchedRecovery} from '../iphone-scope-recovery-batches.cjs';"},
   outfile:resolve(here,'../../sentlog/scope-recovery-evidence.js'),bundle:true,platform:'browser',
   format:'iife',globalName:'SentlogScopeRecoveryBuild',target:'es2020',treeShaking:true,legalComments:'inline',
   define:{Buffer:'__scopeRecoveryBytes'},

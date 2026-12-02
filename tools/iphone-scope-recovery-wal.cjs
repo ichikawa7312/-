@@ -1,6 +1,7 @@
-/* Development-only WAL evidence scanner. No app wiring or migration.
- * Scan every physically retained WAL/control/editor file row, including
- * unrelated/ambiguous project rows (no destructive ownership inference).
+/* Read-only WAL evidence scanner. No migration or source-store mutation.
+ * Scan every retained WAL/control row. Live binary files may be scoped only
+ * with current workspace ownership plus the old replica/baseline references;
+ * ambiguous keys and every retained WAL file reference remain included.
  * Return fingerprints and counts only; not a file completeness certificate.
  * Blob content is hashed in bounded slices after the readonly transaction.
  * A second snapshot detects changes. This is not an atomic cross-DB proof.
@@ -26,13 +27,86 @@ async function openExisting(factory){
       db.onversionchange=()=>db.close();resolve(db);};
   });
 }
-const limits={rows:20000,text:64*1024*1024,blob:1024*1024*1024,objects:2000000};
+// The budget limits retained metadata and the size of each in-flight read,
+// not the total bytes on a device. Blob handles do not materialize their bytes.
+const limits={rows:20000,text:64*1024*1024,objects:2000000,block:1024*1024};
+const WORKSPACE='__sentlog_record__:surveyFieldNoteWorkspaceV1';
+function bytesTotal(budget,size){
+  need(Number.isSafeInteger(size)&&size>=0&&Number.isSafeInteger(budget.blob+size),
+    'WAL_LIMIT','Binary byte count cannot be represented safely');budget.blob+=size;
+}
+function selectionFor(raw,localProjectId,additionalDrawingIds){
+  const selection={version:1,localProjectId,scoped:false,owners:[],drawingIds:[],fileKeys:[]};
+  if(additionalDrawingIds===null)return selection;
+  need(Array.isArray(additionalDrawingIds)&&additionalDrawingIds.length<=limits.rows&&additionalDrawingIds.every(valid),
+    'WAL_SCOPE','Invalid original drawing selection');
+  try{
+    if(typeof raw==='string')need(Buffer.byteLength(raw)<=limits.text,'WAL_LIMIT','Workspace exceeds inspection budget');
+    const workspace=typeof raw==='string'?JSON.parse(raw):null,projects=workspace?.projects;
+    if(!Array.isArray(projects)||!projects.every(p=>valid(p?.id)&&Array.isArray(p.drawings)&&p.drawings.every(d=>valid(d?.id)))||
+      new Set(projects.map(p=>p.id)).size!==projects.length||!projects.some(p=>p.id===localProjectId))return selection;
+    const owners=new Map(),drawings=new Set(additionalDrawingIds);
+    for(const project of projects)for(const drawing of project.drawings){
+      if(owners.has(drawing.id))owners.set(drawing.id,null);else owners.set(drawing.id,project.id);
+      if(project.id===localProjectId)drawings.add(drawing.id);
+      need(owners.size<=limits.rows&&drawings.size<=limits.rows,'WAL_LIMIT','Drawing ownership exceeds inspection budget');
+    }
+    need(owners.size<=limits.rows&&drawings.size<=limits.rows,'WAL_LIMIT','Drawing ownership exceeds inspection budget');
+    selection.scoped=true;selection.owners=[...owners].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    selection.drawingIds=[...drawings].sort();return selection;
+  }catch(error){if(error?.code)throw error;return selection;}
+}
+function scopeFilter(selection){
+  if(!selection?.scoped)return {outsideFile:()=>false,outsideOriginal:()=>false};
+  const owners=new Map(selection.owners),drawings=new Set(selection.drawingIds),files=new Set(selection.fileKeys);
+  const outsideDrawing=id=>owners.has(id)&&owners.get(id)!==null&&owners.get(id)!==selection.localProjectId&&!drawings.has(id);
+  function outsideFile(key){
+    if(typeof key!=='string'||files.has(key))return false;
+    if(key.startsWith('background:'))return outsideDrawing(key.slice('background:'.length));
+    if(key.startsWith('dxf:'))return outsideDrawing(key.slice('dxf:'.length));
+    if(!key.startsWith('photo:'))return false;
+    // IDs may themselves contain ':'. Include a key if ANY known matching
+    // drawing belongs to this scope or has ambiguous ownership.
+    const value=key.slice(6);let found=false;
+    for(let end=value.indexOf(':');end>=0;end=value.indexOf(':',end+1)){
+      const drawing=value.slice(0,end);
+      if(owners.has(drawing)||drawings.has(drawing)){
+        found=true;if(!outsideDrawing(drawing))return false;
+      }
+    }
+    return found;
+  }
+  return {outsideFile,outsideOriginal(key,meta,size){
+    return !!(meta?.valid&&Number.isSafeInteger(size)&&size>0&&meta.size===size&&
+      meta.projectId===owners.get(meta.drawingId)&&outsideDrawing(meta.drawingId)&&!files.has('photo:'+key));
+  }};
+}
+async function hashCaptured(captured,check,readError){
+  const h=createHash('sha256'),hashes=[];let maxReadBytes=0,blocks=0;
+  for(const row of captured.rows){check();h.update(JSON.stringify(row)+'\n');}
+  captured.rows.length=0;
+  const count=captured.blobs.length;
+  for(let index=0;index<count;index++){
+    const blob=captured.blobs[index],b=createHash('sha256');
+    for(let start=0;start<blob.size;start+=limits.block){
+      check();const end=Math.min(start+limits.block,blob.size),data=await blob.slice(start,end).arrayBuffer();check();
+      need(data.byteLength===end-start,readError,'Incomplete retained byte read');
+      maxReadBytes=Math.max(maxReadBytes,data.byteLength);b.update(Buffer.from(data));
+      // Yield between bounded runs even when cached Blob reads resolve as
+      // microtasks, so cancellation and foreground UI work can be delivered.
+      if(++blocks%32===0){await new Promise(resolve=>setTimeout(resolve,0));check();}
+    }
+    const hash=b.digest('hex');hashes.push(hash);h.update(JSON.stringify([index,hash])+'\n');
+    captured.blobs[index]=null;
+  }
+  check();return {sha256:h.digest('hex'),hashes,blobCount:count,maxReadBytes};
+}
 // Tagged serialization: distinguish actual Blob bytes from lookalike JSON,
 // preserve undefined fields and key types; reject unsupported structured data.
 function capture(value,budget,blobs,depth=0){
   need(depth<=64&&++budget.objects<=limits.objects,'WAL_LIMIT','WAL structure exceeds inspection limit');
   if(value instanceof Blob){
-    budget.blob+=value.size;need(budget.blob<=limits.blob,'WAL_LIMIT','WAL binary inspection limit exceeded');
+    bytesTotal(budget,value.size);
     const index=blobs.push(value)-1;
     return ['blob',index,value.size,value.type,value.name??null,value.lastModified??null];
   }
@@ -52,14 +126,16 @@ function capture(value,budget,blobs,depth=0){
     budget.text+=Buffer.byteLength(k);need(budget.text<=limits.text,'WAL_LIMIT','WAL keys exceed inspection limit');
     return [k,capture(value[k],budget,blobs,depth+1)];})];
 }
-async function snapshot(factory,old,localProjectId,check){
+async function snapshot(factory,old,localProjectId,check,additionalDrawingIds=null){
   check();const db=await openExisting(factory);
   try{
     check();
     const captured=await new Promise((resolve,reject)=>{
       const tx=db.transaction([JOURNAL,CONTROL,FILES],'readonly');
       const budget={rows:0,text:0,blob:0,objects:0},blobs=[],rows=[],ids=new Set(),sharedPhotos=[],drawingFiles=[],drawingStates=new Map();
-      let workspaceRaw=null;
+      let workspaceRaw=null,selection,filter;const fileKeys=new Set(),walDrawingIds=new Set();
+      let unknownFileReference=false;
+      let excludedForeignFiles=0,excludedForeignBlobBytes=0;
       let binding,claim,clock,prevSeq=0,walRows=0,retentionRows=0,fileRows=0,originalBlobRows=0,originalOtherRows=0,originalBlobBytes=0,error;
       let pendingProjectIntents=0,ambiguousPendingIntents=0;const foreignPending=[];
       const fail=e=>{error=e;try{tx.abort();}catch{}};
@@ -71,18 +147,33 @@ async function snapshot(factory,old,localProjectId,check){
       // Sequential cursors produce deterministic order, independent of callback interleaving.
       const control=tx.objectStore(CONTROL),log=tx.objectStore(JOURNAL);
       function scanFiles(){
+        if(selection.scoped){
+          if(unknownFileReference)selection.scoped=false;
+          else selection.drawingIds=[...new Set([...selection.drawingIds,...walDrawingIds])].sort();
+          need(selection.drawingIds.length<=limits.rows,'WAL_LIMIT','Retained drawing references exceed inspection budget');
+        }
+        selection.fileKeys=[...fileKeys].sort();filter=scopeFilter(selection);
+        if(selection.scoped)rows.push(['file-selection',selection]);
         const q=tx.objectStore(FILES).openCursor();
         q.onsuccess=()=>{try{
           check();const item=q.result;if(!item)return;
           fileRows++;const value=item.value;
-          // No ownership inference from a drawing identifier. Include ALL
-          // file-store rows, also workspace metadata and unknown key formats.
+          if(filter.outsideFile(item.key)){
+            need(++budget.rows<=limits.rows,'WAL_LIMIT','Too many retained rows');
+            rows.push([FILES,capture(item.key,budget,blobs),['excluded-proven-foreign-file']]);
+            excludedForeignFiles++;
+            if(value instanceof Blob){need(Number.isSafeInteger(excludedForeignBlobBytes+value.size),'WAL_LIMIT','Excluded byte count overflow');
+              excludedForeignBlobBytes+=value.size;}
+            item.continue();return;
+          }
+          // Workspace, unknown formats, ambiguous ownership and any WAL
+          // reference remain included. Nothing is deleted or rewritten.
           if(typeof item.key==='string'&&/^(?:background:|photo:|dxf:)/.test(item.key)){
             if(value instanceof Blob){originalBlobRows++;originalBlobBytes+=value.size;}
             else originalOtherRows++;
           }
           add(FILES,item.key,value);
-          if(item.key==='__sentlog_record__:surveyFieldNoteWorkspaceV1')workspaceRaw=value;
+          if(item.key===WORKSPACE)workspaceRaw=value;
           if(typeof item.key==='string'&&item.key.startsWith('__sentlog_record__:surveyFieldNoteDrawingV1:'))
             drawingStates.set(item.key.slice('__sentlog_record__:surveyFieldNoteDrawingV1:'.length),value);
           if(typeof item.key==='string'&&item.key.startsWith('background:')&&value instanceof Blob)
@@ -123,6 +214,15 @@ async function snapshot(factory,old,localProjectId,check){
                 else foreignPending.push({projectIds:row.projectIds,drawingIds:row.drawingIds});
               }
             }else retentionRows++;
+            // Composite photo keys may exceed the individual ID length.
+            // Unclassified references disable exclusion instead of guessing.
+            for(const file of row.files){
+              if(typeof file?.key==='string'&&file.key.length)fileKeys.add(file.key);
+              else unknownFileReference=true;
+            }
+            for(const id of row.drawingIds)if(valid(id))walDrawingIds.add(id);
+            need(fileKeys.size<=limits.rows,'WAL_LIMIT','Retained file references exceed inspection budget');
+            need(walDrawingIds.size<=limits.rows,'WAL_LIMIT','Retained drawing references exceed inspection budget');
             add(JOURNAL,item.key,row);item.continue();
           }catch(e){fail(e);}};
           return;
@@ -132,22 +232,16 @@ async function snapshot(factory,old,localProjectId,check){
         if(item.key==='clock')clock=item.value;
         add(CONTROL,item.key,item.value);item.continue();
       }catch(e){fail(e);}};
-      tx.oncomplete=()=>resolve({rows,blobs,budget,sharedPhotos,drawingFiles,drawingStates,workspaceRaw,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,foreignPending,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,selection,excludedForeignFiles,excludedForeignBlobBytes,sharedPhotos,drawingFiles,drawingStates,workspaceRaw,walRows,retentionRows,fileRows,originalBlobRows,originalOtherRows,originalBlobBytes,pendingProjectIntents,ambiguousPendingIntents,foreignPending,bindingId:binding.id,baselineId:binding.baselineId,clock,ackedSeq:binding.ackedSeq,claimId:claim?.id??null});
       tx.onabort=()=>reject(error||tx.error||Error('Readonly WAL transaction aborted'));
       tx.onerror=()=>{};
+      // The workspace and WAL selection are read in the SAME transaction as
+      // all captured handles; selection cannot race a drawing reassignment.
+      const workspace=tx.objectStore(FILES).get(WORKSPACE);
+      workspace.onsuccess=()=>{try{workspaceRaw=workspace.result;selection=selectionFor(workspaceRaw,localProjectId,additionalDrawingIds);}
+        catch(e){fail(e);}};
     });
-    const h=createHash('sha256'),blobHashes=[];
-    for(const row of captured.rows){check();h.update(JSON.stringify(row)+'\n');}
-    for(let i=0;i<captured.blobs.length;i++){
-      const blob=captured.blobs[i],b=createHash('sha256');
-      for(let start=0;start<blob.size;start+=1024*1024){
-        check();const end=Math.min(start+1024*1024,blob.size),bytes=await blob.slice(start,end).arrayBuffer();check();
-        need(bytes.byteLength===end-start,'WAL_READ','Incomplete retained byte read');
-        b.update(Buffer.from(bytes));
-      }
-      const digest=b.digest('hex');blobHashes.push(digest);
-      h.update(JSON.stringify([i,digest])+'\n');
-    }
+    const hashed=await hashCaptured(captured,check,'WAL_READ'),blobHashes=hashed.hashes;
     check();
     // The editor stores its durable workspace and drawing JSON alongside
     // the files. Do not infer drawing ownership from a Blob key alone.
@@ -186,32 +280,51 @@ async function snapshot(factory,old,localProjectId,check){
         row.drawingIds.every(id=>valid(id)&&declared.has(foreignOwnership.owners.get(id)));
       if(!proven)ambiguousPendingIntents++;
     }
-    return {sha256:h.digest('hex'),drawingMetadata,drawingFileInventory:captured.drawingFiles.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
+    return {sha256:hashed.sha256,drawingMetadata,drawingFileInventory:captured.drawingFiles.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),sharedPhotoInventory:captured.sharedPhotos.map(({key,size,blobIndex})=>({key,size,sha256:blobHashes[blobIndex]})),walRows:captured.walRows,retentionRows:captured.retentionRows,fileRows:captured.fileRows,
       pendingProjectIntents:captured.pendingProjectIntents,ambiguousPendingIntents,
       originalBlobRows:captured.originalBlobRows,originalOtherRows:captured.originalOtherRows,originalBlobBytes:captured.originalBlobBytes,
       rows:captured.budget.rows,blobBytes:captured.budget.blob,
-      blobCount:captured.blobs.length,bindingId:captured.bindingId,baselineId:captured.baselineId,
+      blobCount:hashed.blobCount,maxReadBytes:hashed.maxReadBytes,fileSelection:captured.selection,
+      excludedForeignFiles:captured.excludedForeignFiles,excludedForeignBlobBytes:captured.excludedForeignBlobBytes,
+      bindingId:captured.bindingId,baselineId:captured.baselineId,
       clock:captured.clock,ackedSeq:captured.ackedSeq,claimId:captured.claimId};
   }finally{db.close();}
 }
-async function inspectRetainedWal({indexedDB,oldScope,scope,localProjectId,currentScope,signal,baselineId}={}){
+function walOptions({indexedDB,oldScope,scope,localProjectId,currentScope,signal,baselineId,relevantDrawingIds=null}={}){
   need(scopeKeys.every(k=>valid(oldScope?.[k])&&valid(scope?.[k]))&&oldScope.ownerId===scope.ownerId&&
     oldScope.projectId===scope.projectId&&oldScope.deviceId!==scope.deviceId&&valid(localProjectId)&&valid(baselineId)&&
     typeof currentScope==='function','WAL_SCOPE','Invalid recovery scope');
   const old={...oldScope},current={...scope};
   const check=()=>need(!signal?.aborted&&same(current,currentScope()),'WAL_SCOPE_CHANGED','Current recovery scope changed');
-  const a=await snapshot(indexedDB,old,localProjectId,check);
-  need(a.baselineId===baselineId,'WAL_SCOPE','Binding baseline changed');
-  const b=await snapshot(indexedDB,old,localProjectId,check);
-  need(a.sha256===b.sha256,'WAL_CHANGED','Retained WAL or control rows changed');
-  check();
+  return {indexedDB,old,current,localProjectId,baselineId,relevantDrawingIds,check};
+}
+function walReport(a,options,paired){
+  const {old,current,localProjectId}=options;
   return {...a,kind:'retained-wal-inspection',oldScope:old,currentScope:current,localProjectId,
-    retainedRowsReadVerified:true,editorFileRowsReadVerified:true,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
+    retainedRowsReadVerified:true,editorFileRowsReadVerified:a.excludedForeignFiles===0,
+    scanScope:a.fileSelection.scoped?'project-and-unclassified':'all-retained',
+    repeatedSnapshotCompared:paired,walVerified:false,originalFilesVerified:false,deviceOwnershipVerified:false,readyForReplay:false};
+}
+// One coherent read transaction. The enclosing cross-store bracket compares
+// a second independent scan after server inspection, avoiding four full reads.
+async function inspectRetainedWalSnapshot(input={}){
+  const options=walOptions(input),{indexedDB,old,localProjectId,check,baselineId,relevantDrawingIds}=options;
+  const a=await snapshot(indexedDB,old,localProjectId,check,relevantDrawingIds);
+  need(a.baselineId===baselineId,'WAL_SCOPE','Binding baseline changed');
+  check();return walReport(a,options,false);
+}
+async function inspectRetainedWal(input={}){
+  const options=walOptions(input),{indexedDB,old,localProjectId,check,baselineId,relevantDrawingIds}=options;
+  const a=await snapshot(indexedDB,old,localProjectId,check,relevantDrawingIds);
+  need(a.baselineId===baselineId,'WAL_SCOPE','Binding baseline changed');
+  const b=await snapshot(indexedDB,old,localProjectId,check,relevantDrawingIds);
+  need(a.sha256===b.sha256,'WAL_CHANGED','Retained WAL or control rows changed');
+  check();return walReport(a,options,true);
 }
 // The editor's photo: keys can contain lightweight sharing copies. Actual
 // camera originals and their association metadata live in a DIFFERENT DB.
 // Do not open via the app's helper (it creates missing databases/stores).
-async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal}={}){
+async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal,fileSelection=null}={}){
   const check=()=>need(!signal?.aborted&&same(scope,currentScope?.()),'WAL_SCOPE_CHANGED','Current recovery scope changed');
   const name='sentlog-original-photos-v1',stores=['photos','meta'];
   check();
@@ -233,39 +346,41 @@ async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal
     check();
     const captured=await new Promise((resolve,reject)=>{
       const tx=db.transaction(stores,'readonly'),budget={rows:0,text:0,blob:0,objects:0},rows=[],blobs=[],photos=new Map(),meta=new Map();
+      const excluded=new Set(),filter=scopeFilter(fileSelection);let excludedForeignBlobBytes=0;
+      if(fileSelection?.scoped)rows.push(['file-selection',fileSelection]);
       let error;
       function scan(index){
-        const store=stores[index],q=tx.objectStore(store).openCursor();
+        // Association metadata is read first, in the same transaction. Only a
+        // valid paired original proven to belong elsewhere may skip byte reads.
+        const ordered=['meta','photos'],store=ordered[index],q=tx.objectStore(store).openCursor();
         q.onsuccess=()=>{try{
           check();const item=q.result;
-          if(!item){if(index+1<stores.length)scan(index+1);return;}
+          if(!item){if(index+1<ordered.length)scan(index+1);return;}
           const key=item.key,value=item.value;
           need(valid(key)&&++budget.rows<=limits.rows,'ORIGINAL_FORMAT','Invalid or excessive original rows');
-          if(store==='photos')photos.set(key,value instanceof Blob?value.size:null);
+          if(store==='photos'){
+            const size=value instanceof Blob?value.size:null;photos.set(key,size);
+            if(filter.outsideOriginal(key,meta.get(key),size)){
+              need(Number.isSafeInteger(excludedForeignBlobBytes+size),'WAL_LIMIT','Excluded byte count overflow');
+              excludedForeignBlobBytes+=size;excluded.add(key);
+              rows.push([store,capture(key,budget,blobs),['excluded-proven-foreign-original']]);item.continue();return;
+            }
+          }
           else meta.set(key,{valid:value?.key===key&&valid(value.drawingId)&&valid(value.photoId)&&
             key===value.drawingId+':'+value.photoId&&Number.isSafeInteger(value.size)&&value.size>=0,size:value?.size,drawingId:value?.drawingId,photoId:value?.photoId,projectId:value?.projectId});
           rows.push([store,capture(key,budget,blobs),capture(value,budget,blobs)]);
           item.continue();
         }catch(e){error=e;try{tx.abort();}catch{}}};
       }
-      tx.oncomplete=()=>resolve({rows,blobs,budget,photos,meta});
+      tx.oncomplete=()=>resolve({rows,blobs,budget,photos,meta,excluded,excludedForeignBlobBytes});
       tx.onabort=()=>reject(error||tx.error||Error('Original store read aborted'));
       tx.onerror=()=>{};
       scan(0);
     });
-    const h=createHash('sha256');
-    for(const row of captured.rows){check();h.update(JSON.stringify(row)+'\n');}
-    for(let i=0;i<captured.blobs.length;i++){
-      const blob=captured.blobs[i],b=createHash('sha256');
-      for(let start=0;start<blob.size;start+=1024*1024){
-        check();const end=Math.min(start+1024*1024,blob.size),data=await blob.slice(start,end).arrayBuffer();check();
-        need(data.byteLength===end-start,'ORIGINAL_READ','Incomplete original byte read');
-        b.update(Buffer.from(data));
-      }
-      h.update(JSON.stringify([i,b.digest('hex')])+'\n');
-    }
+    const hashed=await hashCaptured(captured,check,'ORIGINAL_READ');
     let unmatched=0,paired=0;const pairedPhotoInventory=[];
     for(const key of new Set([...captured.photos.keys(),...captured.meta.keys()])){
+      if(captured.excluded.has(key))continue;
       const row=captured.meta.get(key),size=captured.photos.get(key);
       if(row?.valid&&Number.isSafeInteger(size)&&size>0&&row.size===size){
         paired++;pairedPhotoInventory.push({key,drawingId:row.drawingId,photoId:row.photoId,projectId:row.projectId??null,size});
@@ -273,8 +388,10 @@ async function inspectOriginalStore({indexedDB:factory,scope,currentScope,signal
       else unmatched++;
     }
     check();
-    return {present:true,sha256:h.digest('hex'),photoRows:captured.photos.size,metadataRows:captured.meta.size,
-      pairedRows:paired,unmatchedRows:unmatched,pairedPhotoInventory,blobBytes:captured.budget.blob,originalFilesVerified:false};
+    return {present:true,sha256:hashed.sha256,photoRows:captured.photos.size,metadataRows:captured.meta.size,
+      pairedRows:paired,unmatchedRows:unmatched,pairedPhotoInventory,blobBytes:captured.budget.blob,
+      maxReadBytes:hashed.maxReadBytes,excludedForeignPhotos:captured.excluded.size,excludedForeignBlobBytes:captured.excludedForeignBlobBytes,
+      scanScope:fileSelection?.scoped?'project-and-unclassified':'all-retained',originalFilesVerified:false};
   }finally{db.close();}
 }
-module.exports={inspectRetainedWal,inspectOriginalStore};
+module.exports={inspectRetainedWal,inspectRetainedWalSnapshot,inspectOriginalStore};

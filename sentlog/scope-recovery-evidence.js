@@ -1390,6 +1390,527 @@ var SentlogScopeRecoveryBuild = (() => {
     }
   });
 
+  // ../../sentlog/delta-sync-metadata.js
+  var require_delta_sync_metadata = __commonJS({
+    "../../sentlog/delta-sync-metadata.js"(exports, module) {
+      (function(root) {
+        "use strict";
+        const C = root.SentlogRecordCollaboration || (typeof module === "object" && module.exports ? require_record_collaboration() : null);
+        const D = root.SentlogDeltaSyncCore || (typeof module === "object" && module.exports ? require_delta_sync_core() : null);
+        const NS = "@sentlog:metadata:v1", ENVELOPE = "deltaMetadata", VERSION = 1;
+        const VIEW = ["currentPage", "width", "height", "pdfPageInfo", "labelSize", "nextGlobalNo", "typeCounters"];
+        const PROJECT_OMIT = ["id", "drawings", "updatedAt", "collaborationVersion", ENVELOPE];
+        const META_OMIT = ["id", "updatedAt", "shapeCount", "photoCount"];
+        const STATE_OMIT = ["shapes", "collabDeletedRecords", ...VIEW];
+        const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+        const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+        const copy = (x) => x === void 0 ? void 0 : root.structuredClone(x);
+        const put = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+        const cmp = C.compareIds || ((a, b) => a < b ? -1 : a > b ? 1 : 0);
+        const pathKey = (path) => path.map((part) => new TextEncoder().encode(part).length + ":" + part).join("");
+        const keyOf = (id) => D.keyOf(NS, id);
+        const absent = (path) => ({ path: copy(path), type: "absent", observed: [] });
+        const OMIT = Symbol("absent");
+        function problem(code, message) {
+          return Object.assign(Error(message), { code });
+        }
+        function assert(ok, code, message) {
+          if (!ok) throw problem(code, message);
+        }
+        function validId(x) {
+          return typeof x === "string" && x.length > 0 && x.length <= 512;
+        }
+        async function hash(text) {
+          return [...new Uint8Array(await root.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((n) => n.toString(16).padStart(2, "0")).join("");
+        }
+        const fieldKey = async (path) => "m:" + await hash(pathKey(path));
+        const drawingRecordId = async (drawingId) => "drawing:" + await hash(drawingId);
+        const stableId = async (kind, parts) => "metadata:" + kind + ":" + await hash(pathKey(parts));
+        function json(value, depth = 0) {
+          assert(depth <= 48, "METADATA_DEPTH", "\u8A2D\u5B9A\u306E\u968E\u5C64\u304C\u6DF1\u3059\u304E\u307E\u3059");
+          if (value === null || typeof value === "boolean") return;
+          if (typeof value === "string") {
+            assert(!value.includes("\0") && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value), "METADATA_JSON", "\u8A2D\u5B9A\u306E\u6587\u5B57\u3092\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093");
+            return;
+          }
+          if (typeof value === "number") {
+            assert(Number.isFinite(value), "METADATA_JSON", "\u8A2D\u5B9A\u306E\u6570\u5024\u304C\u4E0D\u6B63\u3067\u3059");
+            return;
+          }
+          assert(Array.isArray(value) || object(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null), "METADATA_JSON", "\u8A2D\u5B9A\u306B\u306FJSON\u306E\u5024\u304C\u5FC5\u8981\u3067\u3059");
+          for (const [key, child] of Object.entries(value)) {
+            json(key, depth + 1);
+            json(child, depth + 1);
+          }
+        }
+        function clean2(value, excluded) {
+          const out = copy(value || {});
+          for (const key of excluded) delete out[key];
+          return out;
+        }
+        function normalize(input) {
+          assert(object(input) && object(input.project) && validId(input.project.id) && Array.isArray(input.project.drawings) && Array.isArray(input.drawings), "METADATA_SOURCE", "\u6848\u4EF6\u3068\u56F3\u9762\u306E\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+          assert(!own(input, "localProjectId") || input.localProjectId === input.project.id, "METADATA_IDENTITY", "\u8A2D\u5B9A\u306E\u6848\u4EF6\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+          const ids = /* @__PURE__ */ new Set();
+          for (const meta of input.project.drawings) {
+            assert(object(meta) && validId(meta.id) && meta.id !== NS && !ids.has(meta.id), "METADATA_IDENTITY", "\u56F3\u9762\u306E\u8B58\u5225\u60C5\u5831\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+            ids.add(meta.id);
+          }
+          const seen = /* @__PURE__ */ new Set();
+          for (const drawing of input.drawings) {
+            assert(object(drawing) && ids.has(drawing.meta?.id) && !seen.has(drawing.meta.id) && C.equal(drawing.meta, input.project.drawings.find((d) => d.id === drawing.meta.id)) && object(drawing.state), "METADATA_SOURCE", "\u56F3\u9762\u4E00\u89A7\u3068\u8A2D\u5B9A\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+            seen.add(drawing.meta.id);
+          }
+          assert(seen.size === ids.size, "METADATA_SOURCE", "\u56F3\u9762\u306E\u8A2D\u5B9A\u304C\u4E0D\u8DB3\u3057\u3066\u3044\u307E\u3059");
+          if (own(input.project, ENVELOPE)) validateEnvelope(input.project[ENVELOPE]);
+          return input;
+        }
+        function validateEnvelope(value) {
+          assert(object(value) && value.version === VERSION && value.namespace === NS && object(value.records) && Array.isArray(value.retainedDrawings), "METADATA_ENVELOPE", "\u4FDD\u6301\u3057\u305F\u8A2D\u5B9A\u5C65\u6B74\u306E\u5F62\u5F0F\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+          const ids = /* @__PURE__ */ new Set();
+          for (const drawing of value.retainedDrawings) {
+            assert(object(drawing) && validId(drawing.meta?.id) && object(drawing.state) && !ids.has(drawing.meta.id), "METADATA_ENVELOPE", "\u4FDD\u6301\u3057\u305F\u56F3\u9762\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E0D\u6B63\u3067\u3059");
+            ids.add(drawing.meta.id);
+          }
+          return value;
+        }
+        function shared(input) {
+          normalize(input);
+          return { project: clean2(input.project, PROJECT_OMIT), drawings: input.project.drawings.map((meta, index) => {
+            const drawing = input.drawings.find((d) => d.meta.id === meta.id);
+            return { drawingId: meta.id, meta: clean2(meta, META_OMIT), state: clean2(drawing.state, STATE_OMIT), order: index };
+          }) };
+        }
+        function flatten(value, path, out = /* @__PURE__ */ new Map()) {
+          json(value);
+          out.set(pathKey(path), { path: copy(path), type: object(value) ? "object" : "value", ...!object(value) ? { value: copy(value) } : {} });
+          if (object(value)) for (const key of Object.keys(value).sort(cmp)) flatten(value[key], [...path, key], out);
+          return out;
+        }
+        function documentNodes(kind, value) {
+          const out = /* @__PURE__ */ new Map();
+          if (kind === "project") flatten(value.project, ["project"], out);
+          else {
+            flatten(value.meta, ["meta"], out);
+            flatten(value.state, ["state"], out);
+            flatten(value.order, ["order"], out);
+          }
+          return out;
+        }
+        async function documentSpecs(input) {
+          const value = shared(input), localProjectId = input.project.id, out = /* @__PURE__ */ new Map();
+          out.set("project", { id: "project", identity: { version: VERSION, kind: "project", localProjectId }, nodes: documentNodes("project", value) });
+          for (const drawing of value.drawings) {
+            const id = await drawingRecordId(drawing.drawingId);
+            out.set(id, { id, identity: { version: VERSION, kind: "drawing", localProjectId, drawingId: drawing.drawingId }, nodes: documentNodes("drawing", drawing) });
+          }
+          return out;
+        }
+        function heads(entry) {
+          const parents = new Set(entry.revisions.flatMap((r) => r.parents));
+          return entry.revisions.filter((r) => !parents.has(r.id)).sort((a, b) => cmp(a.id, b.id));
+        }
+        function ancestors(entry, id) {
+          const byId = new Map(entry.revisions.map((r) => [r.id, r])), out = /* @__PURE__ */ new Set(), todo = [id];
+          while (todo.length) {
+            const next = todo.pop();
+            if (out.has(next)) continue;
+            out.add(next);
+            const row = byId.get(next);
+            assert(row, "METADATA_HISTORY", "\u8A2D\u5B9A\u306E\u5909\u66F4\u5143\u304C\u4E0D\u8DB3\u3057\u3066\u3044\u307E\u3059");
+            todo.push(...row.parents);
+          }
+          return out;
+        }
+        function maximal(entry, rows) {
+          return rows.filter((row) => !rows.some((other) => row.id !== other.id && ancestors(entry, other.id).has(row.id))).sort((a, b) => cmp(a.id, b.id));
+        }
+        function semantic(node) {
+          if (!node || node.type === "absent") return { type: "absent" };
+          return node.type === "object" ? { type: "object" } : { type: "value", value: node.value };
+        }
+        function descendant(path, parent) {
+          return path.length > parent.length && parent.every((part, i) => path[i] === part);
+        }
+        async function seedDocument(spec) {
+          const fields = {}, actor = { deviceId: null, deviceName: "\u4E0D\u660E" };
+          const values = /* @__PURE__ */ new Map([["geometry", {}], ["metaIdentity", spec.identity]]);
+          for (const node of spec.nodes.values()) values.set(await fieldKey(node.path), node);
+          for (const [key, value] of values) put(fields, key, { revisions: [{ id: await stableId("seed", [spec.id, key]), parents: [], value: copy(value), actor: copy(actor), at: 0 }] });
+          return C.upgrade({ id: spec.id, collab: { version: 1, fields, comments: {}, photos: {}, deletion: { revisions: [{ id: await stableId("seed", [spec.id, "@alive"]), parents: [], deleted: false, observed: [], actor: copy(actor), at: 0 }] }, projection: { memo: "" } } });
+        }
+        async function validateDocument(record) {
+          assert(object(record) && record.collab, "METADATA_RECORD", "\u8A2D\u5B9A\u306E\u5909\u66F4\u5C65\u6B74\u304C\u3042\u308A\u307E\u305B\u3093");
+          const value = C.upgrade(record), v = C.view(value), identity = value.metaIdentity;
+          assert(object(identity) && identity.version === VERSION && ["project", "drawing"].includes(identity.kind) && validId(identity.localProjectId), "METADATA_IDENTITY", "\u8A2D\u5B9A\u306E\u6240\u6709\u5143\u304C\u4E0D\u6B63\u3067\u3059");
+          const expected = identity.kind === "project" ? "project" : await drawingRecordId(identity.drawingId);
+          assert(validId(identity.drawingId) || identity.kind === "project", "METADATA_IDENTITY", "\u56F3\u9762\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E0D\u6B63\u3067\u3059");
+          assert(value.id === expected && Object.keys(value.collab.comments).length === 0 && Object.keys(value.collab.photos).length === 0, "METADATA_IDENTITY", "\u8A2D\u5B9A\u7528\u306E\u8A18\u9332\u304C\u5225\u306E\u7528\u9014\u3068\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+          assert(value.collab.fields.metaIdentity.revisions.every((r) => !r.unset && C.equal(r.value, identity)) && value.collab.fields.geometry?.revisions.every((r) => !r.unset && C.equal(r.value, {})), "METADATA_IDENTITY", "\u8A2D\u5B9A\u306E\u6240\u6709\u5143\u304C\u66F8\u304D\u63DB\u3048\u3089\u308C\u3066\u3044\u307E\u3059");
+          const nodes = /* @__PURE__ */ new Map(), allRevisionIds = new Set(Object.values(value.collab.fields).flatMap((e) => e.revisions.map((r) => r.id)));
+          for (const [key, entry] of Object.entries(value.collab.fields)) {
+            if (["geometry", "metaIdentity"].includes(key)) continue;
+            assert(/^m:[a-f0-9]{64}$/.test(key), "METADATA_FIELD", "\u8A2D\u5B9A\u306E\u9805\u76EE\u540D\u304C\u4E0D\u6B63\u3067\u3059");
+            let path;
+            for (const revision of entry.revisions) {
+              assert(revision.unset !== true && object(revision.value), "METADATA_NODE", "\u8A2D\u5B9A\u306E\u5024\u304C\u4E0D\u6B63\u3067\u3059");
+              const node = revision.value;
+              assert(Array.isArray(node.path) && node.path.length > 0 && node.path.length <= 48 && node.path.every((p) => typeof p === "string") && ["object", "value", "absent"].includes(node.type), "METADATA_NODE", "\u8A2D\u5B9A\u306E\u30D1\u30B9\u304C\u4E0D\u6B63\u3067\u3059");
+              json(node.path);
+              assert(await fieldKey(node.path) === key && (!path || C.equal(path, node.path)), "METADATA_PATH_COLLISION", "\u8A2D\u5B9A\u306E\u30D1\u30B9\u3068\u8B58\u5225\u60C5\u5831\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              path = node.path;
+              assert((identity.kind === "project" ? ["project"] : ["meta", "state", "order"]).includes(path[0]), "METADATA_NODE", "\u8A2D\u5B9A\u306E\u4FDD\u5B58\u5148\u304C\u4E0D\u6B63\u3067\u3059");
+              assert(path.length !== 1 || node.type === "object" || path[0] === "order", "METADATA_NODE", "\u8A2D\u5B9A\u306E\u30EB\u30FC\u30C8\u304C\u4E0D\u6B63\u3067\u3059");
+              if (path.length > 1) assert(!(path[0] === "project" ? PROJECT_OMIT : path[0] === "meta" ? META_OMIT : path[0] === "state" ? STATE_OMIT : []).includes(path[1]) && path[0] !== "order", "METADATA_RESERVED", "\u8868\u793A\u30FB\u8B58\u5225\u7528\u306E\u9805\u76EE\u3092\u5171\u6709\u8A2D\u5B9A\u3068\u3057\u3066\u5909\u66F4\u3059\u308B\u3053\u3068\u306F\u3067\u304D\u307E\u305B\u3093");
+              if (node.type === "value") {
+                assert(own(node, "value") && !object(node.value), "METADATA_NODE", "\u30AA\u30D6\u30B8\u30A7\u30AF\u30C8\u306E\u8A2D\u5B9A\u306F\u9805\u76EE\u3054\u3068\u306E\u5C65\u6B74\u304C\u5FC5\u8981\u3067\u3059");
+                json(node.value);
+              }
+              if (own(node, "observed")) assert(Array.isArray(node.observed) && node.observed.every((id) => typeof id === "string" && allRevisionIds.has(id)) && new Set(node.observed).size === node.observed.length, "METADATA_OBSERVED", "\u8A2D\u5B9A\u3092\u524A\u9664\u3057\u305F\u969B\u306E\u78BA\u8A8D\u5C65\u6B74\u304C\u4E0D\u6B63\u3067\u3059");
+            }
+            const field = v.fields[key];
+            nodes.set(pathKey(path), { key, path: copy(path), entry, field, node: field.unset ? null : copy(field.value) });
+          }
+          for (const item of nodes.values()) for (const revision of item.entry.revisions) for (const observed of revision.value.observed || []) {
+            assert([...nodes.values()].some((other) => descendant(other.path, item.path) && other.entry.revisions.some((r) => r.id === observed)), "METADATA_OBSERVED", "\u8A2D\u5B9A\u306E\u524A\u9664\u78BA\u8A8D\u304C\u5225\u306E\u9805\u76EE\u3092\u53C2\u7167\u3057\u3066\u3044\u307E\u3059");
+          }
+          for (const name of identity.kind === "project" ? ["project"] : ["meta", "state", "order"]) assert(nodes.has(pathKey([name])), "METADATA_ROOT", "\u8A2D\u5B9A\u306E\u30EB\u30FC\u30C8\u304C\u3042\u308A\u307E\u305B\u3093");
+          return { record: value, identity: copy(identity), view: v, nodes };
+        }
+        async function materializeDocument(record) {
+          const doc = await validateDocument(record), conflicts = [];
+          for (const item of doc.nodes.values()) if (item.field.conflict) conflicts.push({ kind: "metadata-field", recordId: record.id, drawingId: doc.identity.drawingId || null, path: copy(item.path), key: item.key, headIds: copy(item.field.headIds), candidates: copy(item.field.heads), commonHeadIds: copy(item.field.commonHeadIds) });
+          function build(path) {
+            const item = doc.nodes.get(pathKey(path)), node = item?.node;
+            const children = [...new Set([...doc.nodes.values()].filter((child) => descendant(child.path, path)).map((child) => child.path[path.length]))].sort(cmp);
+            if (node && node.type !== "object") {
+              const observed = new Set(node.observed || []), unseen = [...doc.nodes.values()].filter((child) => descendant(child.path, path)).flatMap((child) => heads(child.entry)).filter((r) => !observed.has(r.id)).map((r) => r.id).sort(cmp);
+              if (!unseen.length) return node.type === "absent" ? OMIT : copy(node.value);
+              conflicts.push({ kind: "metadata-structure", recordId: record.id, drawingId: doc.identity.drawingId || null, path: copy(path), key: item.key, headIds: copy(item.field.headIds), unseenHeadIds: unseen, candidates: copy(item.field.heads) });
+            }
+            if (!node && !children.length) return OMIT;
+            const value = {};
+            for (const child of children) {
+              const result = build([...path, child]);
+              if (result !== OMIT) put(value, child, result);
+            }
+            return value;
+          }
+          const out = { identity: doc.identity, kind: doc.identity.kind, deleted: doc.view.deleted, pendingDelete: doc.view.pendingDelete, conflicts };
+          if (out.kind === "project") {
+            const value = build(["project"]);
+            out.project = value === OMIT ? {} : value;
+          } else {
+            for (const key of ["meta", "state", "order"]) {
+              const value = build([key]);
+              if (value !== OMIT) out[key] = value;
+            }
+            out.meta = out.meta || {};
+            out.state = out.state || {};
+            if (out.order === void 0 && doc.nodes.get(pathKey(["order"])).field.conflict) out.order = 0;
+            assert(typeof out.order === "number" && Number.isFinite(out.order), "METADATA_ORDER", "\u56F3\u9762\u306E\u9806\u5E8F\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+          }
+          return out;
+        }
+        function metadataRecords(records) {
+          const out = {};
+          for (const [key, record] of Object.entries(records || {})) {
+            let pair;
+            try {
+              pair = JSON.parse(key);
+            } catch {
+            }
+            if (Array.isArray(pair) && pair[0] === NS) {
+              assert(pair.length === 2 && key === keyOf(record?.id) && pair[1] === record.id, "METADATA_IDENTITY", "\u8A2D\u5B9A\u5C65\u6B74\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              put(out, record.id, copy(record));
+            }
+          }
+          return out;
+        }
+        function expandRecords(records) {
+          const out = {};
+          for (const [id, record] of Object.entries(records || {})) {
+            assert(id === record?.id, "METADATA_IDENTITY", "\u8A2D\u5B9A\u5C65\u6B74\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+            put(out, keyOf(id), copy(record));
+          }
+          return out;
+        }
+        async function seed(input) {
+          normalize(input);
+          const envelope = input.project[ENVELOPE], specs = await documentSpecs(input), out = {};
+          if (envelope) {
+            for (const [id, record] of Object.entries(envelope.records)) {
+              const doc = await validateDocument(record);
+              assert(id === record.id && doc.identity.localProjectId === input.project.id, "METADATA_IDENTITY", "\u5225\u6848\u4EF6\u306E\u8A2D\u5B9A\u5C65\u6B74\u304C\u3042\u308A\u307E\u3059");
+              put(out, keyOf(id), doc.record);
+            }
+            for (const spec of specs.values()) assert(out[keyOf(spec.id)], "METADATA_ENVELOPE", "\u8868\u793A\u4E2D\u306E\u56F3\u9762\u306B\u8A2D\u5B9A\u5C65\u6B74\u304C\u3042\u308A\u307E\u305B\u3093");
+            const full = copy(out);
+            for (const drawing of [...input.drawings, ...envelope.retainedDrawings]) for (const bucket of ["shapes", "collabDeletedRecords"]) for (const record of drawing.state[bucket] || []) put(full, D.keyOf(drawing.meta.id, record.id), C.upgrade(record));
+            const projected = await project({ records: full, template: input });
+            assert(C.equal(shared(input), shared(projected)), "METADATA_UNTRACKED", "\u8A2D\u5B9A\u306E\u8868\u793A\u306B\u5C65\u6B74\u3078\u5165\u3063\u3066\u3044\u306A\u3044\u5909\u66F4\u304C\u3042\u308A\u307E\u3059");
+            return out;
+          }
+          for (const spec of specs.values()) put(out, keyOf(spec.id), await seedDocument(spec));
+          return out;
+        }
+        function regularByDrawing(records, template) {
+          const out = /* @__PURE__ */ new Map(), prior = /* @__PURE__ */ new Map();
+          for (const drawing of [...template?.drawings || [], ...template?.project?.[ENVELOPE]?.retainedDrawings || []]) {
+            for (const bucket of ["shapes", "collabDeletedRecords"]) for (const record of drawing.state?.[bucket] || []) prior.set(D.keyOf(drawing.meta.id, record.id), record);
+          }
+          const ordered = [...prior.keys()].filter((key) => own(records, key));
+          ordered.push(...Object.keys(records).filter((key) => !prior.has(key)).sort((a, b) => {
+            const x = JSON.parse(a), y = JSON.parse(b);
+            return cmp(x[0], y[0]) || cmp(x[1], y[1]);
+          }));
+          for (const key of ordered) {
+            let pair;
+            try {
+              pair = JSON.parse(key);
+            } catch {
+            }
+            assert(Array.isArray(pair) && pair.length === 2 && pair.every(validId) && D.keyOf(...pair) === key && records[key]?.id === pair[1], "METADATA_RECORD", "\u8A18\u9332\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E0D\u6B63\u3067\u3059");
+            if (pair[0] === NS) continue;
+            const record = C.upgrade(records[key]), old = prior.get(key);
+            for (const photo of record.photos || []) {
+              const cache = old?.photos?.find((p) => p.id === photo.id);
+              if (cache) {
+                const metadata = clean2(cache, ["data", "localBlob"]);
+                if (C.equal(metadata, photo)) {
+                  for (const k of ["data", "localBlob"]) if (own(cache, k)) photo[k] = copy(cache[k]);
+                }
+              }
+            }
+            if (!out.has(pair[0])) out.set(pair[0], []);
+            out.get(pair[0]).push(record);
+          }
+          return out;
+        }
+        async function project({ records, template, localProjectId } = {}) {
+          assert(object(records), "METADATA_RECORD", "\u8A2D\u5B9A\u306E\u4FDD\u5B58\u5185\u5BB9\u304C\u3042\u308A\u307E\u305B\u3093");
+          const metadata = metadataRecords(records), docs = /* @__PURE__ */ new Map(), conflicts = [];
+          for (const [id, record] of Object.entries(metadata)) {
+            const doc = await materializeDocument(record);
+            docs.set(id, doc);
+            conflicts.push(...doc.conflicts);
+          }
+          const header = docs.get("project");
+          assert(header && header.kind === "project" && !header.deleted && !header.pendingDelete, "METADATA_PROJECT", "\u6848\u4EF6\u306E\u8A2D\u5B9A\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+          localProjectId = localProjectId || template?.project?.id || header.identity.localProjectId;
+          assert([...docs.values()].every((doc) => doc.identity.localProjectId === localProjectId), "METADATA_IDENTITY", "\u5225\u6848\u4EF6\u306E\u8A2D\u5B9A\u304C\u6DF7\u5728\u3057\u3066\u3044\u307E\u3059");
+          const prior = new Map([...template?.drawings || [], ...template?.project?.[ENVELOPE]?.retainedDrawings || []].map((d) => [d.meta.id, d]));
+          const rows = regularByDrawing(records, template), drawings = [], retainedDrawings = [];
+          const order = [...docs.values()].filter((doc) => doc.kind === "drawing").sort((a, b) => a.order - b.order || cmp(a.identity.drawingId, b.identity.drawingId));
+          const ids = new Set(order.map((doc) => doc.identity.drawingId));
+          assert([...rows.keys()].every((id) => ids.has(id)), "METADATA_DRAWING_MISSING", "\u8A18\u9332\u306B\u5BFE\u5FDC\u3059\u308B\u56F3\u9762\u306E\u8A2D\u5B9A\u304C\u3042\u308A\u307E\u305B\u3093");
+          for (const doc of order) {
+            const id = doc.identity.drawingId, old = prior.get(id), meta = { id, ...copy(doc.meta) }, state = {};
+            for (const k of META_OMIT) if (k !== "id" && own(old?.meta || {}, k)) put(meta, k, copy(old.meta[k]));
+            for (const k of VIEW) if (own(old?.state || {}, k)) put(state, k, copy(old.state[k]));
+            for (const [k, value] of Object.entries(doc.state)) put(state, k, copy(value));
+            state.shapes = [];
+            state.collabDeletedRecords = [];
+            for (const record of rows.get(id) || []) state[C.isDeleted(record) ? "collabDeletedRecords" : "shapes"].push(record);
+            const concurrentRecords = state.shapes.map((r) => r.id), pending = doc.pendingDelete || doc.deleted && concurrentRecords.length > 0;
+            if (pending) conflicts.push({
+              kind: "metadata-membership",
+              recordId: await drawingRecordId(id),
+              drawingId: id,
+              path: [],
+              headIds: heads(metadata[await drawingRecordId(id)].collab.deletion).map((r) => r.id),
+              recordIds: concurrentRecords,
+              expectedToken: C.revisionToken(metadata[await drawingRecordId(id)]),
+              recordTokens: Object.fromEntries(state.shapes.map((r) => [r.id, C.revisionToken(r)]))
+            });
+            const drawing = { meta, state };
+            if (doc.deleted && !pending) retainedDrawings.push(drawing);
+            else drawings.push(drawing);
+          }
+          const project2 = { id: localProjectId, ...copy(header.project), collaborationVersion: 1, drawings: drawings.map((d) => copy(d.meta)) };
+          if (own(template?.project || {}, "updatedAt")) project2.updatedAt = copy(template.project.updatedAt);
+          project2[ENVELOPE] = { version: VERSION, namespace: NS, records: copy(metadata), retainedDrawings: copy(retainedDrawings) };
+          return { version: 1, kind: "sentlog-app-project", localProjectId, project: project2, drawings, metadataRecords: copy(metadata), metadataConflicts: conflicts, source: "delta-replica-projection", readyForActivation: false };
+        }
+        function lineage(before, current) {
+          const merged = C.mergeRecords(before, current);
+          assert(merged.ok && C.equal(merged.record.collab, current.collab), "METADATA_HISTORY", "\u7DE8\u96C6\u958B\u59CB\u6642\u70B9\u306E\u8A2D\u5B9A\u5C65\u6B74\u304C\u4FDD\u5B58\u5148\u306B\u3042\u308A\u307E\u305B\u3093");
+        }
+        async function appendNode(record, key, node, parents, options) {
+          const out = copy(record), id = await stableId("edit", [options.operationId, record.id, key]), entry = out.collab.fields[key];
+          const revision = { id, parents: [...new Set(parents)].sort(cmp), value: copy(node), actor: copy(options.actor), at: options.at };
+          const existing = entry.revisions.find((r) => r.id === id);
+          if (existing) {
+            assert(C.equal(existing, revision), "METADATA_OPERATION_COLLISION", "\u540C\u3058\u8A2D\u5B9A\u64CD\u4F5C\u306B\u7570\u306A\u308B\u5185\u5BB9\u304C\u3042\u308A\u307E\u3059");
+            return C.upgrade(out);
+          }
+          entry.revisions.push(revision);
+          return C.upgrade(out);
+        }
+        async function ensureNode(record, path) {
+          const key = await fieldKey(path);
+          if (own(record.collab.fields, key)) return record;
+          const out = copy(record);
+          put(out.collab.fields, key, { revisions: [{ id: await stableId("absent", [record.id, key]), parents: [], value: absent(path), actor: { deviceId: null, deviceName: "\u4E0D\u660E" }, at: 0 }] });
+          return C.upgrade(out);
+        }
+        function matchingParents(entry, node) {
+          const rows = entry.revisions.filter((r) => C.equal(semantic(r.value), semantic(node)));
+          return maximal(entry, rows).map((r) => r.id);
+        }
+        async function missingParents(record, path, oldNodes) {
+          const key = await fieldKey(path), entry = record.collab.fields[key];
+          for (let length = path.length - 1; length > 0; length--) {
+            const parent = path.slice(0, length), prior = oldNodes.get(pathKey(parent));
+            if (prior?.type === "object") continue;
+            const parentEntry = record.collab.fields[await fieldKey(parent)];
+            if (!parentEntry) continue;
+            const matching = matchingParents(parentEntry, prior), observed = new Set(parentEntry.revisions.filter((r) => matching.includes(r.id)).flatMap((r) => r.value.observed || []));
+            const known = maximal(entry, entry.revisions.filter((r) => observed.has(r.id))).map((r) => r.id);
+            if (known.length) return known;
+          }
+          return [];
+        }
+        async function edit({ before, after, beforeRecords, inferProvenance = false, legacyMerge = false, currentRecords, operationId, actor, at = Date.now(), operation = "edit" } = {}) {
+          normalize(before);
+          normalize(after);
+          assert(before.project.id === after.project.id && validId(operationId) && object(actor) && validId(actor.deviceId) && typeof actor.deviceName === "string" && Number.isFinite(at) && at >= 0, "METADATA_EDIT", "\u8A2D\u5B9A\u64CD\u4F5C\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E0D\u6B63\u3067\u3059");
+          const oldSpecs = await documentSpecs(before), nextSpecs = await documentSpecs(after), current = metadataRecords(currentRecords), changes = [], conflicts = [];
+          const provenance = inferProvenance ? null : beforeRecords ? metadataRecords(Object.keys(beforeRecords).some((k) => k.startsWith("[")) ? beforeRecords : expandRecords(beforeRecords)) : before.project[ENVELOPE]?.records;
+          for (const id of [.../* @__PURE__ */ new Set([...oldSpecs.keys(), ...nextSpecs.keys()])].sort(cmp)) {
+            const old = oldSpecs.get(id), next = nextSpecs.get(id), base = current[id] || null;
+            let value = base ? copy(base) : null;
+            if (!old && !next) continue;
+            const creationId = !old && next ? await stableId("edit", [operationId, id, "@create"]) : null;
+            const repeatedCreation = creationId && base?.collab.deletion.revisions.some((r) => r.id === creationId);
+            if (!base) {
+              assert(!old, "METADATA_BASE_MISSING", "\u7DE8\u96C6\u524D\u306E\u56F3\u9762\u8A2D\u5B9A\u304C\u4FDD\u5B58\u5148\u306B\u3042\u308A\u307E\u305B\u3093");
+              value = await seedDocument(next);
+              value = C.restore(value, { expectedToken: C.revisionToken(value), actor, at, revisionId: creationId });
+            } else {
+              const doc = await validateDocument(base);
+              assert(doc.identity.localProjectId === before.project.id && C.equal(doc.identity, (next || old).identity), "METADATA_IDENTITY", "\u7DE8\u96C6\u3059\u308B\u8A2D\u5B9A\u306E\u6240\u6709\u5143\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+            }
+            const observed = provenance?.[id];
+            if (observed) lineage(await validateDocument(observed).then((x) => x.record), base);
+            if (repeatedCreation) {
+              lineage(await seedDocument(next), base);
+            } else if (!next) {
+              if (operation === "restore") continue;
+              assert(id !== "project", "METADATA_PROJECT", "\u6848\u4EF6\u305D\u306E\u3082\u306E\u306E\u524A\u9664\u306F\u8A2D\u5B9A\u7DE8\u96C6\u3067\u5B9F\u884C\u3067\u304D\u307E\u305B\u3093");
+              const deletionId = await stableId("edit", [operationId, id, "@deletion"]);
+              const existing = value.collab.deletion.revisions.find((r) => r.id === deletionId);
+              let parents, seen = [];
+              if (existing) {
+                parents = existing.parents;
+                seen = existing.observed;
+              } else if (observed) {
+                parents = heads(observed.collab.deletion).map((r) => r.id);
+                seen = Object.values(observed.collab.fields).flatMap((e) => e.revisions.map((r) => r.id));
+              } else {
+                parents = maximal(value.collab.deletion, value.collab.deletion.revisions.filter((r) => r.deleted === false)).map((r) => r.id);
+                for (const node of old.nodes.values()) {
+                  const key = await fieldKey(node.path), entry = value.collab.fields[key], matched = entry && matchingParents(entry, node);
+                  assert(matched?.length, "METADATA_BASE_MISSING", "\u524A\u9664\u524D\u306E\u56F3\u9762\u8A2D\u5B9A\u304C\u4FDD\u5B58\u5148\u306B\u3042\u308A\u307E\u305B\u3093");
+                  for (const id2 of matched) seen.push(...ancestors(entry, id2));
+                }
+                for (const key of ["geometry", "metaIdentity"]) seen.push(...value.collab.fields[key].revisions.map((r) => r.id));
+              }
+              assert(parents.length, "METADATA_BASE_MISSING", "\u524A\u9664\u524D\u306E\u56F3\u9762\u306E\u6240\u5C5E\u72B6\u614B\u304C\u3042\u308A\u307E\u305B\u3093");
+              const revision = { id: deletionId, parents: [...parents].sort(cmp), deleted: true, observed: [...new Set(seen)].sort(cmp), actor: copy(actor), at };
+              if (existing) assert(C.equal(existing, revision), "METADATA_OPERATION_COLLISION", "\u540C\u3058\u56F3\u9762\u306E\u524A\u9664\u64CD\u4F5C\u306B\u7570\u306A\u308B\u5185\u5BB9\u304C\u3042\u308A\u307E\u3059");
+              else value.collab.deletion.revisions.push(revision);
+              value = C.upgrade(value);
+            } else if (base) {
+              if (C.isDeleted(value) && !old) {
+                value = C.restore(value, { expectedToken: C.revisionToken(value), actor, at, revisionId: await stableId("edit", [operationId, id, "@restore"]) });
+              }
+              const oldNodes = old?.nodes || /* @__PURE__ */ new Map(), nextNodes = next.nodes;
+              const changed = [.../* @__PURE__ */ new Set([...oldNodes.keys(), ...nextNodes.keys()])].filter((key) => !C.equal(semantic(oldNodes.get(key)), semantic(nextNodes.get(key))));
+              for (const pathId of changed) {
+                const a = oldNodes.get(pathId), b = nextNodes.get(pathId), path = (b || a).path;
+                if (!b && changed.some((other) => other !== pathId && descendant(path, (oldNodes.get(other) || nextNodes.get(other)).path) && nextNodes.get(other)?.type !== "object")) continue;
+                if (operation === "restore" && !b) continue;
+                value = await ensureNode(value, path);
+                const key = await fieldKey(path), entry = value.collab.fields[key], known = observed?.collab.fields[key];
+                const exact = known ? C.view(observed).fields[key] : null;
+                const hidden = !a ? await missingParents(value, path, oldNodes) : [];
+                if (exact?.conflict && !hidden.length) throw problem("METADATA_RESOLUTION_REQUIRED", "\u3053\u306E\u8A2D\u5B9A\u306B\u306F\u8907\u6570\u306E\u5019\u88DC\u304C\u3042\u308A\u307E\u3059\u3002\u63A1\u7528\u3059\u308B\u5185\u5BB9\u3092\u9078\u3093\u3067\u304F\u3060\u3055\u3044");
+                if (exact && !hidden.length) assert(C.equal(semantic(exact.unset ? null : exact.value), semantic(a)), "METADATA_UNTRACKED", "\u7DE8\u96C6\u958B\u59CB\u6642\u70B9\u306E\u8A2D\u5B9A\u8868\u793A\u3068\u5C65\u6B74\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+                const revisionId = await stableId("edit", [operationId, id, key]);
+                const priorRevision = entry.revisions.find((r) => r.id === revisionId);
+                let parents = priorRevision ? priorRevision.parents : legacyMerge && a ? [] : operation === "restore" ? heads(entry).map((r) => r.id) : hidden.length ? hidden : known ? heads(known).map((r) => r.id) : matchingParents(entry, a);
+                assert(parents.length > 0 || legacyMerge && a, "METADATA_BASE_MISSING", "\u7DE8\u96C6\u958B\u59CB\u6642\u70B9\u306E\u8A2D\u5B9A\u3092\u5C65\u6B74\u304B\u3089\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+                const node = copy(b || absent(path));
+                if (node.type !== "object") {
+                  const descendantIds = [];
+                  for (const [childKey, childEntry] of Object.entries(value.collab.fields)) {
+                    const childPath = childEntry.revisions[0]?.value?.path;
+                    if (!childPath || !descendant(childPath, path)) continue;
+                    const childKnown = observed?.collab.fields[childKey], oldChild = oldNodes.get(pathKey(childPath));
+                    const matched = legacyMerge ? [] : operation === "restore" ? heads(childEntry).map((r) => r.id) : childKnown ? heads(childKnown).map((r) => r.id) : matchingParents(childEntry, oldChild);
+                    descendantIds.push(...matched);
+                  }
+                  if (descendantIds.length || node.type === "absent") node.observed = [...new Set(descendantIds)].sort(cmp);
+                }
+                if (priorRevision) node.observed = copy(priorRevision.value.observed);
+                if (node.observed === void 0) delete node.observed;
+                value = await appendNode(value, key, node, parents, { operationId, actor, at });
+              }
+            }
+            await validateDocument(value);
+            if (!base || !C.equal(base.collab, value.collab)) changes.push({ drawingId: NS, before: base ? copy(base) : null, after: value, eventId: await stableId("event", [operationId, id]) });
+            current[id] = value;
+            conflicts.push(...(await materializeDocument(value)).conflicts);
+          }
+          return { changes, records: expandRecords(current), metadataRecords: current, conflicts };
+        }
+        async function resolve({ records, recordId, path, expectedHeads, value, absent: remove = false, actor, at = Date.now(), operationId } = {}) {
+          assert(validId(operationId) && object(actor) && validId(actor.deviceId) && Array.isArray(path) && path.length > 0, "METADATA_RESOLUTION", "\u8A2D\u5B9A\u306E\u78BA\u8A8D\u64CD\u4F5C\u304C\u4E0D\u6B63\u3067\u3059");
+          const base = records[keyOf(recordId)] || records[recordId];
+          assert(base, "METADATA_RECORD", "\u8A2D\u5B9A\u306E\u5C65\u6B74\u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+          const doc = await validateDocument(base), key = await fieldKey(path), entry = base.collab.fields[key];
+          assert(entry && Array.isArray(expectedHeads) && C.equal([...expectedHeads].sort(cmp), heads(entry).map((r) => r.id)), "METADATA_STALE", "\u78BA\u8A8D\u4E2D\u306B\u8A2D\u5B9A\u304C\u66F4\u65B0\u3055\u308C\u307E\u3057\u305F\u3002\u6700\u65B0\u306E\u5019\u88DC\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044");
+          let after = copy(base);
+          const nodes = remove ? /* @__PURE__ */ new Map([[pathKey(path), absent(path)]]) : flatten(value, path);
+          if (!remove && object(value)) {
+            for (const child of [...doc.nodes.values()].sort((a, b) => a.path.length - b.path.length)) if (descendant(child.path, path) && !nodes.has(pathKey(child.path)) && ![...nodes.values()].some((parent) => parent.type !== "object" && descendant(child.path, parent.path))) nodes.set(pathKey(child.path), absent(child.path));
+          }
+          for (const node of nodes.values()) {
+            after = await ensureNode(after, node.path);
+            const field = await fieldKey(node.path), current = after.collab.fields[field];
+            if (node.type !== "object") node.observed = [...doc.nodes.values()].filter((child) => descendant(child.path, node.path)).flatMap((child) => heads(child.entry).map((r) => r.id)).sort(cmp);
+            after = await appendNode(after, field, node, heads(current).map((r) => r.id), { operationId, actor, at });
+          }
+          await validateDocument(after);
+          return { changes: C.equal(base.collab, after.collab) ? [] : [{ drawingId: NS, before: copy(base), after, eventId: await stableId("event", [operationId, recordId]) }], record: after, conflicts: (await materializeDocument(after)).conflicts };
+        }
+        async function resolveMembership({ records, recordId, keep, expectedToken, expectedRecordTokens = {}, actor, at = Date.now(), operationId } = {}) {
+          assert(validId(operationId) && typeof keep === "boolean" && object(actor) && validId(actor.deviceId), "METADATA_RESOLUTION", "\u56F3\u9762\u306E\u78BA\u8A8D\u64CD\u4F5C\u304C\u4E0D\u6B63\u3067\u3059");
+          const base = records[keyOf(recordId)];
+          assert(base, "METADATA_RECORD", "\u56F3\u9762\u306E\u5C65\u6B74\u304C\u3042\u308A\u307E\u305B\u3093");
+          const doc = await validateDocument(base);
+          assert(doc.identity.kind === "drawing" && C.revisionToken(base) === expectedToken, "METADATA_STALE", "\u78BA\u8A8D\u4E2D\u306B\u56F3\u9762\u8A2D\u5B9A\u304C\u66F4\u65B0\u3055\u308C\u307E\u3057\u305F");
+          const live = Object.entries(records).filter(([key, r]) => {
+            const parts = JSON.parse(key);
+            return parts[0] === doc.identity.drawingId && !C.isDeleted(r);
+          });
+          if (!keep) assert(C.equal(Object.fromEntries(live.map(([, r]) => [r.id, C.revisionToken(r)])), expectedRecordTokens), "METADATA_STALE", "\u78BA\u8A8D\u4E2D\u306B\u56F3\u9762\u306E\u8A18\u9332\u304C\u66F4\u65B0\u3055\u308C\u307E\u3057\u305F");
+          const revisionId = await stableId("edit", [operationId, recordId, "@membership"]), after = (keep ? C.restore : C.markDeleted)(base, { expectedToken, actor, at, revisionId });
+          const changes = [{ drawingId: NS, before: copy(base), after, eventId: await stableId("event", [operationId, recordId]) }];
+          if (!keep) for (const [, record] of live) {
+            const revisionId2 = await stableId("edit", [operationId, doc.identity.drawingId, record.id, "@deletion"]);
+            changes.push({ drawingId: doc.identity.drawingId, before: copy(record), after: C.markDeleted(record, { expectedToken: C.revisionToken(record), actor, at, revisionId: revisionId2 }), eventId: await stableId("event", [operationId, doc.identity.drawingId, record.id]) });
+          }
+          return { changes, record: after, conflicts: (await materializeDocument(after)).conflicts };
+        }
+        const api = { version: VERSION, namespace: NS, envelopeKey: ENVELOPE, viewFields: [...VIEW], pathKey, fieldKey, drawingRecordId, seed, seedDocument, documentSpecs, shared, validateEnvelope, validateDocument, materializeDocument, metadataRecords, expandRecords, project, edit, resolve, resolveMembership };
+        if (typeof module === "object" && module.exports) module.exports = api;
+        else root.SentlogDeltaMetadata = api;
+      })(typeof window !== "undefined" ? window : globalThis);
+    }
+  });
+
   // node_modules/@noble/hashes/utils.js
   function isBytes(a) {
     return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
@@ -2217,6 +2738,1243 @@ var SentlogScopeRecoveryBuild = (() => {
     }
   });
 
+  // ../iphone-scope-recovery-batches.cjs
+  var require_iphone_scope_recovery_batches = __commonJS({
+    "../iphone-scope-recovery-batches.cjs"(exports, module) {
+      "use strict";
+      var C = require_record_collaboration();
+      var D = require_delta_sync_core();
+      var { inspectPending, validateBatchRequest } = require_iphone_scope_recovery_plan();
+      var { createHash: createHash2 } = (init_sha256(), __toCommonJS(sha256_exports));
+      var fields = ["ownerId", "projectId", "deviceId"];
+      var canon = (x) => JSON.stringify(C.canonical(x));
+      var hash = (x) => createHash2("sha256").update(x).digest("hex");
+      var bytes = (x) => __scopeRecoveryBytes.byteLength(canon(x), "utf8");
+      var clone = (x) => JSON.parse(JSON.stringify(x));
+      var same = (a, b) => !!a && !!b && fields.every((k) => a[k] === b[k]);
+      var hex = (x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+      var key = (u) => JSON.stringify([u.kind === "atomic-group" ? "group" : "event", u.groupId || u.eventId]);
+      function need(ok, code, message) {
+        if (!ok) throw Object.assign(Error(message), { code });
+      }
+      function fingerprint(state, scope) {
+        D.validateState(state, scope, true);
+        const queue = [
+          ...state.outbox.map((event) => ({ event, blocked: false })),
+          ...(state.blockedOutbox || []).map(({ event, reason }) => ({ event, reason, blocked: true }))
+        ];
+        need(queue.length <= 1e4 && bytes(queue) <= 8 * 1024 * 1024, "RECOVERY_LIMIT", "Pending metadata exceeds inspection budget");
+        const h = createHash2("sha256"), records = createHash2("sha256");
+        h.update(canon([state.scope, state.cursor, queue]) + "\n");
+        const keys = Object.keys(state.records).sort();
+        let size = 0;
+        need(keys.length <= 2e5, "RECOVERY_LIMIT", "Too many local records");
+        for (const k of keys) {
+          const line = canon([k, state.records[k]]) + "\n";
+          size += __scopeRecoveryBytes.byteLength(line);
+          need(size <= 64 * 1024 * 1024, "RECOVERY_LIMIT", "Local records exceed inspection budget");
+          h.update(line);
+          records.update(line);
+        }
+        return { sha256: h.digest("hex"), queueSha256: hash(canon(queue)), recordsSha256: records.digest("hex"), queue };
+      }
+      function partition(plan) {
+        const chunks = [];
+        let chunk = [], size = 2;
+        for (const pair of plan) {
+          const n = bytes(pair);
+          need(
+            D.eventsOf(pair.source).length <= 500 && bytes(pair.source) <= 2 * 1024 * 1024 && bytes(pair.target) <= 2 * 1024 * 1024 && n + 2 <= 4 * 1024 * 1024,
+            "RECOVERY_BATCH_UNIT_LIMIT",
+            "An atomic unit exceeds the recovery request limit"
+          );
+          if (chunk.length && (chunk.length === 64 || size + 1 + n > 4 * 1024 * 1024)) {
+            chunks.push(chunk);
+            chunk = [];
+            size = 2;
+          }
+          size += (chunk.length ? 1 : 0) + n;
+          chunk.push(pair);
+        }
+        if (chunk.length) chunks.push(chunk);
+        return chunks;
+      }
+      function requestFor(plan, old, current, baselineId, head) {
+        const request = {
+          pid: current.projectId,
+          old_did: old.deviceId,
+          new_did: current.deviceId,
+          bid: baselineId,
+          pinned_head: head,
+          batch_key: "recovery-batch-v1:" + hash(canon(["sentlog-recovery-batch-v1", old, current, baselineId, plan])),
+          plan_units: plan
+        };
+        validateBatchRequest({ request, oldScope: old, currentScope: current });
+        return request;
+      }
+      async function inspectBatchedRecovery2({
+        oldState,
+        scope,
+        baselineId,
+        targetState,
+        transport,
+        currentScope,
+        verifiedBatches = [],
+        signal
+      } = {}) {
+        const old = { ...oldState?.scope }, current = { ...scope };
+        need(
+          same(current, currentScope?.()) && same(current, transport?.getScope?.()) && old.ownerId === current.ownerId && old.projectId === current.projectId && old.deviceId !== current.deviceId && typeof transport?.lookupRecoveryReceipt === "function" && Array.isArray(verifiedBatches) && verifiedBatches.length <= 1e4,
+          "RECOVERY_BATCH_CONFIG",
+          "Authenticated receipt lookup and the current scope are required"
+        );
+        const check = () => need(
+          !signal?.aborted && same(current, currentScope()) && same(current, transport.getScope()),
+          "RECOVERY_SCOPE_CHANGED",
+          "Recovery scope changed"
+        );
+        check();
+        const sourceBefore = fingerprint(oldState, old);
+        need(targetState, "RECOVERY_BATCH_TARGET_REQUIRED", "A target with verified baseline provenance is required");
+        const targetBefore = fingerprint(targetState, current);
+        need(
+          !targetState.outbox.length && !(targetState.blockedOutbox || []).length,
+          "RECOVERY_BATCH_TARGET_PENDING",
+          "Current-registration work must be retained and reconciled before recovery"
+        );
+        const original = new Map(sourceBefore.queue.map((x) => [key(x.event), x]));
+        const recovered = /* @__PURE__ */ new Map(), positions = /* @__PURE__ */ new Map(), sourceIds = /* @__PURE__ */ new Set(), sourceGroups = /* @__PURE__ */ new Set(), targetIds = /* @__PURE__ */ new Set(), targetGroups = /* @__PURE__ */ new Set();
+        const baselineHashes = /* @__PURE__ */ new Set();
+        let mappedUnits = 0;
+        for (const row of verifiedBatches) {
+          check();
+          const r = row?.request;
+          need(
+            r && row?.state === "verified" && same(row.scope, current) && hex(row.requestSha256) && row.id === row.requestSha256 && row.requestSha256 === hash(canon(r)) && hex(row.baselineSha256) && r.bid === baselineId && row.proof?.kind === "authenticated-recovery-history-v1" && row.proof.requestSha256 === row.requestSha256,
+            "RECOVERY_BATCH_RECEIPT",
+            "A completed batch lacks its exact retained request proof"
+          );
+          const { expectedEnd } = validateBatchRequest({ request: r, oldScope: old, currentScope: current });
+          need(expectedEnd <= 2e5, "RECOVERY_LIMIT", "Completed recovery exceeds the pinned history budget");
+          const reply = await transport.lookupRecoveryReceipt(clone(r), { signal });
+          check();
+          need(
+            reply?.status === "exact-retry" && C.equal(reply.ack, row.receipt?.ack) && reply.ack?.startSeq === r.pinned_head + 1 && reply.ack.endSeq === expectedEnd && Array.isArray(reply.ack.receipts) && reply.ack.receipts.length === r.plan_units.length,
+            "RECOVERY_BATCH_RECEIPT",
+            "The server did not confirm the exact completed batch"
+          );
+          baselineHashes.add(row.baselineSha256);
+          let seq = r.pinned_head + 1;
+          r.plan_units.forEach((pair, index) => {
+            const k = key(pair.source), found = original.get(k), n = D.eventsOf(pair.target).length, end = seq + n - 1;
+            need(
+              found && !found.blocked && C.equal(found.event, pair.source) && !recovered.has(k),
+              "RECOVERY_BATCH_SOURCE",
+              "A completed batch does not match one unique retained source unit"
+            );
+            const ack = reply.ack.receipts[index], grouped = pair.target.kind === "atomic-group";
+            need(
+              ack?.duplicate === false && (grouped ? ack.startSeq === seq && ack.endSeq === end : ack.seq === seq),
+              "RECOVERY_BATCH_RECEIPT",
+              "The completed unit receipt range is invalid"
+            );
+            const mapping = { source: pair.source, target: pair.target, seq, end, batchId: row.id, seen: false };
+            recovered.set(k, mapping);
+            for (let p = seq; p <= end; p++) {
+              need(!positions.has(p), "RECOVERY_BATCH_RECEIPT", "Completed receipt ranges overlap");
+              positions.set(p, mapping);
+            }
+            for (const e of D.eventsOf(pair.source)) {
+              need(!sourceIds.has(e.eventId), "RECOVERY_BATCH_SOURCE", "Repeated recovered source");
+              sourceIds.add(e.eventId);
+            }
+            for (const e of D.eventsOf(pair.target)) {
+              need(!targetIds.has(e.eventId), "RECOVERY_BATCH_SOURCE", "Repeated recovered target");
+              targetIds.add(e.eventId);
+            }
+            if (pair.source.kind === "atomic-group") sourceGroups.add(pair.source.groupId);
+            if (grouped) targetGroups.add(pair.target.groupId);
+            seq = end + 1;
+            mappedUnits++;
+          });
+        }
+        const shadow = { ...oldState, outbox: oldState.outbox.filter((u) => !recovered.has(key(u))) };
+        const records = new Map(Object.entries(targetState.records));
+        let work = 0, eventCount = 0, failure = null;
+        const apply = (unit, covered, { proposed = false } = {}) => {
+          if (failure) return;
+          for (const e of D.eventsOf(unit)) {
+            need(++eventCount <= 2e5, "RECOVERY_LIMIT", "Target projection exceeds the event budget");
+            const k = D.keyOf(e.drawingId, e.recordId), prior = records.get(k) ?? null;
+            work += bytes(prior) + bytes(e);
+            need(work <= 128 * 1024 * 1024, "RECOVERY_LIMIT", "Target projection exceeds inspection budget");
+            if (proposed && e.kind === "create" && prior) {
+              failure = "source-create-already-exists";
+              return;
+            }
+            let next;
+            try {
+              next = D.combine(prior, e);
+            } catch {
+              failure = "invalid-record-application";
+              return;
+            }
+            if (covered) {
+              if (!prior || !C.equal(C.upgrade(prior).collab, next.collab)) {
+                failure = "cursor-record-mismatch";
+                return;
+              }
+            } else records.set(k, next);
+          }
+        };
+        let baselineReceipt = null, acceptedChain = hash("sentlog-accepted-v1:" + baselineId), historyEvents = 0;
+        const scoped = {
+          getScope: () => transport.getScope(),
+          async inspect(o) {
+            const state = await transport.inspect(o);
+            check();
+            if (baselineReceipt === null) baselineReceipt = clone(state.baseline);
+            return state;
+          },
+          async list(...args) {
+            const page = await transport.list(...args);
+            check();
+            need(Array.isArray(page) && page.length <= 100, "RECOVERY_BATCH_HISTORY", "Invalid recovered history page");
+            for (const row of page) {
+              const unit = row.group || row.event, end = row.group ? row.endSeq : row.seq;
+              D.validateOutboxEntry(unit);
+              need(
+                Number.isSafeInteger(row.seq) && row.seq >= 1 && Number.isSafeInteger(end) && end === row.seq + D.eventsOf(unit).length - 1 && end <= 2e5,
+                "RECOVERY_BATCH_HISTORY",
+                "Invalid recovered history range"
+              );
+              need(
+                !D.eventsOf(unit).some((e) => sourceIds.has(e.eventId)) && !(unit.kind === "atomic-group" && sourceGroups.has(unit.groupId)),
+                "RECOVERY_BATCH_HISTORY",
+                "A recovered original also appears as an independent accepted unit"
+              );
+              const expected = positions.get(row.seq);
+              const touches = D.eventsOf(unit).some((e) => targetIds.has(e.eventId)) || unit.kind === "atomic-group" && targetGroups.has(unit.groupId);
+              let overlaps = false;
+              for (let p = row.seq; p <= end; p++) if (positions.has(p)) {
+                overlaps = true;
+                break;
+              }
+              if (expected || touches || overlaps) {
+                need(
+                  expected && !expected.seen && expected.seq === row.seq && expected.end === end && C.equal(expected.target, unit),
+                  "RECOVERY_BATCH_HISTORY",
+                  "Completed recovery history differs from its exact retained request"
+                );
+                expected.seen = true;
+              }
+              const normalized = row.group ? { seq: row.seq, endSeq: end, group: unit } : { seq: row.seq, event: unit };
+              acceptedChain = hash(acceptedChain + "\n" + canon(normalized));
+              historyEvents += D.eventsOf(unit).length;
+              apply(unit, end <= targetState.cursor);
+            }
+            return page;
+          }
+        };
+        const inspected = await inspectPending({
+          oldState: shadow,
+          scope: current,
+          baselineId,
+          transport: scoped,
+          currentScope,
+          signal,
+          targetCursor: targetState.cursor,
+          experimentalDraft: true,
+          experimentalBatch: true
+        });
+        check();
+        need(
+          [...recovered.values()].every((x) => x.seen) && [...baselineHashes].every((x) => x === inspected.baselineSha256),
+          "RECOVERY_BATCH_HISTORY",
+          "A completed batch is missing from the pinned baseline/history"
+        );
+        const raw = inspected.replayDraft;
+        let reason = raw.reviewRequired ? "review-required" : null;
+        const proposals = new Map(raw.units.map((x) => [x.sourceSha256, x.candidate]));
+        const plan = [];
+        for (let i = 0; i < shadow.outbox.length; i++) {
+          const source = shadow.outbox[i], target = proposals.get(hash(canon(source)));
+          if (target) plan.push({ source, target });
+        }
+        if (!reason) for (const { target } of plan) apply(target, false, { proposed: true });
+        let checked = 0;
+        if (!reason && !failure) for (const [k, source] of Object.entries(oldState.records)) {
+          const projected = records.get(k);
+          if (!projected) {
+            failure = "source-record-missing";
+            break;
+          }
+          work += bytes(projected) + bytes(source);
+          need(work <= 128 * 1024 * 1024, "RECOVERY_LIMIT", "Target projection exceeds inspection budget");
+          const joined = C.mergeRecords(projected, source);
+          if (!joined.ok || !C.equal(joined.record.collab, C.upgrade(projected).collab)) {
+            failure = "source-revision-missing-or-conflicting";
+            break;
+          }
+          if (joined.conflicts.length) {
+            failure = "source-projected-conflict";
+            break;
+          }
+          checked++;
+        }
+        if (failure) reason = "target-projection-unverified";
+        let chunks = [];
+        if (!reason) {
+          try {
+            chunks = partition(plan);
+          } catch (e) {
+            if (e.code !== "RECOVERY_BATCH_UNIT_LIMIT") throw e;
+            reason = "batch-limit";
+          }
+        }
+        const request = !reason && chunks.length ? requestFor(chunks[0], old, current, baselineId, inspected.headSeq) : null;
+        const bySource = new Map(inspected.units.map((u) => [JSON.stringify([u.kind === "group" ? "group" : "event", u.id]), u]));
+        const units = sourceBefore.queue.map(({ event, blocked }) => {
+          const mapped = recovered.get(key(event));
+          return mapped ? {
+            kind: event.kind === "atomic-group" ? "group" : "solo",
+            id: event.groupId || event.eventId,
+            events: D.eventsOf(event).length,
+            previouslyBlocked: blocked,
+            state: "recovered-exact",
+            startSeq: mapped.seq,
+            endSeq: mapped.end,
+            batchId: mapped.batchId
+          } : bySource.get(key(event));
+        });
+        need(units.every(Boolean), "RECOVERY_BATCH_SOURCE", "The source queue was not completely classified");
+        const complete = !reason && plan.length === 0;
+        need(historyEvents === inspected.headSeq, "RECOVERY_BATCH_HISTORY", "Accepted history does not cover the pinned head");
+        need(
+          fingerprint(oldState, old).sha256 === sourceBefore.sha256 && fingerprint(targetState, current).sha256 === targetBefore.sha256,
+          "RECOVERY_LOCAL_CHANGED",
+          "Source or target changed during bounded recovery planning"
+        );
+        check();
+        const { replayDraft: unused, ...report } = inspected;
+        const materializedTarget = complete ? {
+          ...targetState,
+          scope: { ...current },
+          cursor: inspected.headSeq,
+          records: Object.fromEntries(records),
+          outbox: [],
+          blockedOutbox: []
+        } : null;
+        return {
+          ...report,
+          units,
+          queueSha256: sourceBefore.queueSha256,
+          counts: { ...report.counts, acceptedRecovered: mappedUnits },
+          batchDraft: { kind: "isolated-recovery-batch-v1", reason: reason || (!request ? "nothing-to-replay" : null), request, authorized: false },
+          targetProjection: {
+            kind: "isolated-target-projection-v1",
+            state: reason ? "review-required" : complete ? "matched-no-replay" : "matched",
+            reason: failure || reason,
+            sourceRecordsChecked: checked,
+            eventsExamined: eventCount,
+            targetRecordsSha256: targetBefore.recordsSha256,
+            writeAuthorized: false
+          },
+          batching: {
+            kind: "bounded-recovery-batches-v1",
+            sourceUnits: sourceBefore.queue.length,
+            acceptedOriginalUnits: report.counts.acceptedExact,
+            recoveredUnits: mappedUnits,
+            sourceAcceptedUnits: report.counts.acceptedExact + mappedUnits,
+            remainingUnits: sourceBefore.queue.length - report.counts.acceptedExact - mappedUnits,
+            remainingBatches: reason ? null : chunks.length,
+            nextBatchUnits: request?.plan_units.length || 0,
+            allSourceHistoryVerified: complete,
+            sourceSha256: sourceBefore.sha256,
+            targetSha256: targetBefore.sha256,
+            baselineSha256: report.baselineSha256,
+            historySha256: report.historySha256,
+            sourceAckAuthorized: false
+          },
+          materializedTarget,
+          baseline: baselineReceipt,
+          acceptedProof: { schema: 1, baselineId, headSeq: inspected.headSeq, eventCount: historyEvents, eventsSha256: acceptedChain }
+        };
+      }
+      async function runRecoveryBatches({ inspect, session, signal, maxBatches = 160 } = {}) {
+        need(typeof inspect === "function" && session && ["current", "list", "read", "prepare", "resume"].every((k) => typeof session[k] === "function") && Number.isSafeInteger(maxBatches) && maxBatches > 0 && maxBatches <= 1e4, "RECOVERY_BATCH_CONFIG", "Invalid bounded recovery coordinator");
+        let committed = 0;
+        for (let attempt = 0; attempt < maxBatches; attempt++) {
+          need(!signal?.aborted, "RECOVERY_SCOPE_CHANGED", "Recovery cancelled");
+          const active = await session.current({ signal });
+          if (active && !["verified", "not-accepted"].includes(active.state)) {
+            const resumed = await session.resume(active.id, { signal });
+            need(["verified", "not-accepted"].includes(resumed.state), "RECOVERY_BATCH_PENDING", "Previous request is not resolved");
+          }
+          const rows = await session.list({ signal }), verifiedBatches = [];
+          for (const row of rows) if (row.state === "verified") verifiedBatches.push(await session.read(row.id, { signal }));
+          const evidence = await inspect({ verifiedBatches, signal });
+          const request = evidence?.batchEvidence?.draft?.request ?? evidence?.batchDraft?.request;
+          const report = evidence?.disk ?? evidence;
+          if (!request) return {
+            state: report?.batching?.allSourceHistoryVerified ? "server-history-verified" : "blocked",
+            evidence,
+            committedBatches: committed,
+            sourceAckAuthorized: false
+          };
+          const baselineSha256 = report.baselineSha256, observationSha256 = evidence?.batchEvidence?.observationSha256;
+          need(hex(baselineSha256) && hex(observationSha256), "RECOVERY_BATCH_EVIDENCE", "Protected scan fingerprints are required");
+          const frozen = await session.prepare(request, { baselineSha256, observationSha256, signal });
+          const result = await session.resume(frozen.id, { signal });
+          need(["verified", "not-accepted"].includes(result.state), "RECOVERY_BATCH_PENDING", "Current request is not resolved");
+          if (result.state === "verified") committed++;
+        }
+        return { state: "paused-at-batch-budget", committedBatches: committed, sourceAckAuthorized: false };
+      }
+      module.exports = { inspectBatchedRecovery: inspectBatchedRecovery2, runRecoveryBatches };
+    }
+  });
+
+  // ../../sentlog/delta-sync-reconcile.js
+  var require_delta_sync_reconcile = __commonJS({
+    "../../sentlog/delta-sync-reconcile.js"(exports, module) {
+      (function(root) {
+        "use strict";
+        const C = root.SentlogRecordCollaboration || (typeof module === "object" && module.exports ? require_record_collaboration() : null);
+        const D = root.SentlogDeltaSyncCore || (typeof module === "object" && module.exports ? require_delta_sync_core() : null);
+        const M = root.SentlogDeltaMetadata || (typeof module === "object" && module.exports ? require_delta_sync_metadata() : null);
+        if (!C || !D) throw Error("\u5DEE\u5206\u540C\u671F\u306E\u7167\u5408\u6A5F\u80FD\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093");
+        const SCOPE = ["ownerId", "projectId", "deviceId"], GROUPS = ["comments", "fields", "photos"];
+        const WS = "surveyFieldNoteWorkspaceV1", DRAW = "surveyFieldNoteDrawingV1:";
+        const HASH_FORMAT = "postgres-jsonb-text-sha256-v1", PLAN_FORMAT = "sentlog-delta-reconcile-plan-v1";
+        const VIEW_KEYS = ["currentPage", "width", "height", "pdfPageInfo", "nextGlobalNo", "typeCounters", "labelSize"];
+        const META_LOCAL = ["updatedAt", "shapeCount", "photoCount"];
+        const object = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+        const own = (v, k) => Object.prototype.hasOwnProperty.call(v, k);
+        const valid = (v) => typeof v === "string" && v.length > 0 && v.length <= 512;
+        const digest = (v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+        const integer = (v, min = 0) => Number.isSafeInteger(v) && v >= min;
+        const clone = (v) => root.structuredClone(v);
+        const put = (o, k, v) => Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+        const omit = (v, keys) => Object.fromEntries(Object.entries(v || {}).filter(([k]) => !keys.includes(k)));
+        const pick = (v, keys) => Object.fromEntries(Object.entries(v || {}).filter(([k]) => keys.includes(k)));
+        const sameScope = (a, b) => object(a) && object(b) && SCOPE.every((k) => a[k] === b[k]);
+        function problem(code, message) {
+          return Object.assign(Error(message), { code });
+        }
+        function insist(ok, code, message) {
+          if (!ok) throw problem(code, message);
+        }
+        function scopeOf(scope) {
+          insist(object(scope) && SCOPE.every((k) => valid(scope[k])), "RECONCILE_SCOPE", "\u7167\u5408\u3059\u308B\u5229\u7528\u8005\u30FB\u6848\u4EF6\u30FB\u7AEF\u672B\u304C\u4E0D\u6B63\u3067\u3059");
+          return Object.fromEntries(SCOPE.map((k) => [k, scope[k]]));
+        }
+        function guard(scope, currentScope, signal) {
+          insist(!signal?.aborted, "RECONCILE_ABORTED", "\u521D\u671F\u30C7\u30FC\u30BF\u306E\u7167\u5408\u3092\u4E2D\u6B62\u3057\u307E\u3057\u305F");
+          if (currentScope) insist(sameScope(scope, currentScope()), "RECONCILE_SCOPE", "\u7167\u5408\u4E2D\u306B\u5229\u7528\u8005\u30FB\u6848\u4EF6\u30FB\u7AEF\u672B\u304C\u5909\u308F\u308A\u307E\u3057\u305F");
+        }
+        function jsonValue(value, seen = /* @__PURE__ */ new Set(), depth = 0) {
+          insist(depth <= 64, "RECONCILE_JSON", "\u7167\u5408\u3059\u308B\u60C5\u5831\u306E\u968E\u5C64\u304C\u6DF1\u3059\u304E\u307E\u3059");
+          if (value === null || typeof value === "boolean") return;
+          if (typeof value === "number") {
+            insist(Number.isFinite(value), "RECONCILE_JSON", "\u7167\u5408\u3059\u308B\u6570\u5024\u304C\u4E0D\u6B63\u3067\u3059");
+            return;
+          }
+          if (typeof value === "string") {
+            for (let i = 0; i < value.length; i++) {
+              const n = value.charCodeAt(i);
+              insist(n !== 0, "RECONCILE_JSON", "\u4FDD\u5B58\u3067\u304D\u306A\u3044\u5236\u5FA1\u6587\u5B57\u304C\u542B\u307E\u308C\u3066\u3044\u307E\u3059");
+              if (n >= 55296 && n <= 56319) {
+                const next = value.charCodeAt(++i);
+                insist(next >= 56320 && next <= 57343, "RECONCILE_JSON", "\u6587\u5B57\u306E\u7B26\u53F7\u5316\u304C\u4E0D\u6B63\u3067\u3059");
+              } else insist(n < 56320 || n > 57343, "RECONCILE_JSON", "\u6587\u5B57\u306E\u7B26\u53F7\u5316\u304C\u4E0D\u6B63\u3067\u3059");
+            }
+            return;
+          }
+          insist(object(value) || Array.isArray(value), "RECONCILE_JSON", "\u7167\u5408\u3059\u308B\u60C5\u5831\u306FJSON\u3067\u3042\u308B\u5FC5\u8981\u304C\u3042\u308A\u307E\u3059");
+          insist(
+            !seen.has(value) && (Array.isArray(value) || [Object.prototype, null].includes(Object.getPrototypeOf(value))),
+            "RECONCILE_JSON",
+            "\u7167\u5408\u3059\u308B\u60C5\u5831\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059"
+          );
+          seen.add(value);
+          for (const [key, child] of Object.entries(value)) {
+            jsonValue(key, seen, depth + 1);
+            jsonValue(child, seen, depth + 1);
+          }
+          if (Array.isArray(value)) for (let i = 0; i < value.length; i++) insist(own(value, i), "RECONCILE_JSON", "\u4E00\u89A7\u306B\u6B20\u3051\u305F\u9805\u76EE\u304C\u3042\u308A\u307E\u3059");
+          seen.delete(value);
+        }
+        function parse(text, label) {
+          insist(typeof text === "string", "RECONCILE_JSON", label + "\u306E\u6B63\u78BA\u306AJSON\u304C\u3042\u308A\u307E\u305B\u3093");
+          let value;
+          try {
+            value = JSON.parse(text);
+          } catch {
+            throw problem("RECONCILE_JSON", label + "\u306EJSON\u304C\u4E0D\u6B63\u3067\u3059");
+          }
+          jsonValue(value);
+          return value;
+        }
+        async function hash(text) {
+          insist(root.crypto?.subtle?.digest, "RECONCILE_HASH_UNAVAILABLE", "\u5185\u5BB9\u306E\u7167\u5408\u6A5F\u80FD\u3092\u5229\u7528\u3067\u304D\u307E\u305B\u3093");
+          return [...new Uint8Array(await root.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+        }
+        function lossless(value, seen = /* @__PURE__ */ new Set()) {
+          if (value === void 0) return ["undefined"];
+          if (value === null) return ["null"];
+          if (typeof value === "number") return ["number", Object.is(value, -0) ? "-0" : Number.isFinite(value) ? value : String(value)];
+          if (typeof value === "string" || typeof value === "boolean") return [typeof value, value];
+          insist(typeof value === "object" && !seen.has(value), "RECONCILE_PLAN", "\u7167\u5408\u7D50\u679C\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059");
+          seen.add(value);
+          const out = Array.isArray(value) ? ["array", Array.from({ length: value.length }, (_, i) => own(value, i) ? lossless(value[i], seen) : ["hole"])] : ["object", Object.keys(value).sort().map((k) => [k, lossless(value[k], seen)])];
+          seen.delete(value);
+          return out;
+        }
+        const exactEqual = (a, b) => JSON.stringify(lossless(a)) === JSON.stringify(lossless(b));
+        function receipt(value, scope) {
+          jsonValue(value);
+          insist(
+            object(value) && value.schema === 1 && valid(value.baselineId) && value.ownerId === scope.ownerId && value.projectId === scope.projectId && valid(value.clientProjectId) && Array.isArray(value.drawingIds) && value.drawingIds.every(valid) && new Set(value.drawingIds).size === value.drawingIds.length && integer(value.snapshotRevision, 1) && value.cursor === 0 && integer(value.recordCount) && value.importedCount === value.recordCount && integer(value.metadataCount, 1) && value.metadataCount === value.drawingIds.length + 1 && digest(value.snapshotSha256) && digest(value.manifestSha256) && digest(value.metadataManifestSha256) && value.hashFormat === HASH_FORMAT && ["verified", "active"].includes(value.state) && typeof value.deltaEnabled === "boolean" && value.deltaEnabled === (value.state === "active") && value.deviceMigrationVerified === false && value.assetDeliveryVerified === false,
+            "RECONCILE_BASELINE_RECEIPT",
+            "\u521D\u671F\u57FA\u6E96\u306E\u5229\u7528\u8005\u30FB\u6848\u4EF6\u30FB\u7248\u30FB\u78BA\u8A8D\u72B6\u614B\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+          );
+          return value;
+        }
+        function graph(record) {
+          insist(record?.collab?.version === 1, "RECONCILE_LEGACY_RECORD", "\u5171\u540C\u7DE8\u96C6\u306E\u5C65\u6B74\u304C\u306A\u3044\u8A18\u9332\u306F\u3001\u5143\u306E\u5185\u5BB9\u3092\u6B8B\u3057\u3066\u78BA\u8A8D\u304C\u5FC5\u8981\u3067\u3059");
+          const normalized = C.upgrade(record), ids = /* @__PURE__ */ new Set();
+          for (const g of GROUPS) for (const entry of Object.values(normalized.collab[g])) for (const revision of entry.revisions) ids.add(revision.id);
+          for (const r of normalized.collab.deletion.revisions) ids.add(r.id);
+          for (const r of normalized.collab.deletion.revisions) insist(
+            r.observed.every((id) => ids.has(id)),
+            "RECONCILE_UNKNOWN_OBSERVED",
+            "\u524A\u9664\u304C\u53C2\u7167\u3059\u308B\u5909\u66F4\u5C65\u6B74\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093"
+          );
+          return normalized;
+        }
+        async function verifyRows(rows, r, metadata, check) {
+          const count = metadata ? r.metadataCount : r.recordCount, seen = /* @__PURE__ */ new Set(), manifest = [];
+          insist(Array.isArray(rows) && rows.length === count, "RECONCILE_BASELINE_COUNT", "\u521D\u671F\u57FA\u6E96\u306E\u53D6\u5F97\u4EF6\u6570\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+          for (let i = 0; i < rows.length; i++) {
+            check();
+            const row = rows[i];
+            insist(
+              object(row) && row.ordinal === i + 1 && digest(row.sha256) && typeof row.manifestEntryJson === "string",
+              "RECONCILE_BASELINE_ORDINAL",
+              "\u521D\u671F\u57FA\u6E96\u306E\u53D6\u5F97\u9806\u5E8F\u304C\u4E0D\u6B63\u3067\u3059"
+            );
+            const text = metadata ? row.metadataJson : row.recordJson;
+            insist(typeof text === "string" && await hash(text) === row.sha256, "RECONCILE_BASELINE_HASH", "\u521D\u671F\u57FA\u6E96\u306E\u5185\u5BB9\u304C\u7167\u5408\u60C5\u5831\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093");
+            check();
+            const value = parse(text, metadata ? "\u56F3\u9762\u60C5\u5831" : "\u8A18\u9332"), entry = parse(row.manifestEntryJson, "\u7167\u5408\u4E00\u89A7");
+            if (metadata) {
+              insist(["header", "drawing"].includes(row.kind) && valid(row.key), "RECONCILE_BASELINE_METADATA", "\u56F3\u9762\u60C5\u5831\u306E\u8B58\u5225\u60C5\u5831\u304C\u4E0D\u6B63\u3067\u3059");
+              const expected = { ordinal: row.ordinal, kind: row.kind, key: row.key, sha256: row.sha256 };
+              insist(C.equal(entry, expected) && Object.keys(entry).length === 4, "RECONCILE_BASELINE_MANIFEST", "\u56F3\u9762\u60C5\u5831\u306E\u7167\u5408\u4E00\u89A7\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              insist(
+                i === 0 ? row.kind === "header" && row.key === "project" : row.kind === "drawing" && r.drawingIds.includes(row.key) && !seen.has(row.key),
+                "RECONCILE_BASELINE_METADATA",
+                "\u56F3\u9762\u60C5\u5831\u306E\u9806\u5E8F\u307E\u305F\u306F\u5BFE\u8C61\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+              );
+              if (i > 0) seen.add(row.key);
+              insist(object(value), "RECONCILE_BASELINE_METADATA", "\u56F3\u9762\u60C5\u5831\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059");
+              if (i === 0) {
+                insist(!own(value, "drawings") && value.project?.id === r.clientProjectId && Array.isArray(value.project.drawings) && C.equal(value.project.drawings.map((d) => d?.id), r.drawingIds), "RECONCILE_BASELINE_METADATA", "\u6848\u4EF6\u3068\u56F3\u9762\u60C5\u5831\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              } else insist(
+                value.meta?.id === row.key && object(value.state) && !own(value.state, "shapes") && !own(value.state, "collabDeletedRecords"),
+                "RECONCILE_BASELINE_METADATA",
+                "\u56F3\u9762\u60C5\u5831\u306B\u8A18\u9332\u672C\u4F53\u304C\u6DF7\u5728\u3057\u3066\u3044\u307E\u3059"
+              );
+              if (own(row, "value")) insist(exactEqual(row.value, value), "RECONCILE_BASELINE_MUTATED", "\u53D6\u5F97\u3057\u305F\u56F3\u9762\u60C5\u5831\u304C\u5909\u66F4\u3055\u308C\u3066\u3044\u307E\u3059");
+              row.value = value;
+            } else {
+              insist(
+                valid(row.drawingId) && r.drawingIds.includes(row.drawingId) && valid(row.recordId) && value?.id === row.recordId,
+                "RECONCILE_BASELINE_RECORD",
+                "\u521D\u671F\u57FA\u6E96\u306E\u8A18\u9332\u8B58\u5225\u60C5\u5831\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+              );
+              const key = D.keyOf(row.drawingId, row.recordId);
+              insist(!seen.has(key), "RECONCILE_BASELINE_DUPLICATE", "\u521D\u671F\u57FA\u6E96\u306E\u8A18\u9332\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+              seen.add(key);
+              const expected = { ordinal: row.ordinal, drawingId: row.drawingId, recordId: row.recordId, sha256: row.sha256 };
+              insist(C.equal(entry, expected) && Object.keys(entry).length === 4, "RECONCILE_BASELINE_MANIFEST", "\u8A18\u9332\u306E\u7167\u5408\u4E00\u89A7\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              D.validateEvent({
+                schema: 1,
+                eventId: "baseline:" + r.baselineId + ":" + row.ordinal,
+                projectId: r.projectId,
+                deviceId: "baseline-reader",
+                drawingId: row.drawingId,
+                recordId: row.recordId,
+                kind: "create",
+                record: value
+              });
+              graph(value);
+              if (own(row, "record")) insist(exactEqual(row.record, value), "RECONCILE_BASELINE_MUTATED", "\u53D6\u5F97\u3057\u305F\u8A18\u9332\u304C\u5909\u66F4\u3055\u308C\u3066\u3044\u307E\u3059");
+              row.record = value;
+            }
+            manifest.push(row.manifestEntryJson);
+          }
+          insist(
+            await hash("[" + manifest.join(", ") + "]") === (metadata ? r.metadataManifestSha256 : r.manifestSha256),
+            "RECONCILE_BASELINE_MANIFEST",
+            "\u521D\u671F\u57FA\u6E96\u306E\u4E00\u89A7\u5168\u4F53\u3092\u7167\u5408\u3067\u304D\u307E\u305B\u3093"
+          );
+          check();
+        }
+        async function verifyBaseline(input, { scope: inputScope, currentScope, signal } = {}) {
+          const scope = scopeOf(inputScope), copy = clone(input), check = () => guard(scope, currentScope, signal);
+          check();
+          insist(copy?.version === 1 && copy.kind === "sentlog-delta-baseline", "RECONCILE_BASELINE", "\u521D\u671F\u57FA\u6E96\u306E\u5F62\u5F0F\u304C\u4E0D\u6B63\u3067\u3059");
+          const r = receipt(copy.receipt, scope);
+          await verifyRows(copy.records, r, false, check);
+          await verifyRows(copy.metadata, r, true, check);
+          copy.verified = true;
+          return copy;
+        }
+        async function readBaseline({ receipt: initialReceipt, readPage, readMetadataPage, scope: inputScope, currentScope, signal, pageLimit = 100, maxRecords = 2e4, maxBytes = 64 * 1024 * 1024 } = {}) {
+          const scope = scopeOf(inputScope), r = receipt(clone(initialReceipt), scope), check = () => guard(scope, currentScope, signal);
+          insist(
+            typeof readPage === "function" && typeof readMetadataPage === "function" && integer(pageLimit, 1) && pageLimit <= 100 && integer(maxRecords) && integer(maxBytes, 1),
+            "RECONCILE_CONFIG",
+            "\u521D\u671F\u57FA\u6E96\u306E\u53D6\u5F97\u65B9\u6CD5\u307E\u305F\u306F\u4E0A\u9650\u304C\u4E0D\u6B63\u3067\u3059"
+          );
+          check();
+          insist(r.recordCount <= maxRecords && r.metadataCount <= maxRecords + 1, "RECONCILE_BASELINE_LIMIT", "\u521D\u671F\u57FA\u6E96\u304C\u3053\u306E\u7AEF\u672B\u306E\u4E00\u5EA6\u306E\u7167\u5408\u4E0A\u9650\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+          let used = 0;
+          async function pages(callback, field, count) {
+            const rows = [];
+            let after = 0;
+            do {
+              check();
+              const page = clone(await callback(after, pageLimit));
+              check();
+              receipt(page?.receipt, scope);
+              insist(exactEqual(page.receipt, r), "RECONCILE_BASELINE_CHANGED", "\u521D\u671F\u57FA\u6E96\u304C\u53D6\u5F97\u4E2D\u306B\u5909\u308F\u308A\u307E\u3057\u305F");
+              insist(Array.isArray(page[field]) && page[field].length <= pageLimit && integer(page.nextOrdinal) && page.nextOrdinal === after + page[field].length && page.nextOrdinal <= count && page.hasMore === page.nextOrdinal < count && (page[field].length > 0 || after === count), "RECONCILE_BASELINE_PAGE", "\u521D\u671F\u57FA\u6E96\u306E\u30DA\u30FC\u30B8\u304C\u6B20\u843D\u307E\u305F\u306F\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+              for (const row of page[field]) {
+                insist(object(row) && row.ordinal === rows.length + 1, "RECONCILE_BASELINE_ORDINAL", "\u521D\u671F\u57FA\u6E96\u306E\u53D6\u5F97\u9806\u5E8F\u304C\u4E0D\u6B63\u3067\u3059");
+                const raw = field === "records" ? row.recordJson : row.metadataJson;
+                insist(typeof raw === "string" && typeof row.manifestEntryJson === "string", "RECONCILE_BASELINE_PAGE", "\u521D\u671F\u57FA\u6E96\u306E\u5185\u5BB9\u304C\u3042\u308A\u307E\u305B\u3093");
+                used += new TextEncoder().encode(raw).byteLength + new TextEncoder().encode(row.manifestEntryJson).byteLength;
+                insist(used <= maxBytes, "RECONCILE_BASELINE_LIMIT", "\u521D\u671F\u57FA\u6E96\u304C\u3053\u306E\u7AEF\u672B\u306E\u4E00\u5EA6\u306E\u7167\u5408\u5BB9\u91CF\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+                rows.push(row);
+              }
+              after = page.nextOrdinal;
+            } while (after < count);
+            return rows;
+          }
+          const records = await pages(readPage, "records", r.recordCount), metadata = await pages(readMetadataPage, "metadata", r.metadataCount);
+          return verifyBaseline({ version: 1, kind: "sentlog-delta-baseline", receipt: r, records, metadata }, { scope, currentScope, signal });
+        }
+        function stripCaches(record) {
+          const out = clone(record);
+          if (Array.isArray(out.photos)) {
+            for (const p of out.photos) if (object(p)) {
+              delete p.localBlob;
+              delete p.data;
+            }
+          }
+          return out;
+        }
+        function normalizedRecord(record) {
+          const raw = stripCaches(record);
+          jsonValue(raw);
+          const normalized = graph(raw);
+          const allowed = (value, keys) => Object.keys(value).every((key) => keys.includes(key));
+          insist(
+            allowed(raw.collab, ["version", "comments", "fields", "photos", "deletion", "projection"]) && (!own(raw.collab, "projection") || object(raw.collab.projection) && allowed(raw.collab.projection, ["memo"])) && GROUPS.every((g) => Object.values(raw.collab[g]).every((entry) => allowed(entry, g === "comments" ? ["order", "revisions"] : ["revisions"]))) && allowed(raw.collab.deletion, ["revisions"]),
+            "RECONCILE_UNKNOWN_HISTORY_METADATA",
+            "\u672A\u5BFE\u5FDC\u306E\u5171\u540C\u7DE8\u96C6\u60C5\u5831\u3092\u3001\u5143\u306E\u5185\u5BB9\u306E\u307E\u307E\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F"
+          );
+          const projected = omit(normalized, ["collab"]), source = omit(raw, ["collab"]);
+          if (!own(source, "memo")) source.memo = "";
+          if (!own(source, "photos")) source.photos = [];
+          insist(C.equal(source, projected) || C.matchesProjection(raw, { allowLegacyOrder: true }), "RECONCILE_UNRECORDED_EDIT", "\u5C65\u6B74\u306B\u307E\u3060\u53CD\u6620\u3055\u308C\u3066\u3044\u306A\u3044\u5165\u529B\u3092\u3001\u5143\u306E\u5185\u5BB9\u306E\u307E\u307E\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F");
+          return normalized;
+        }
+        function pgNumber(value) {
+          const s = JSON.stringify(value);
+          if (!/[eE]/.test(s)) return s;
+          const [, sign, whole, fraction = "", power] = s.match(/^(-?)(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/), digits = whole + fraction, at = whole.length + Number(power);
+          return sign + (at <= 0 ? "0." + "0".repeat(-at) + digits : at >= digits.length ? digits + "0".repeat(at - digits.length) : digits.slice(0, at) + "." + digits.slice(at));
+        }
+        function pgText(value) {
+          if (typeof value === "number") return pgNumber(value);
+          if (Array.isArray(value)) return "[" + value.map(pgText).join(", ") + "]";
+          if (object(value)) return "{" + Object.entries(value).map(([k, v]) => JSON.stringify(k) + ": " + pgText(v)).join(", ") + "}";
+          return JSON.stringify(value);
+        }
+        function publicProject(value) {
+          return { ...omit(value, ["updatedAt", "drawings", "deltaMetadata"]), drawings: (value.drawings || []).map((m) => omit(m, META_LOCAL)) };
+        }
+        function publicDrawing(value) {
+          return { ...value, meta: omit(value.meta, META_LOCAL), state: omit(value.state, VIEW_KEYS) };
+        }
+        function review(list, code, message, details = {}, blocking = true) {
+          list.push({ code, message, blocking, ...clone(details) });
+        }
+        function extractLocal(snapshot, reviews) {
+          const raw = /* @__PURE__ */ new Map();
+          for (const entry of snapshot.rawEntries) {
+            insist(object(entry) && valid(entry.key) && !raw.has(entry.key), "RECONCILE_SOURCE_FORMAT", "\u65E7\u4FDD\u5B58\u306E\u30AD\u30FC\u304C\u4E0D\u6B63\u307E\u305F\u306F\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+            raw.set(entry.key, entry.value);
+          }
+          function read(key, label) {
+            try {
+              return parse(raw.get(key), label);
+            } catch (error) {
+              review(reviews, error.code, error.message, { sourceKey: key, rawValue: raw.get(key) });
+              return null;
+            }
+          }
+          const workspace = read(WS, "\u6848\u4EF6\u4E00\u89A7"), matches = Array.isArray(workspace?.projects) ? workspace.projects.filter((p) => p?.id === snapshot.projectId) : [];
+          if (matches.length !== 1 || !Array.isArray(matches[0]?.drawings)) {
+            review(reviews, "RECONCILE_SOURCE_PROJECT", "\u65E7\u4FDD\u5B58\u304B\u3089\u5BFE\u8C61\u6848\u4EF6\u3092\u4E00\u610F\u306B\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093", { sourceKey: WS });
+            return { project: null, drawings: [], records: /* @__PURE__ */ new Map(), localView: {} };
+          }
+          const project = matches[0], drawings = [], records = /* @__PURE__ */ new Map(), seen = /* @__PURE__ */ new Set(), localView = { project: pick(project, ["updatedAt"]), drawings: {} };
+          for (const meta of project.drawings) {
+            if (!object(meta) || !valid(meta.id) || seen.has(meta.id)) {
+              review(reviews, "RECONCILE_SOURCE_DRAWING", "\u65E7\u4FDD\u5B58\u306E\u56F3\u9762ID\u304C\u4E0D\u6B63\u307E\u305F\u306F\u91CD\u8907\u3057\u3066\u3044\u307E\u3059", { localMeta: meta });
+              continue;
+            }
+            seen.add(meta.id);
+            const state = read(DRAW + meta.id, "\u56F3\u9762 " + meta.id);
+            if (!object(state) || !Array.isArray(state.shapes) || own(state, "collabDeletedRecords") && !Array.isArray(state.collabDeletedRecords)) {
+              review(reviews, "RECONCILE_SOURCE_DRAWING", "\u65E7\u4FDD\u5B58\u306E\u56F3\u9762\u8A18\u9332\u3092\u8AAD\u307F\u53D6\u308C\u307E\u305B\u3093", { drawingId: meta.id, localMeta: meta, localState: state });
+              continue;
+            }
+            drawings.push({ meta: clone(meta), state: omit(state, ["shapes", "collabDeletedRecords"]) });
+            put(localView.drawings, meta.id, { meta: pick(meta, META_LOCAL), state: pick(state, VIEW_KEYS) });
+            for (const bucket of ["shapes", "collabDeletedRecords"]) for (const record of state[bucket] || []) {
+              if (!object(record) || !valid(record.id)) {
+                review(reviews, "RECONCILE_SOURCE_RECORD", "\u65E7\u4FDD\u5B58\u306E\u8A18\u9332ID\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093", { drawingId: meta.id, bucket, localRecord: record });
+                continue;
+              }
+              const key = D.keyOf(meta.id, record.id), group = records.get(key) || [];
+              group.push({ drawingId: meta.id, recordId: record.id, bucket, record: clone(record) });
+              records.set(key, group);
+            }
+          }
+          for (const [key, value] of raw) if (key.startsWith(DRAW) && !seen.has(key.slice(DRAW.length)))
+            review(reviews, "RECONCILE_SOURCE_ORPHAN", "\u6848\u4EF6\u4E00\u89A7\u306B\u306A\u3044\u56F3\u9762\u306E\u4FDD\u5B58\u5185\u5BB9\u3092\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F", { sourceKey: key, rawValue: value });
+          if (project.deltaMetadata) try {
+            M.validateEnvelope(project.deltaMetadata);
+            for (const drawing of project.deltaMetadata.retainedDrawings) for (const bucket of ["shapes", "collabDeletedRecords"]) for (const record of drawing.state[bucket] || []) {
+              insist(valid(record?.id), "RECONCILE_SOURCE_RECORD", "\u4FDD\u6301\u3057\u305F\u56F3\u9762\u306E\u8A18\u9332ID\u304C\u4E0D\u6B63\u3067\u3059");
+              const key = D.keyOf(drawing.meta.id, record.id), group = records.get(key) || [];
+              group.push({ drawingId: drawing.meta.id, recordId: record.id, bucket, record: clone(record) });
+              records.set(key, group);
+            }
+          } catch (error) {
+            review(reviews, error.code || "RECONCILE_METADATA", error.message, { localMetadata: project.deltaMetadata });
+          }
+          return { project, drawings, records, localView };
+        }
+        function reviewPendingSharedPhotos(snapshot, local, server, reviews, scope) {
+          const pending = (snapshot.manifest || []).filter((item) => item?.status === "shared-photo-pending");
+          const issues = snapshot.issues.filter((item) => item.code === "LEGACY_SOURCE_SHARED_PHOTO_PENDING");
+          if (!pending.length && !issues.length) return;
+          const cutoff = snapshot.source?.journalCutoff, keys = /* @__PURE__ */ new Set([...pending.map((item) => item.key), ...issues.map((item) => item.key)]);
+          const pendingByKey = /* @__PURE__ */ new Map(), issuesByKey = /* @__PURE__ */ new Map(), refsByKey = /* @__PURE__ */ new Map(), serverViews = /* @__PURE__ */ new Map();
+          const append = (map, key, value) => {
+            const values = map.get(key) || [];
+            values.push(value);
+            map.set(key, values);
+          };
+          for (const item of pending) append(pendingByKey, item.key, item);
+          for (const item of issues) append(issuesByKey, item.key, item);
+          for (const group of local.records.values()) for (const row of group) {
+            if (row.bucket !== "shapes" || !Array.isArray(row.record.photos)) continue;
+            for (const photo of row.record.photos) {
+              const key = "photo:" + row.drawingId + ":" + photo?.id;
+              if (keys.has(key)) append(refsByKey, key, { recordId: row.recordId, photo });
+            }
+          }
+          for (const key of keys) {
+            const entries = pendingByKey.get(key) || [], sourceIssues = issuesByKey.get(key) || [];
+            try {
+              insist(
+                cutoff?.kind === "sentlog-journal-cutoff" && cutoff.version === 1 && valid(cutoff.bindingId) && cutoff.localProjectId === snapshot.projectId && sameScope(cutoff.scope, scope) && entries.length === 1 && sourceIssues.length === 1,
+                "RECONCILE_PENDING_PHOTO_UNVERIFIED",
+                "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u3092\u4FDD\u8B77\u3057\u305F\u6848\u4EF6\u30FB\u63A7\u3048\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093"
+              );
+              const item = entries[0];
+              insist(
+                item.kind === "photo" && valid(item.drawingId) && valid(item.photoId) && key === "photo:" + item.drawingId + ":" + item.photoId && item.sourceDatabase === snapshot.source.databaseName && item.sourceKey === key && item.required === true && item.deliveryVerified === false && Array.isArray(item.references) && item.references.length > 0 && !(snapshot.files || []).some((file) => file.key === key) && sourceIssues[0].kind === "photo" && sourceIssues[0].drawingId === item.drawingId && sourceIssues[0].photoId === item.photoId,
+                "RECONCILE_PENDING_PHOTO_UNVERIFIED",
+                "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u8B58\u5225\u60C5\u5831\u307E\u305F\u306F\u4FDD\u5B58\u72B6\u614B\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093"
+              );
+              const refs = refsByKey.get(key) || [];
+              const ordered = (values) => values.map((value) => JSON.stringify(lossless(value))).sort();
+              insist(
+                refs.length > 0 && exactEqual(ordered(refs), ordered(item.references)),
+                "RECONCILE_PENDING_PHOTO_UNVERIFIED",
+                "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u63A7\u3048\u3068\u8A18\u9332\u5185\u306E\u53C2\u7167\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+              );
+              let identity = null;
+              for (const ref of refs) {
+                const photo = ref.photo, sha2562 = typeof photo?.sha256 === "string" ? photo.sha256.toLowerCase() : "";
+                insist(
+                  valid(ref.recordId) && photo.id === item.photoId && (!own(photo, "variant") || photo.variant === "shared") && digest(sha2562) && integer(photo.size, 1) && (!identity || identity.sha256 === sha2562 && identity.size === photo.size),
+                  "RECONCILE_PENDING_PHOTO_UNVERIFIED",
+                  "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u5185\u5BB9\u30CF\u30C3\u30B7\u30E5\u307E\u305F\u306F\u5BB9\u91CF\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093"
+                );
+                identity = { sha256: sha2562, size: photo.size };
+                const recordKey = D.keyOf(item.drawingId, ref.recordId), row = server.get(recordKey);
+                insist(row, "RECONCILE_PENDING_PHOTO_UNSHARED", "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u53C2\u7167\u3092\u5171\u6709\u6E08\u307F\u8A18\u9332\u3067\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002\u7AEF\u672B\u306E\u8A18\u9332\u3092\u4FDD\u6301\u3057\u3066\u3044\u307E\u3059");
+                if (!serverViews.has(recordKey)) serverViews.set(recordKey, C.view(normalizedRecord(row.record)));
+                const view = serverViews.get(recordKey), matches = view.photos.filter((value) => value.id === item.photoId);
+                const remote = matches[0], metadata = remote?.metadata;
+                insist(
+                  !view.deleted && !view.pendingDelete && matches.length === 1 && !remote.deleted && !remote.conflict && metadata?.id === item.photoId && (!own(metadata, "variant") || metadata.variant === "shared") && typeof metadata.sha256 === "string" && metadata.sha256.toLowerCase() === sha2562 && metadata.size === photo.size,
+                  "RECONCILE_PENDING_PHOTO_UNSHARED",
+                  "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u53C2\u7167\u30FB\u7248\u304C\u5171\u6709\u6E08\u307F\u8A18\u9332\u3068\u4E00\u81F4\u3057\u307E\u305B\u3093\u3002\u7AEF\u672B\u306E\u8A18\u9332\u3092\u4FDD\u6301\u3057\u3066\u3044\u307E\u3059"
+                );
+              }
+            } catch (error) {
+              review(
+                reviews,
+                error.code || "RECONCILE_PENDING_PHOTO_UNVERIFIED",
+                error.message || "\u53D7\u4FE1\u5F85\u3061\u5199\u771F\u306E\u5171\u6709\u6E08\u307F\u53C2\u7167\u3092\u7167\u5408\u3067\u304D\u307E\u305B\u3093",
+                { key }
+              );
+            }
+          }
+        }
+        function acceptedHead(value, r) {
+          return object(value) && value.schema === 1 && value.baselineId === r.baselineId && r.state === "active" && r.deltaEnabled === true && integer(value.headSeq) && value.eventCount === value.headSeq && digest(value.eventsSha256);
+        }
+        async function readAccepted({ state, receipt: r, transport, pinned, scope, signal, check }) {
+          if (!r.deltaEnabled || r.state !== "active" || typeof transport?.inspect !== "function" || typeof transport?.list !== "function") {
+            insist(!pinned, "RECONCILE_ACCEPTED_HEAD", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u306E\u7167\u5408\u65B9\u6CD5\u304C\u3042\u308A\u307E\u305B\u3093");
+            return null;
+          }
+          const mode = await transport.inspect({ signal });
+          check();
+          insist(
+            mode?.enabled === true && sameScope(mode, scope) && mode.baseline?.baselineId === r.baselineId && integer(mode.headSeq),
+            "RECONCILE_ACCEPTED_HEAD",
+            "\u5171\u6709\u5148\u306E\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u3068\u521D\u671F\u57FA\u6E96\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+          );
+          if (pinned) insist(acceptedHead(pinned, r) && pinned.headSeq <= mode.headSeq, "RECONCILE_ACCEPTED_HEAD", "\u7167\u5408\u6E08\u307F\u5C65\u6B74\u306E\u7BC4\u56F2\u3092\u518D\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093");
+          const target = pinned?.headSeq ?? mode.headSeq;
+          insist(target <= 2e5, "RECONCILE_ACCEPTED_LIMIT", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u304C\u4E00\u5EA6\u306E\u5F15\u7D99\u304E\u4E0A\u9650\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+          let cursor = 0, count = 0, bytes = 0, chain = await hash("sentlog-accepted-v1:" + r.baselineId);
+          check();
+          while (cursor < target) {
+            const rows = await transport.list(scope.projectId, cursor, 100, { signal });
+            check();
+            insist(Array.isArray(rows) && rows.length > 0 && rows.length <= 100, "RECONCILE_ACCEPTED_GAP", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u306E\u30DA\u30FC\u30B8\u304C\u4E0D\u8DB3\u3057\u3066\u3044\u307E\u3059");
+            for (const row of rows) {
+              if (cursor === target) break;
+              insist(object(row) && row.seq === cursor + 1, "RECONCILE_ACCEPTED_GAP", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u306E\u9806\u5E8F\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              let events, end, entry;
+              if (own(row, "group")) {
+                D.validateGroup(row.group);
+                events = row.group.events;
+                end = row.endSeq;
+                insist(
+                  !own(row, "event") && row.group.projectId === scope.projectId && end === row.seq + events.length - 1,
+                  "RECONCILE_ACCEPTED_GAP",
+                  "\u4E00\u62EC\u5C65\u6B74\u306E\u7BC4\u56F2\u307E\u305F\u306F\u6848\u4EF6\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+                );
+                entry = { seq: row.seq, endSeq: end, group: row.group };
+              } else {
+                D.validateEvent(row.event);
+                events = [row.event];
+                end = row.seq;
+                entry = { seq: row.seq, event: row.event };
+                insist(!own(row, "endSeq"), "RECONCILE_ACCEPTED_GAP", "\u5358\u72EC\u5C65\u6B74\u306E\u7BC4\u56F2\u304C\u4E0D\u6B63\u3067\u3059");
+              }
+              insist(end <= target && events.every((event) => event.projectId === scope.projectId), "RECONCILE_ACCEPTED_GAP", "\u7167\u5408\u3059\u308B\u4F4D\u7F6E\u304C\u4E00\u62EC\u5C65\u6B74\u306E\u9014\u4E2D\u3067\u3059");
+              const text = JSON.stringify(C.canonical(entry));
+              bytes += new TextEncoder().encode(text).byteLength;
+              count += events.length;
+              insist(bytes <= 64 * 1024 * 1024 && count <= 2e5, "RECONCILE_ACCEPTED_LIMIT", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u304C\u4E00\u5EA6\u306E\u5F15\u7D99\u304E\u4E0A\u9650\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+              const updates = /* @__PURE__ */ new Map();
+              for (const event of events) {
+                const key = D.keyOf(event.drawingId, event.recordId);
+                updates.set(key, D.combine(updates.has(key) ? updates.get(key) : own(state.records, key) ? state.records[key] : null, event));
+              }
+              const nextHash = await hash(chain + "\n" + text);
+              check();
+              for (const [key, record] of updates) put(state.records, key, record);
+              cursor = end;
+              chain = nextHash;
+            }
+            insist(cursor === target || rows.hasMore !== false, "RECONCILE_ACCEPTED_GAP", "\u7167\u5408\u3059\u308B\u4F4D\u7F6E\u307E\u3067\u5C65\u6B74\u3092\u53D7\u4FE1\u3067\u304D\u307E\u305B\u3093");
+          }
+          state.cursor = cursor;
+          const result = { schema: 1, baselineId: r.baselineId, headSeq: cursor, eventCount: count, eventsSha256: chain };
+          insist(!pinned || C.equal(result, pinned), "RECONCILE_ACCEPTED_CHANGED", "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u304C\u7167\u5408\u6642\u304B\u3089\u5909\u66F4\u3055\u308C\u3066\u3044\u307E\u3059");
+          return result;
+        }
+        async function plan({ scope: inputScope, baseline: inputBaseline, localSnapshot: inputSnapshot, currentScope, signal, groupTransport, sharedMetadata = false, accepted: requestedHead } = {}) {
+          const scope = scopeOf(inputScope), snapshot = clone(inputSnapshot), baselineInput = clone(inputBaseline), check = () => guard(scope, currentScope, signal);
+          check();
+          insist(snapshot?.version === 1 && snapshot.kind === "sentlog-legacy-source" && valid(snapshot.projectId) && digest(snapshot.fingerprint) && Array.isArray(snapshot.rawEntries) && Array.isArray(snapshot.issues), "RECONCILE_SOURCE_FORMAT", "\u4FDD\u8B77\u3057\u305F\u65E7\u4FDD\u5B58\u306E\u63A7\u3048\u304C\u4E0D\u6B63\u3067\u3059");
+          const baseline = await verifyBaseline(baselineInput, { scope, currentScope, signal }), r = baseline.receipt;
+          insist(snapshot.projectId === r.clientProjectId, "RECONCILE_SCOPE", "\u7AEF\u672B\u3068\u30B5\u30FC\u30D0\u30FC\u306E\u6848\u4EF6\u5BFE\u5FDC\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+          check();
+          const reviews = [];
+          const metadataEnabled = !!(M && (sharedMetadata === true || groupTransport?.getCapabilities?.().sharedMetadata === true));
+          for (const issue of snapshot.issues) review(reviews, issue.code || "RECONCILE_SOURCE_REVIEW", issue.message || "\u65E7\u4FDD\u5B58\u306B\u78BA\u8A8D\u5F85\u3061\u306E\u5185\u5BB9\u304C\u3042\u308A\u307E\u3059", { sourceIssue: issue }, issue.blocking !== false);
+          if (snapshot.readyForStaging !== true && !reviews.some((x) => x.blocking)) review(reviews, "RECONCILE_SOURCE_UNVERIFIED", "\u65E7\u4FDD\u5B58\u306E\u63A7\u3048\u3092\u7167\u5408\u3067\u304D\u3066\u3044\u307E\u305B\u3093");
+          const local = extractLocal(snapshot, reviews), header = baseline.metadata[0].value, serverDrawings = baseline.metadata.slice(1).map((x) => x.value);
+          const localByDrawing = new Map(local.drawings.map((d) => [d.meta.id, d])), headerByDrawing = new Map(header.project.drawings.map((d) => [d.id, d]));
+          if (!metadataEnabled && (!local.project || !C.equal(publicProject(local.project), publicProject(header.project))))
+            review(reviews, "RECONCILE_PROJECT_METADATA", "\u6848\u4EF6\u540D\u30FB\u56F3\u9762\u4E00\u89A7\u306A\u3069\u306E\u5909\u66F4\u3092\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F", { serverProject: header.project, localProject: local.project });
+          if (Object.keys(header).some((k) => k !== "project")) review(reviews, "RECONCILE_HEADER_METADATA", "\u672A\u5BFE\u5FDC\u306E\u6848\u4EF6\u60C5\u5831\u3092\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F", { serverHeader: header });
+          if (!C.equal(serverDrawings.map((d) => d.meta.id), r.drawingIds)) review(
+            reviews,
+            "RECONCILE_BASELINE_DRAWING_METADATA",
+            "\u30B5\u30FC\u30D0\u30FC\u306E\u6848\u4EF6\u4E00\u89A7\u3068\u56F3\u9762\u672C\u4F53\u3067\u4E26\u3073\u9806\u304C\u7570\u306A\u308A\u307E\u3059",
+            { drawingIds: r.drawingIds, serverDrawingIds: serverDrawings.map((d) => d.meta.id) }
+          );
+          for (const drawing of serverDrawings) {
+            if (!C.equal(omit(headerByDrawing.get(drawing.meta.id), META_LOCAL), omit(drawing.meta, META_LOCAL))) review(
+              reviews,
+              "RECONCILE_BASELINE_DRAWING_METADATA",
+              "\u30B5\u30FC\u30D0\u30FC\u306E\u6848\u4EF6\u4E00\u89A7\u3068\u56F3\u9762\u672C\u4F53\u3067\u8A2D\u5B9A\u304C\u7570\u306A\u308A\u307E\u3059",
+              { drawingId: drawing.meta.id, serverProjectMeta: headerByDrawing.get(drawing.meta.id), serverDrawingMeta: drawing.meta }
+            );
+            const other = localByDrawing.get(drawing.meta.id);
+            if (!metadataEnabled && (!other || !C.equal(publicDrawing(other), publicDrawing(drawing)))) review(
+              reviews,
+              "RECONCILE_DRAWING_METADATA",
+              "\u56F3\u9762\u30FB\u7528\u7D19\u30FB\u7E2E\u5C3A\u30FB\u56DE\u8EE2\u306A\u3069\u306E\u5909\u66F4\u3092\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F",
+              { drawingId: drawing.meta.id, serverDrawing: drawing, localDrawing: other || null }
+            );
+          }
+          const allowed = new Set(r.drawingIds), state = { version: 2, scope: clone(scope), cursor: 0, records: {}, outbox: [], blockedOutbox: [] }, server = /* @__PURE__ */ new Map();
+          for (const row of baseline.records) {
+            const key = D.keyOf(row.drawingId, row.recordId);
+            server.set(key, row);
+            put(state.records, key, clone(row.record));
+            try {
+              put(state.records, key, normalizedRecord(row.record));
+            } catch (error) {
+              review(reviews, error.code || "RECONCILE_BASELINE_RECORD", error.message, { drawingId: row.drawingId, recordId: row.recordId, serverRecord: row.record });
+            }
+          }
+          let metadataAtomic = false, accepted = null;
+          async function receiveAccepted() {
+            accepted = await readAccepted({ state, receipt: r, transport: groupTransport, pinned: requestedHead, scope, signal, check });
+            check();
+            if (accepted) for (const [key, record] of Object.entries(state.records)) {
+              const [drawingId, recordId] = JSON.parse(key);
+              if (drawingId === M?.namespace) continue;
+              server.set(key, { drawingId, recordId, record: clone(record) });
+            }
+          }
+          if (metadataEnabled) try {
+            insist(local.project, "RECONCILE_SOURCE_PROJECT", "\u7AEF\u672B\u306E\u6848\u4EF6\u8A2D\u5B9A\u304C\u3042\u308A\u307E\u305B\u3093");
+            const app = (project, drawings, rows) => ({ version: 1, kind: "sentlog-app-project", localProjectId: r.clientProjectId, project: clone(project), drawings: drawings.map((d) => {
+              const state2 = { ...clone(d.state), shapes: [], collabDeletedRecords: [] };
+              for (const value of rows) if (value.drawingId === d.meta.id) state2[C.isDeleted(value.record) ? "collabDeletedRecords" : "shapes"].push(clone(value.record));
+              return { meta: clone(d.meta), state: state2 };
+            }) });
+            const serverApp = app(header.project, serverDrawings, baseline.records), localApp = app(local.project, local.drawings, [...local.records.values()].flat());
+            const seed = await M.seed(serverApp);
+            for (const [key, record] of Object.entries(seed)) put(state.records, key, record);
+            for (const drawing of header.project.deltaMetadata?.retainedDrawings || []) for (const bucket of ["shapes", "collabDeletedRecords"]) for (const record of drawing.state[bucket] || []) {
+              const key = D.keyOf(drawing.meta.id, record.id), normalized = normalizedRecord(record);
+              insist(!own(state.records, key) || C.equal(state.records[key].collab, normalized.collab), "RECONCILE_RETAINED_COLLISION", "\u4FDD\u6301\u3057\u305F\u56F3\u9762\u306E\u5C65\u6B74\u304C\u91CD\u8907\u3057\u3066\u3044\u307E\u3059");
+              put(state.records, key, normalized);
+              server.set(key, { drawingId: drawing.meta.id, recordId: record.id, record: normalized });
+            }
+            await receiveAccepted();
+            let changes;
+            if (local.project.deltaMetadata) {
+              const localDocs = await M.seed(localApp);
+              changes = [];
+              for (const [key, record] of Object.entries(localDocs)) {
+                const old = state.records[key] || null, joined = old ? C.mergeRecords(old, record) : { ok: true, record };
+                insist(joined.ok, "RECONCILE_HISTORY_COLLISION", joined.reason || "\u8A2D\u5B9A\u306E\u5909\u66F4\u5C65\u6B74\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+                if (!old || !C.equal(old.collab, joined.record.collab)) changes.push({ drawingId: M.namespace, before: old, after: joined.record });
+              }
+            } else {
+              const edited = await M.edit({
+                before: serverApp,
+                after: localApp,
+                currentRecords: state.records,
+                operation: "restore",
+                legacyMerge: true,
+                inferProvenance: true,
+                operationId: "migration-metadata:" + await hash(JSON.stringify(C.canonical([scope, snapshot.fingerprint]))),
+                actor: { deviceId: scope.deviceId, deviceName: "\u79FB\u884C\u524D\u306E\u7AEF\u672B" },
+                at: 0
+              });
+              changes = edited.changes;
+            }
+            for (const change of changes) {
+              const placeholder = D.diffRecord(change.before, change.after, { eventId: "migration:" + "0".repeat(64), projectId: scope.projectId, drawingId: M.namespace, deviceId: scope.deviceId });
+              if (!placeholder) continue;
+              const event = { ...placeholder, eventId: "migration:" + await hash(JSON.stringify(C.canonical([scope.ownerId, omit(placeholder, ["eventId"])]))) };
+              D.validateEvent(event);
+              insist(new TextEncoder().encode(pgText(event)).byteLength <= 256 * 1024, "RECONCILE_EVENT_TOO_LARGE", "\u8A2D\u5B9A\u306E\u5C65\u6B74\u304C\u4E00\u5EA6\u306E\u9001\u4FE1\u4E0A\u9650\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+              put(state.records, D.keyOf(M.namespace, change.after.id), change.after);
+              state.outbox.push(event);
+              metadataAtomic = true;
+            }
+            for (const record of Object.values(M.metadataRecords(state.records))) {
+              const doc = await M.materializeDocument(record);
+              if (doc.kind === "drawing") allowed.add(doc.identity.drawingId);
+            }
+          } catch (error) {
+            review(reviews, error.code || "RECONCILE_METADATA", error.message || "\u8A2D\u5B9A\u306E\u7167\u5408\u3092\u5B8C\u4E86\u3067\u304D\u307E\u305B\u3093");
+          }
+          else try {
+            await receiveAccepted();
+          } catch (error) {
+            review(reviews, error.code || "RECONCILE_ACCEPTED_HEAD", error.message || "\u53D7\u4FE1\u6E08\u307F\u5C65\u6B74\u3092\u7167\u5408\u3067\u304D\u307E\u305B\u3093");
+          }
+          reviewPendingSharedPhotos(snapshot, local, server, reviews, scope);
+          for (const [key, group] of [...local.records].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+            check();
+            const first = group[0], old = server.get(key), details = {
+              drawingId: first.drawingId,
+              recordId: first.recordId,
+              serverRecord: old?.record || null,
+              localRecords: group.map((x) => ({ bucket: x.bucket, record: x.record }))
+            };
+            if (group.length !== 1) {
+              review(reviews, "RECONCILE_DUPLICATE_RECORD", "\u540C\u3058\u8A18\u9332ID\u306E\u8907\u6570\u306E\u4FDD\u5B58\u5185\u5BB9\u3092\u78BA\u8A8D\u5F85\u3061\u306B\u6B8B\u3057\u307E\u3057\u305F", details);
+              continue;
+            }
+            if (!allowed.has(first.drawingId)) {
+              review(reviews, "RECONCILE_DRAWING_NOT_IN_BASELINE", "\u30B5\u30FC\u30D0\u30FC\u306E\u521D\u671F\u57FA\u6E96\u306B\u306A\u3044\u56F3\u9762\u306E\u8A18\u9332\u3092\u4FDD\u8B77\u3057\u3066\u3044\u307E\u3059", details);
+              continue;
+            }
+            try {
+              const candidate = normalizedRecord(first.record), view = C.view(candidate);
+              insist(first.bucket === "collabDeletedRecords" === view.deleted, "RECONCILE_DELETION_STATE", "\u8A18\u9332\u306E\u524A\u9664\u72B6\u614B\u3068\u4FDD\u5B58\u5148\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+              let merged = candidate;
+              if (old) {
+                const serverRecord = normalizedRecord(old.record), joined = C.mergeRecords(serverRecord, candidate);
+                insist(joined.ok, joined.code || "RECONCILE_HISTORY_COLLISION", joined.reason || "\u8A18\u9332\u306E\u5909\u66F4\u5C65\u6B74\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+                merged = joined.record;
+              }
+              graph(merged);
+              const placeholder = D.diffRecord(old?.record || null, merged, { eventId: "migration:" + "0".repeat(64), projectId: scope.projectId, drawingId: first.drawingId, deviceId: scope.deviceId });
+              let event = null;
+              if (placeholder) {
+                const material = omit(placeholder, ["eventId"]);
+                event = { ...placeholder, eventId: "migration:" + await hash(JSON.stringify(C.canonical([scope.ownerId, material]))) };
+                check();
+                D.validateEvent(event);
+                insist(new TextEncoder().encode(pgText(event)).byteLength <= 256 * 1024, "RECONCILE_EVENT_TOO_LARGE", "\u3053\u306E\u8A18\u9332\u306E\u5909\u66F4\u5C65\u6B74\u306F\u4E00\u5EA6\u306E\u9001\u4FE1\u4E0A\u9650\u3092\u8D85\u3048\u3066\u3044\u307E\u3059");
+                const replayed = D.combine(old?.record || null, event);
+                insist(C.equal(replayed, merged), "RECONCILE_REPLAY_MISMATCH", "\u9001\u4FE1\u5DEE\u5206\u304B\u3089\u5143\u306E\u8A18\u9332\u3092\u518D\u73FE\u3067\u304D\u307E\u305B\u3093");
+              }
+              put(state.records, key, merged);
+              if (event) state.outbox.push(event);
+              const conflicts = C.view(merged).conflicts;
+              if (conflicts.length) review(reviews, "RECONCILE_CONCURRENT_EDITS", "\u540C\u6642\u306E\u5909\u66F4\u5019\u88DC\u3092\u4E21\u65B9\u4FDD\u6301\u3057\u307E\u3057\u305F", { drawingId: first.drawingId, recordId: first.recordId, conflicts }, false);
+            } catch (error) {
+              review(reviews, error.code || "RECONCILE_RECORD", error.message || "\u8A18\u9332\u306E\u7167\u5408\u3092\u5B8C\u4E86\u3067\u304D\u307E\u305B\u3093", details);
+            }
+          }
+          const created = state.outbox.filter((e) => e.kind === "create" && e.drawingId !== M?.namespace);
+          const deletionIntent = state.outbox.filter((e) => e.kind === "patch" && e.patch.deletion.some((r2) => r2.deleted === true));
+          const moveMarkers = state.outbox.filter((e) => e.kind === "create" ? e.record.transferOrigin?.operation === "move" : e.patch.fields.transferOrigin?.revisions.some((r2) => r2.value?.operation === "move"));
+          const relocated = created.filter((e) => [...server.values()].some((row) => row.recordId === e.recordId && row.drawingId !== e.drawingId && !local.records.has(D.keyOf(row.drawingId, row.recordId))));
+          if (moveMarkers.length || relocated.length || created.length && deletionIntent.length || metadataAtomic && state.outbox.length > 1) {
+            const identity = (e) => ({ eventId: e.eventId, drawingId: e.drawingId, recordId: e.recordId });
+            for (const event of moveMarkers) {
+              const origins = event.kind === "create" ? [event.record.transferOrigin] : event.patch.fields.transferOrigin.revisions.filter((r2) => r2.value?.operation === "move").map((r2) => r2.value);
+              for (const origin of origins) {
+                const key = valid(origin?.drawingId) && valid(origin?.recordId) ? D.keyOf(origin.drawingId, origin.recordId) : null;
+                const source = key && state.records[key], view = source && C.view(source);
+                if (!source || !view.deleted && !view.pendingDelete) review(
+                  reviews,
+                  "RECONCILE_MOVE_INCOMPLETE",
+                  "\u79FB\u52D5\u5148\u306B\u5BFE\u5FDC\u3059\u308B\u79FB\u52D5\u5143\u306E\u524A\u9664\u5C65\u6B74\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002\u5165\u529B\u5168\u4F53\u3092\u4FDD\u6301\u3057\u3066\u3044\u307E\u3059",
+                  { destination: identity(event), origin: clone(origin), source: source || null }
+                );
+              }
+            }
+            if (relocated.length) review(
+              reviews,
+              "RECONCILE_MOVE_INCOMPLETE",
+              "\u79FB\u52D5\u5143\u306E\u8A18\u9332\u304C\u63A7\u3048\u304B\u3089\u306A\u304F\u306A\u3063\u3066\u3044\u307E\u3059\u3002\u524A\u9664\u5C65\u6B74\u3092\u78BA\u8A8D\u3059\u308B\u307E\u3067\u5F15\u304D\u7D99\u304E\u3092\u78BA\u5B9A\u3057\u307E\u305B\u3093",
+              { relocatedRecords: relocated.map(identity) }
+            );
+            let enabled = false;
+            try {
+              enabled = typeof groupTransport?.pushGroup === "function" && groupTransport.getCapabilities?.().atomicGroups === true;
+            } catch {
+            }
+            if (enabled) {
+              try {
+                const groupId = "migration-group:" + await hash(JSON.stringify(C.canonical([scope, state.outbox])));
+                check();
+                insist(groupTransport.getCapabilities?.().atomicGroups === true, "RECONCILE_ATOMIC_GROUP_REQUIRED", "\u4E00\u62EC\u540C\u671F\u306E\u63A5\u7D9A\u78BA\u8A8D\u304C\u5909\u308F\u308A\u307E\u3057\u305F");
+                const group = D.validateGroup({ schema: 1, kind: "atomic-group", groupId, projectId: scope.projectId, deviceId: scope.deviceId, events: state.outbox });
+                state.outbox = [group];
+              } catch (error) {
+                review(reviews, error.code || "RECONCILE_ATOMIC_GROUP_REQUIRED", error.message || "\u4E00\u62EC\u64CD\u4F5C\u306E\u5185\u5BB9\u3092\u4FDD\u6301\u3057\u3066\u78BA\u8A8D\u3092\u5F85\u3063\u3066\u3044\u307E\u3059");
+              }
+            } else review(
+              reviews,
+              "RECONCILE_ATOMIC_GROUP_REQUIRED",
+              "\u79FB\u52D5\u5143\u3068\u79FB\u52D5\u5148\u3092\u4E00\u7DD2\u306B\u5171\u6709\u3059\u308B\u6A5F\u80FD\u304C\u672A\u63A5\u7D9A\u3067\u3059\u3002\u5909\u66F4\u5168\u4F53\u3092\u4FDD\u6301\u3057\u3001\u5F15\u304D\u7D99\u304E\u3092\u78BA\u5B9A\u3057\u3066\u3044\u307E\u305B\u3093",
+              { pendingCreates: created.map(identity), pendingDeletions: deletionIntent.map(identity), moveMarkers: moveMarkers.map(identity), relocatedRecords: relocated.map(identity) }
+            );
+          }
+          if (metadataEnabled) try {
+            const template = { project: local.project, drawings: local.drawings.map((d) => ({ meta: d.meta, state: { ...d.state, shapes: [] } })) };
+            const projection = await M.project({ records: state.records, template, localProjectId: r.clientProjectId });
+            if (projection.metadataConflicts.length) review(reviews, "RECONCILE_CONCURRENT_EDITS", "\u8A2D\u5B9A\u306E\u5909\u66F4\u5019\u88DC\u3092\u4E21\u65B9\u4FDD\u6301\u3057\u307E\u3057\u305F", { conflicts: projection.metadataConflicts }, false);
+          } catch (error) {
+            review(reviews, error.code || "RECONCILE_METADATA", error.message || "\u8A2D\u5B9A\u3092\u518D\u8868\u793A\u3067\u304D\u307E\u305B\u3093");
+          }
+          const result = {
+            version: 1,
+            kind: "sentlog-delta-reconciliation",
+            hashFormat: PLAN_FORMAT,
+            scope: clone(scope),
+            baselineReceipt: clone(r),
+            sourceFingerprint: snapshot.fingerprint,
+            localProjectId: snapshot.projectId,
+            state,
+            reviewItems: reviews,
+            ...accepted ? { accepted } : {},
+            metadata: { header: clone(header), drawings: clone(serverDrawings), localView: local.localView, ...metadataEnabled ? { sharedMetadata: true } : {} },
+            preservedLocal: {
+              rawEntries: clone(snapshot.rawEntries),
+              source: clone(snapshot.source),
+              originals: clone(snapshot.originals || []),
+              captureIntentRaw: snapshot.captureIntentRaw ?? null,
+              files: (snapshot.files || []).map(({ blob, ...info }) => clone(info)),
+              manifest: clone(snapshot.manifest || [])
+            },
+            summary: {
+              baselineRecords: r.recordCount,
+              localRecords: [...local.records.values()].reduce((n, g) => n + g.length, 0),
+              records: Object.keys(state.records).length,
+              pending: state.outbox.length,
+              pendingEvents: state.outbox.reduce((n, e) => n + D.eventsOf(e).length, 0),
+              blocking: reviews.filter((x) => x.blocking).length,
+              conflicts: reviews.filter((x) => !x.blocking && x.code === "RECONCILE_CONCURRENT_EDITS").length
+            },
+            readyForInstall: !reviews.some((x) => x.blocking),
+            readyForActivation: false,
+            readyForCloudSync: false
+          };
+          jsonValue(result.metadata);
+          result.planSha256 = await hash(JSON.stringify(lossless(result)));
+          check();
+          return result;
+        }
+        async function verifyPlan(input, { scope: inputScope, currentScope, signal } = {}) {
+          const scope = scopeOf(inputScope), value = clone(input), check = () => guard(scope, currentScope, signal);
+          check();
+          insist(value?.version === 1 && value.kind === "sentlog-delta-reconciliation" && value.hashFormat === PLAN_FORMAT && sameScope(value.scope, scope) && value.state?.version === 2 && sameScope(value.state.scope, scope) && integer(value.state.cursor) && object(value.state.records) && Array.isArray(value.state.outbox) && Array.isArray(value.state.blockedOutbox) && value.state.blockedOutbox.length === 0 && Array.isArray(value.reviewItems) && value.readyForInstall === !value.reviewItems.some((x) => x.blocking) && value.readyForActivation === false && value.readyForCloudSync === false && digest(value.sourceFingerprint) && digest(value.planSha256), "RECONCILE_PLAN", "\u7167\u5408\u7D50\u679C\u306E\u5F62\u5F0F\u307E\u305F\u306F\u5BFE\u8C61\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+          receipt(value.baselineReceipt, scope);
+          insist(value.localProjectId === value.baselineReceipt.clientProjectId, "RECONCILE_SCOPE", "\u7167\u5408\u3057\u305F\u6848\u4EF6\u306E\u5BFE\u5FDC\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+          insist(
+            value.accepted ? acceptedHead(value.accepted, value.baselineReceipt) && value.state.cursor === value.accepted.headSeq : value.state.cursor === 0,
+            "RECONCILE_ACCEPTED_HEAD",
+            "\u5F15\u7D99\u304E\u6642\u306E\u53D7\u4FE1\u4F4D\u7F6E\u306B\u5BFE\u5FDC\u3059\u308B\u5C65\u6B74\u8A3C\u660E\u304C\u3042\u308A\u307E\u305B\u3093"
+          );
+          jsonValue(value.metadata);
+          const expected = value.planSha256;
+          delete value.planSha256;
+          insist(await hash(JSON.stringify(lossless(value))) === expected, "RECONCILE_PLAN_CHANGED", "\u7167\u5408\u5F8C\u306E\u4FDD\u5B58\u4E88\u5B9A\u304C\u5909\u66F4\u3055\u308C\u3066\u3044\u307E\u3059");
+          check();
+          D.validateState(value.state, scope, true);
+          for (const [key, record] of Object.entries(value.state.records)) {
+            let parts;
+            try {
+              parts = JSON.parse(key);
+            } catch {
+            }
+            insist(
+              Array.isArray(parts) && parts.length === 2 && parts.every(valid) && key === D.keyOf(...parts) && record.id === parts[1],
+              "RECONCILE_PLAN",
+              "\u4FDD\u5B58\u4E88\u5B9A\u306E\u8A18\u9332ID\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093"
+            );
+            graph(record);
+          }
+          return true;
+        }
+        const api = { version: 1, readBaseline, verifyBaseline, plan, verifyPlan };
+        if (typeof module === "object" && module.exports) module.exports = api;
+        else root.SentlogDeltaReconcile = api;
+      })(typeof window !== "undefined" ? window : globalThis);
+    }
+  });
+
+  // ../iphone-scope-recovery-baseline.cjs
+  var require_iphone_scope_recovery_baseline = __commonJS({
+    "../iphone-scope-recovery-baseline.cjs"(exports, module) {
+      "use strict";
+      var R = require_delta_sync_reconcile();
+      var M = require_delta_sync_metadata();
+      var D = require_delta_sync_core();
+      var C = require_record_collaboration();
+      var fields = ["ownerId", "projectId", "deviceId"];
+      var same = (a, b) => a && b && fields.every((k) => a[k] === b[k]);
+      function need(ok, code, message) {
+        if (!ok) throw Object.assign(Error(message), { code });
+      }
+      async function readRecoveryBaseline2({ transport, scope, currentScope, signal, sharedMetadata = true } = {}) {
+        const check = () => need(
+          !signal?.aborted && same(scope, currentScope?.()) && same(scope, transport?.getScope?.()),
+          "RECOVERY_BASELINE_SCOPE",
+          "\u5FA9\u65E7\u306E\u57FA\u6E96\u3092\u8AAD\u307F\u53D6\u308B\u4FDD\u5B58\u5148\u304C\u5909\u308F\u308A\u307E\u3057\u305F"
+        );
+        check();
+        const mode = await transport.inspect({ signal });
+        check();
+        need(
+          mode?.enabled === true && same(mode, scope) && mode.baseline?.state === "active",
+          "RECOVERY_BASELINE_INACTIVE",
+          "\u5FA9\u65E7\u5148\u306E\u6709\u52B9\u306A\u57FA\u6E96\u304C\u3042\u308A\u307E\u305B\u3093"
+        );
+        const baseline = await R.readBaseline({
+          receipt: mode.baseline,
+          scope,
+          currentScope,
+          signal,
+          readPage: (after, limit) => transport.readBaselinePage(mode.baseline.baselineId, after, limit, { signal }),
+          readMetadataPage: (after, limit) => transport.readBaselineMetadataPage(mode.baseline.baselineId, after, limit, { signal })
+        });
+        check();
+        const header = baseline.metadata.find((x) => x.kind === "header" && x.key === "project").value;
+        const drawings = baseline.metadata.filter((x) => x.kind === "drawing").map((row) => ({
+          meta: structuredClone(row.value.meta),
+          state: { ...structuredClone(row.value.state), shapes: baseline.records.filter((x) => x.drawingId === row.key).map((x) => structuredClone(x.record)) }
+        }));
+        const template = {
+          version: 1,
+          kind: "sentlog-app-project",
+          localProjectId: baseline.receipt.clientProjectId,
+          project: structuredClone(header.project),
+          drawings
+        };
+        const records = {};
+        for (const row of baseline.records) records[D.keyOf(row.drawingId, row.recordId)] = C.upgrade(row.record);
+        for (const drawing of header.project.deltaMetadata?.retainedDrawings || []) for (const bucket of ["shapes", "collabDeletedRecords"]) {
+          for (const record of drawing.state[bucket] || []) {
+            const key = D.keyOf(drawing.meta.id, record.id), normalized = C.upgrade(record);
+            need(!records[key] || C.equal(records[key].collab, normalized.collab), "RECOVERY_BASELINE_COLLISION", "\u4FDD\u6301\u3057\u305F\u57FA\u6E96\u306E\u8A18\u9332\u304C\u4E00\u81F4\u3057\u307E\u305B\u3093");
+            records[key] = normalized;
+          }
+        }
+        if (sharedMetadata) Object.assign(records, await M.seed(template));
+        check();
+        const state = { version: 2, scope: structuredClone(scope), cursor: 0, records, outbox: [], blockedOutbox: [] };
+        D.validateState(state, scope, true);
+        return { baseline: structuredClone(baseline.receipt), metadata: template, state };
+      }
+      module.exports = { readRecoveryBaseline: readRecoveryBaseline2 };
+    }
+  });
+
   // ../iphone-scope-recovery-wal.cjs
   var require_iphone_scope_recovery_wal = __commonJS({
     "../iphone-scope-recovery-wal.cjs"(exports, module) {
@@ -2268,12 +4026,104 @@ var SentlogScopeRecoveryBuild = (() => {
           };
         });
       }
-      var limits = { rows: 2e4, text: 64 * 1024 * 1024, blob: 1024 * 1024 * 1024, objects: 2e6 };
+      var limits = { rows: 2e4, text: 64 * 1024 * 1024, objects: 2e6, block: 1024 * 1024 };
+      var WORKSPACE = "__sentlog_record__:surveyFieldNoteWorkspaceV1";
+      function bytesTotal(budget, size) {
+        need(
+          Number.isSafeInteger(size) && size >= 0 && Number.isSafeInteger(budget.blob + size),
+          "WAL_LIMIT",
+          "Binary byte count cannot be represented safely"
+        );
+        budget.blob += size;
+      }
+      function selectionFor(raw, localProjectId, additionalDrawingIds) {
+        const selection = { version: 1, localProjectId, scoped: false, owners: [], drawingIds: [], fileKeys: [] };
+        if (additionalDrawingIds === null) return selection;
+        need(
+          Array.isArray(additionalDrawingIds) && additionalDrawingIds.length <= limits.rows && additionalDrawingIds.every(valid),
+          "WAL_SCOPE",
+          "Invalid original drawing selection"
+        );
+        try {
+          if (typeof raw === "string") need(__scopeRecoveryBytes.byteLength(raw) <= limits.text, "WAL_LIMIT", "Workspace exceeds inspection budget");
+          const workspace = typeof raw === "string" ? JSON.parse(raw) : null, projects = workspace?.projects;
+          if (!Array.isArray(projects) || !projects.every((p) => valid(p?.id) && Array.isArray(p.drawings) && p.drawings.every((d) => valid(d?.id))) || new Set(projects.map((p) => p.id)).size !== projects.length || !projects.some((p) => p.id === localProjectId)) return selection;
+          const owners = /* @__PURE__ */ new Map(), drawings = new Set(additionalDrawingIds);
+          for (const project of projects) for (const drawing of project.drawings) {
+            if (owners.has(drawing.id)) owners.set(drawing.id, null);
+            else owners.set(drawing.id, project.id);
+            if (project.id === localProjectId) drawings.add(drawing.id);
+            need(owners.size <= limits.rows && drawings.size <= limits.rows, "WAL_LIMIT", "Drawing ownership exceeds inspection budget");
+          }
+          need(owners.size <= limits.rows && drawings.size <= limits.rows, "WAL_LIMIT", "Drawing ownership exceeds inspection budget");
+          selection.scoped = true;
+          selection.owners = [...owners].sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+          selection.drawingIds = [...drawings].sort();
+          return selection;
+        } catch (error) {
+          if (error?.code) throw error;
+          return selection;
+        }
+      }
+      function scopeFilter(selection) {
+        if (!selection?.scoped) return { outsideFile: () => false, outsideOriginal: () => false };
+        const owners = new Map(selection.owners), drawings = new Set(selection.drawingIds), files = new Set(selection.fileKeys);
+        const outsideDrawing = (id) => owners.has(id) && owners.get(id) !== null && owners.get(id) !== selection.localProjectId && !drawings.has(id);
+        function outsideFile(key) {
+          if (typeof key !== "string" || files.has(key)) return false;
+          if (key.startsWith("background:")) return outsideDrawing(key.slice("background:".length));
+          if (key.startsWith("dxf:")) return outsideDrawing(key.slice("dxf:".length));
+          if (!key.startsWith("photo:")) return false;
+          const value = key.slice(6);
+          let found = false;
+          for (let end = value.indexOf(":"); end >= 0; end = value.indexOf(":", end + 1)) {
+            const drawing = value.slice(0, end);
+            if (owners.has(drawing) || drawings.has(drawing)) {
+              found = true;
+              if (!outsideDrawing(drawing)) return false;
+            }
+          }
+          return found;
+        }
+        return { outsideFile, outsideOriginal(key, meta, size) {
+          return !!(meta?.valid && Number.isSafeInteger(size) && size > 0 && meta.size === size && meta.projectId === owners.get(meta.drawingId) && outsideDrawing(meta.drawingId) && !files.has("photo:" + key));
+        } };
+      }
+      async function hashCaptured(captured, check, readError) {
+        const h = createHash2("sha256"), hashes = [];
+        let maxReadBytes = 0, blocks = 0;
+        for (const row of captured.rows) {
+          check();
+          h.update(JSON.stringify(row) + "\n");
+        }
+        captured.rows.length = 0;
+        const count = captured.blobs.length;
+        for (let index = 0; index < count; index++) {
+          const blob = captured.blobs[index], b = createHash2("sha256");
+          for (let start = 0; start < blob.size; start += limits.block) {
+            check();
+            const end = Math.min(start + limits.block, blob.size), data = await blob.slice(start, end).arrayBuffer();
+            check();
+            need(data.byteLength === end - start, readError, "Incomplete retained byte read");
+            maxReadBytes = Math.max(maxReadBytes, data.byteLength);
+            b.update(__scopeRecoveryBytes.from(data));
+            if (++blocks % 32 === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              check();
+            }
+          }
+          const hash = b.digest("hex");
+          hashes.push(hash);
+          h.update(JSON.stringify([index, hash]) + "\n");
+          captured.blobs[index] = null;
+        }
+        check();
+        return { sha256: h.digest("hex"), hashes, blobCount: count, maxReadBytes };
+      }
       function capture(value, budget, blobs, depth = 0) {
         need(depth <= 64 && ++budget.objects <= limits.objects, "WAL_LIMIT", "WAL structure exceeds inspection limit");
         if (value instanceof Blob) {
-          budget.blob += value.size;
-          need(budget.blob <= limits.blob, "WAL_LIMIT", "WAL binary inspection limit exceeded");
+          bytesTotal(budget, value.size);
           const index = blobs.push(value) - 1;
           return ["blob", index, value.size, value.type, value.name ?? null, value.lastModified ?? null];
         }
@@ -2298,7 +4148,7 @@ var SentlogScopeRecoveryBuild = (() => {
           return [k, capture(value[k], budget, blobs, depth + 1)];
         })];
       }
-      async function snapshot(factory, old, localProjectId, check) {
+      async function snapshot(factory, old, localProjectId, check, additionalDrawingIds = null) {
         check();
         const db = await openExisting(factory);
         try {
@@ -2306,7 +4156,10 @@ var SentlogScopeRecoveryBuild = (() => {
           const captured = await new Promise((resolve, reject) => {
             const tx = db.transaction([JOURNAL, CONTROL, FILES], "readonly");
             const budget = { rows: 0, text: 0, blob: 0, objects: 0 }, blobs = [], rows = [], ids = /* @__PURE__ */ new Set(), sharedPhotos = [], drawingFiles = [], drawingStates = /* @__PURE__ */ new Map();
-            let workspaceRaw = null;
+            let workspaceRaw = null, selection, filter;
+            const fileKeys = /* @__PURE__ */ new Set(), walDrawingIds = /* @__PURE__ */ new Set();
+            let unknownFileReference = false;
+            let excludedForeignFiles = 0, excludedForeignBlobBytes = 0;
             let binding, claim, clock, prevSeq = 0, walRows = 0, retentionRows = 0, fileRows = 0, originalBlobRows = 0, originalOtherRows = 0, originalBlobBytes = 0, error;
             let pendingProjectIntents = 0, ambiguousPendingIntents2 = 0;
             const foreignPending = [];
@@ -2324,6 +4177,14 @@ var SentlogScopeRecoveryBuild = (() => {
             }
             const control = tx.objectStore(CONTROL), log = tx.objectStore(JOURNAL);
             function scanFiles() {
+              if (selection.scoped) {
+                if (unknownFileReference) selection.scoped = false;
+                else selection.drawingIds = [.../* @__PURE__ */ new Set([...selection.drawingIds, ...walDrawingIds])].sort();
+                need(selection.drawingIds.length <= limits.rows, "WAL_LIMIT", "Retained drawing references exceed inspection budget");
+              }
+              selection.fileKeys = [...fileKeys].sort();
+              filter = scopeFilter(selection);
+              if (selection.scoped) rows.push(["file-selection", selection]);
               const q = tx.objectStore(FILES).openCursor();
               q.onsuccess = () => {
                 try {
@@ -2332,6 +4193,17 @@ var SentlogScopeRecoveryBuild = (() => {
                   if (!item) return;
                   fileRows++;
                   const value = item.value;
+                  if (filter.outsideFile(item.key)) {
+                    need(++budget.rows <= limits.rows, "WAL_LIMIT", "Too many retained rows");
+                    rows.push([FILES, capture(item.key, budget, blobs), ["excluded-proven-foreign-file"]]);
+                    excludedForeignFiles++;
+                    if (value instanceof Blob) {
+                      need(Number.isSafeInteger(excludedForeignBlobBytes + value.size), "WAL_LIMIT", "Excluded byte count overflow");
+                      excludedForeignBlobBytes += value.size;
+                    }
+                    item.continue();
+                    return;
+                  }
                   if (typeof item.key === "string" && /^(?:background:|photo:|dxf:)/.test(item.key)) {
                     if (value instanceof Blob) {
                       originalBlobRows++;
@@ -2339,7 +4211,7 @@ var SentlogScopeRecoveryBuild = (() => {
                     } else originalOtherRows++;
                   }
                   add(FILES, item.key, value);
-                  if (item.key === "__sentlog_record__:surveyFieldNoteWorkspaceV1") workspaceRaw = value;
+                  if (item.key === WORKSPACE) workspaceRaw = value;
                   if (typeof item.key === "string" && item.key.startsWith("__sentlog_record__:surveyFieldNoteDrawingV1:"))
                     drawingStates.set(item.key.slice("__sentlog_record__:surveyFieldNoteDrawingV1:".length), value);
                   if (typeof item.key === "string" && item.key.startsWith("background:") && value instanceof Blob)
@@ -2386,6 +4258,13 @@ var SentlogScopeRecoveryBuild = (() => {
                           else foreignPending.push({ projectIds: row.projectIds, drawingIds: row.drawingIds });
                         }
                       } else retentionRows++;
+                      for (const file of row.files) {
+                        if (typeof file?.key === "string" && file.key.length) fileKeys.add(file.key);
+                        else unknownFileReference = true;
+                      }
+                      for (const id of row.drawingIds) if (valid(id)) walDrawingIds.add(id);
+                      need(fileKeys.size <= limits.rows, "WAL_LIMIT", "Retained file references exceed inspection budget");
+                      need(walDrawingIds.size <= limits.rows, "WAL_LIMIT", "Retained drawing references exceed inspection budget");
                       add(JOURNAL, item2.key, row);
                       item2.continue();
                     } catch (e) {
@@ -2403,29 +4282,21 @@ var SentlogScopeRecoveryBuild = (() => {
                 fail(e);
               }
             };
-            tx.oncomplete = () => resolve({ rows, blobs, budget, sharedPhotos, drawingFiles, drawingStates, workspaceRaw, walRows, retentionRows, fileRows, originalBlobRows, originalOtherRows, originalBlobBytes, pendingProjectIntents, ambiguousPendingIntents: ambiguousPendingIntents2, foreignPending, bindingId: binding.id, baselineId: binding.baselineId, clock, ackedSeq: binding.ackedSeq, claimId: claim?.id ?? null });
+            tx.oncomplete = () => resolve({ rows, blobs, budget, selection, excludedForeignFiles, excludedForeignBlobBytes, sharedPhotos, drawingFiles, drawingStates, workspaceRaw, walRows, retentionRows, fileRows, originalBlobRows, originalOtherRows, originalBlobBytes, pendingProjectIntents, ambiguousPendingIntents: ambiguousPendingIntents2, foreignPending, bindingId: binding.id, baselineId: binding.baselineId, clock, ackedSeq: binding.ackedSeq, claimId: claim?.id ?? null });
             tx.onabort = () => reject(error || tx.error || Error("Readonly WAL transaction aborted"));
             tx.onerror = () => {
             };
+            const workspace = tx.objectStore(FILES).get(WORKSPACE);
+            workspace.onsuccess = () => {
+              try {
+                workspaceRaw = workspace.result;
+                selection = selectionFor(workspaceRaw, localProjectId, additionalDrawingIds);
+              } catch (e) {
+                fail(e);
+              }
+            };
           });
-          const h = createHash2("sha256"), blobHashes = [];
-          for (const row of captured.rows) {
-            check();
-            h.update(JSON.stringify(row) + "\n");
-          }
-          for (let i = 0; i < captured.blobs.length; i++) {
-            const blob = captured.blobs[i], b = createHash2("sha256");
-            for (let start = 0; start < blob.size; start += 1024 * 1024) {
-              check();
-              const end = Math.min(start + 1024 * 1024, blob.size), bytes = await blob.slice(start, end).arrayBuffer();
-              check();
-              need(bytes.byteLength === end - start, "WAL_READ", "Incomplete retained byte read");
-              b.update(__scopeRecoveryBytes.from(bytes));
-            }
-            const digest = b.digest("hex");
-            blobHashes.push(digest);
-            h.update(JSON.stringify([i, digest]) + "\n");
-          }
+          const hashed = await hashCaptured(captured, check, "WAL_READ"), blobHashes = hashed.hashes;
           check();
           let drawingMetadata = null, foreignOwnership = null;
           try {
@@ -2463,7 +4334,7 @@ var SentlogScopeRecoveryBuild = (() => {
             if (!proven) ambiguousPendingIntents++;
           }
           return {
-            sha256: h.digest("hex"),
+            sha256: hashed.sha256,
             drawingMetadata,
             drawingFileInventory: captured.drawingFiles.map(({ key, size, blobIndex }) => ({ key, size, sha256: blobHashes[blobIndex] })),
             sharedPhotoInventory: captured.sharedPhotos.map(({ key, size, blobIndex }) => ({ key, size, sha256: blobHashes[blobIndex] })),
@@ -2477,7 +4348,11 @@ var SentlogScopeRecoveryBuild = (() => {
             originalBlobBytes: captured.originalBlobBytes,
             rows: captured.budget.rows,
             blobBytes: captured.budget.blob,
-            blobCount: captured.blobs.length,
+            blobCount: hashed.blobCount,
+            maxReadBytes: hashed.maxReadBytes,
+            fileSelection: captured.selection,
+            excludedForeignFiles: captured.excludedForeignFiles,
+            excludedForeignBlobBytes: captured.excludedForeignBlobBytes,
             bindingId: captured.bindingId,
             baselineId: captured.baselineId,
             clock: captured.clock,
@@ -2488,15 +4363,14 @@ var SentlogScopeRecoveryBuild = (() => {
           db.close();
         }
       }
-      async function inspectRetainedWal({ indexedDB, oldScope, scope, localProjectId, currentScope, signal, baselineId } = {}) {
+      function walOptions({ indexedDB, oldScope, scope, localProjectId, currentScope, signal, baselineId, relevantDrawingIds = null } = {}) {
         need(scopeKeys.every((k) => valid(oldScope?.[k]) && valid(scope?.[k])) && oldScope.ownerId === scope.ownerId && oldScope.projectId === scope.projectId && oldScope.deviceId !== scope.deviceId && valid(localProjectId) && valid(baselineId) && typeof currentScope === "function", "WAL_SCOPE", "Invalid recovery scope");
         const old = { ...oldScope }, current = { ...scope };
         const check = () => need(!signal?.aborted && same(current, currentScope()), "WAL_SCOPE_CHANGED", "Current recovery scope changed");
-        const a = await snapshot(indexedDB, old, localProjectId, check);
-        need(a.baselineId === baselineId, "WAL_SCOPE", "Binding baseline changed");
-        const b = await snapshot(indexedDB, old, localProjectId, check);
-        need(a.sha256 === b.sha256, "WAL_CHANGED", "Retained WAL or control rows changed");
-        check();
+        return { indexedDB, old, current, localProjectId, baselineId, relevantDrawingIds, check };
+      }
+      function walReport(a, options, paired) {
+        const { old, current, localProjectId } = options;
         return {
           ...a,
           kind: "retained-wal-inspection",
@@ -2504,14 +4378,32 @@ var SentlogScopeRecoveryBuild = (() => {
           currentScope: current,
           localProjectId,
           retainedRowsReadVerified: true,
-          editorFileRowsReadVerified: true,
+          editorFileRowsReadVerified: a.excludedForeignFiles === 0,
+          scanScope: a.fileSelection.scoped ? "project-and-unclassified" : "all-retained",
+          repeatedSnapshotCompared: paired,
           walVerified: false,
           originalFilesVerified: false,
           deviceOwnershipVerified: false,
           readyForReplay: false
         };
       }
-      async function inspectOriginalStore({ indexedDB: factory, scope, currentScope, signal } = {}) {
+      async function inspectRetainedWalSnapshot(input = {}) {
+        const options = walOptions(input), { indexedDB, old, localProjectId, check, baselineId, relevantDrawingIds } = options;
+        const a = await snapshot(indexedDB, old, localProjectId, check, relevantDrawingIds);
+        need(a.baselineId === baselineId, "WAL_SCOPE", "Binding baseline changed");
+        check();
+        return walReport(a, options, false);
+      }
+      async function inspectRetainedWal(input = {}) {
+        const options = walOptions(input), { indexedDB, old, localProjectId, check, baselineId, relevantDrawingIds } = options;
+        const a = await snapshot(indexedDB, old, localProjectId, check, relevantDrawingIds);
+        need(a.baselineId === baselineId, "WAL_SCOPE", "Binding baseline changed");
+        const b = await snapshot(indexedDB, old, localProjectId, check, relevantDrawingIds);
+        need(a.sha256 === b.sha256, "WAL_CHANGED", "Retained WAL or control rows changed");
+        check();
+        return walReport(a, options, true);
+      }
+      async function inspectOriginalStore({ indexedDB: factory, scope, currentScope, signal, fileSelection = null } = {}) {
         const check = () => need(!signal?.aborted && same(scope, currentScope?.()), "WAL_SCOPE_CHANGED", "Current recovery scope changed");
         const name = "sentlog-original-photos-v1", stores = ["photos", "meta"];
         check();
@@ -2555,21 +4447,34 @@ var SentlogScopeRecoveryBuild = (() => {
           check();
           const captured = await new Promise((resolve, reject) => {
             const tx = db.transaction(stores, "readonly"), budget = { rows: 0, text: 0, blob: 0, objects: 0 }, rows = [], blobs = [], photos = /* @__PURE__ */ new Map(), meta = /* @__PURE__ */ new Map();
+            const excluded = /* @__PURE__ */ new Set(), filter = scopeFilter(fileSelection);
+            let excludedForeignBlobBytes = 0;
+            if (fileSelection?.scoped) rows.push(["file-selection", fileSelection]);
             let error;
             function scan(index) {
-              const store = stores[index], q = tx.objectStore(store).openCursor();
+              const ordered = ["meta", "photos"], store = ordered[index], q = tx.objectStore(store).openCursor();
               q.onsuccess = () => {
                 try {
                   check();
                   const item = q.result;
                   if (!item) {
-                    if (index + 1 < stores.length) scan(index + 1);
+                    if (index + 1 < ordered.length) scan(index + 1);
                     return;
                   }
                   const key = item.key, value = item.value;
                   need(valid(key) && ++budget.rows <= limits.rows, "ORIGINAL_FORMAT", "Invalid or excessive original rows");
-                  if (store === "photos") photos.set(key, value instanceof Blob ? value.size : null);
-                  else meta.set(key, { valid: value?.key === key && valid(value.drawingId) && valid(value.photoId) && key === value.drawingId + ":" + value.photoId && Number.isSafeInteger(value.size) && value.size >= 0, size: value?.size, drawingId: value?.drawingId, photoId: value?.photoId, projectId: value?.projectId });
+                  if (store === "photos") {
+                    const size = value instanceof Blob ? value.size : null;
+                    photos.set(key, size);
+                    if (filter.outsideOriginal(key, meta.get(key), size)) {
+                      need(Number.isSafeInteger(excludedForeignBlobBytes + size), "WAL_LIMIT", "Excluded byte count overflow");
+                      excludedForeignBlobBytes += size;
+                      excluded.add(key);
+                      rows.push([store, capture(key, budget, blobs), ["excluded-proven-foreign-original"]]);
+                      item.continue();
+                      return;
+                    }
+                  } else meta.set(key, { valid: value?.key === key && valid(value.drawingId) && valid(value.photoId) && key === value.drawingId + ":" + value.photoId && Number.isSafeInteger(value.size) && value.size >= 0, size: value?.size, drawingId: value?.drawingId, photoId: value?.photoId, projectId: value?.projectId });
                   rows.push([store, capture(key, budget, blobs), capture(value, budget, blobs)]);
                   item.continue();
                 } catch (e) {
@@ -2581,31 +4486,17 @@ var SentlogScopeRecoveryBuild = (() => {
                 }
               };
             }
-            tx.oncomplete = () => resolve({ rows, blobs, budget, photos, meta });
+            tx.oncomplete = () => resolve({ rows, blobs, budget, photos, meta, excluded, excludedForeignBlobBytes });
             tx.onabort = () => reject(error || tx.error || Error("Original store read aborted"));
             tx.onerror = () => {
             };
             scan(0);
           });
-          const h = createHash2("sha256");
-          for (const row of captured.rows) {
-            check();
-            h.update(JSON.stringify(row) + "\n");
-          }
-          for (let i = 0; i < captured.blobs.length; i++) {
-            const blob = captured.blobs[i], b = createHash2("sha256");
-            for (let start = 0; start < blob.size; start += 1024 * 1024) {
-              check();
-              const end = Math.min(start + 1024 * 1024, blob.size), data = await blob.slice(start, end).arrayBuffer();
-              check();
-              need(data.byteLength === end - start, "ORIGINAL_READ", "Incomplete original byte read");
-              b.update(__scopeRecoveryBytes.from(data));
-            }
-            h.update(JSON.stringify([i, b.digest("hex")]) + "\n");
-          }
+          const hashed = await hashCaptured(captured, check, "ORIGINAL_READ");
           let unmatched = 0, paired = 0;
           const pairedPhotoInventory = [];
           for (const key of /* @__PURE__ */ new Set([...captured.photos.keys(), ...captured.meta.keys()])) {
+            if (captured.excluded.has(key)) continue;
             const row = captured.meta.get(key), size = captured.photos.get(key);
             if (row?.valid && Number.isSafeInteger(size) && size > 0 && row.size === size) {
               paired++;
@@ -2615,20 +4506,24 @@ var SentlogScopeRecoveryBuild = (() => {
           check();
           return {
             present: true,
-            sha256: h.digest("hex"),
+            sha256: hashed.sha256,
             photoRows: captured.photos.size,
             metadataRows: captured.meta.size,
             pairedRows: paired,
             unmatchedRows: unmatched,
             pairedPhotoInventory,
             blobBytes: captured.budget.blob,
+            maxReadBytes: hashed.maxReadBytes,
+            excludedForeignPhotos: captured.excluded.size,
+            excludedForeignBlobBytes: captured.excludedForeignBlobBytes,
+            scanScope: fileSelection?.scoped ? "project-and-unclassified" : "all-retained",
             originalFilesVerified: false
           };
         } finally {
           db.close();
         }
       }
-      module.exports = { inspectRetainedWal, inspectOriginalStore };
+      module.exports = { inspectRetainedWal, inspectRetainedWalSnapshot, inspectOriginalStore };
     }
   });
 
@@ -2638,9 +4533,12 @@ var SentlogScopeRecoveryBuild = (() => {
       "use strict";
       var C = require_record_collaboration();
       var D = require_delta_sync_core();
+      var M = require_delta_sync_metadata();
       var { createHash: createHash2 } = (init_sha256(), __toCommonJS(sha256_exports));
       var { inspectPending, inspectBatchDraft } = require_iphone_scope_recovery_plan();
-      var { inspectRetainedWal, inspectOriginalStore } = require_iphone_scope_recovery_wal();
+      var { inspectBatchedRecovery: inspectBatchedRecovery2 } = require_iphone_scope_recovery_batches();
+      var { readRecoveryBaseline: readRecoveryBaseline2 } = require_iphone_scope_recovery_baseline();
+      var { inspectRetainedWalSnapshot, inspectOriginalStore } = require_iphone_scope_recovery_wal();
       var DB = "sentlog-delta-v1";
       var STORE = "replicas";
       var keys = ["ownerId", "projectId", "deviceId"];
@@ -2755,7 +4653,53 @@ var SentlogScopeRecoveryBuild = (() => {
           db.close();
         }
       }
-      async function inspectDiskPending({ indexedDB, oldScope, scope, localProjectId, transport, currentScope, signal, targetCursor = null, targetState = null, experimentalBatch = false } = {}) {
+      function recoveryDrawingIds(...envelopes) {
+        const ids = /* @__PURE__ */ new Set(), add = (id) => {
+          need(valid(id), "RECOVERY_DISK_PROVENANCE", "Invalid retained drawing reference");
+          ids.add(id);
+          need(ids.size <= 2e4, "RECOVERY_LIMIT", "Drawing selection exceeds inspection budget");
+        };
+        for (const envelope of envelopes) {
+          if (!envelope) continue;
+          const baselineIds = envelope.provenance.baseline.drawingIds;
+          if (baselineIds !== void 0) {
+            need(Array.isArray(baselineIds), "RECOVERY_DISK_PROVENANCE", "Invalid baseline drawing references");
+            for (const id of baselineIds) add(id);
+          }
+          for (const [key, record] of Object.entries(envelope.state.records)) {
+            const [drawingId] = JSON.parse(key);
+            if (drawingId !== "@sentlog:metadata:v1") {
+              add(drawingId);
+              continue;
+            }
+            const revisions = record.collab.fields.metaIdentity?.revisions;
+            if (!Array.isArray(revisions) || !revisions.length) return null;
+            for (const revision of revisions) {
+              const identity = revision.value;
+              if (revision.unset || identity?.version !== 1 || !["drawing", "project"].includes(identity.kind) || identity.localProjectId !== envelope.provenance.baseline.clientProjectId) return null;
+              if (identity.kind === "drawing") {
+                if (!valid(identity.drawingId)) return null;
+                add(identity.drawingId);
+              }
+            }
+          }
+        }
+        return [...ids].sort();
+      }
+      async function inspectDiskPending({
+        indexedDB,
+        oldScope,
+        scope,
+        localProjectId,
+        transport,
+        currentScope,
+        signal,
+        targetCursor = null,
+        targetState = null,
+        experimentalBatch = false,
+        verifiedBatches,
+        shadowStage
+      } = {}) {
         need(same(scope, currentScope?.()) && !signal?.aborted, "RECOVERY_SCOPE_CHANGED", "Current account or registration changed");
         const old = Object.fromEntries(keys.map((k) => [k, oldScope?.[k]])), current = Object.fromEntries(keys.map((k) => [k, scope?.[k]]));
         need(
@@ -2768,22 +4712,52 @@ var SentlogScopeRecoveryBuild = (() => {
         const readOnlyTransport = {
           getScope: () => transport.getScope(),
           list: (...args) => transport.list(...args),
+          ...verifiedBatches ? { lookupRecoveryReceipt: (...args) => transport.lookupRecoveryReceipt(...args) } : {},
           async inspect(options) {
             const mode = await transport.inspect(options);
             need(baselineKeys.every((k) => mode?.baseline?.[k] === b[k]), "RECOVERY_DISK_PROVENANCE", "Server baseline differs from old installation proof");
             return mode;
           }
         };
-        const planner = experimentalBatch ? inspectBatchDraft : inspectPending;
+        let sourceState = first.envelope.state;
+        if (shadowStage) {
+          need(
+            shadowStage.id === hash(canon(shadowStage.payload)) && shadowStage.payload?.sourceEnvelopeSha256 === first.sha256 && same(shadowStage.payload.oldScope, old) && same(shadowStage.payload.scope, current) && shadowStage.payload.baselineId === b.baselineId && shadowStage.payload.localProjectId === localProjectId,
+            "RECOVERY_SHADOW_SOURCE",
+            "Frozen input projection does not match the original replica"
+          );
+          sourceState = shadowStage.payload.shadow.state;
+          D.validateState(sourceState, old, true);
+          verifyPendingCoverage(sourceState);
+          need(
+            shadowStage.payload.shadow.shadowSha256 === hash(canon(sourceState)),
+            "RECOVERY_SHADOW_SOURCE",
+            "Frozen input projection changed"
+          );
+        }
+        if (verifiedBatches && !targetState) {
+          const base = await readRecoveryBaseline2({
+            transport,
+            scope: current,
+            currentScope,
+            signal,
+            sharedMetadata: Object.prototype.hasOwnProperty.call(first.envelope.state.records, D.keyOf(M.namespace, "project"))
+          });
+          need(baselineKeys.every((k) => base.baseline[k] === b[k]), "RECOVERY_DISK_PROVENANCE", "Fetched baseline differs from source proof");
+          targetState = base.state;
+          targetCursor = 0;
+        }
+        const planner = verifiedBatches ? inspectBatchedRecovery2 : experimentalBatch ? inspectBatchDraft : inspectPending;
         const receipt = await planner({
-          oldState: first.envelope.state,
+          oldState: sourceState,
           scope: current,
           baselineId: b.baselineId,
           transport: readOnlyTransport,
           currentScope,
           signal,
           targetCursor,
-          targetState
+          targetState,
+          ...verifiedBatches ? { verifiedBatches } : {}
         });
         const second = await readExisting(indexedDB, old);
         need(
@@ -2894,16 +4868,51 @@ var SentlogScopeRecoveryBuild = (() => {
           coverageVerified: false
         };
       }
-      function inspectBatchDrawings(draft, wal) {
-        const required = /* @__PURE__ */ new Set();
-        for (const { source } of draft?.request?.plan_units || [])
-          for (const event of D.eventsOf(source)) required.add(event.drawingId);
+      async function inspectBatchDrawings(draft, wal, records = {}) {
+        const required = /* @__PURE__ */ new Set(), documents = /* @__PURE__ */ new Map(), metadataRows = [];
+        async function document(record) {
+          if (documents.has(record.id)) return documents.get(record.id);
+          const doc = await M.materializeDocument(record);
+          need(
+            doc.identity.localProjectId === wal.localProjectId,
+            "RECOVERY_EVIDENCE_METADATA",
+            "Retained metadata belongs to another local project"
+          );
+          documents.set(record.id, doc);
+          metadataRows.push([record.id, doc.identity, hash(canon(record))]);
+          return doc;
+        }
+        for (const { source } of draft?.request?.plan_units || []) {
+          for (const event of D.eventsOf(source)) {
+            if (event.drawingId !== M.namespace) {
+              required.add(event.drawingId);
+              continue;
+            }
+            const record = records[D.keyOf(M.namespace, event.recordId)] || (event.kind === "create" ? event.record : null);
+            need(
+              record && C.equal(C.upgrade(record).collab, D.combine(record, event).collab),
+              "RECOVERY_EVIDENCE_METADATA",
+              "Metadata event is not covered by its durable document"
+            );
+            const doc = await document(record);
+            if (doc.kind === "drawing") required.add(doc.identity.drawingId);
+          }
+        }
         const entries = wal.drawingMetadata, files = new Map((wal.drawingFileInventory || []).map((x) => [x.key, x]));
         const byId = new Map((entries || []).map((x) => [x.id, x]));
-        let missingAssociation = 0, missingFile = 0, metadataMismatch = 0;
+        const owners = new Map(wal.fileSelection?.owners || []);
+        let missingAssociation = 0, missingFile = 0, metadataMismatch = 0, retainedAssociations = 0;
         const rows = [];
         for (const id of [...required].sort()) {
-          const entry = byId.get(id), state = entry?.state, meta = entry?.meta;
+          const documentId = await M.drawingRecordId(id), sourceRecord = records[D.keyOf(M.namespace, documentId)];
+          const doc = documents.get(documentId) || (sourceRecord ? await document(sourceRecord) : null);
+          let entry = byId.get(id), retained = false;
+          if (!entry && Array.isArray(entries) && wal.fileSelection?.scoped && doc?.deleted && !doc.pendingDelete && (!owners.has(id) || owners.get(id) === wal.localProjectId)) {
+            entry = { state: doc.state, meta: doc.meta };
+            retained = true;
+            retainedAssociations++;
+          }
+          const state = entry?.state, meta = entry?.meta;
           const copy = files.get("background:" + id);
           const associated = !!state && !!meta;
           const backed = associated && !!(state.sourceType || state.fileName || meta.sourceType || meta.fileName);
@@ -2911,7 +4920,15 @@ var SentlogScopeRecoveryBuild = (() => {
           let mismatch = false;
           if (associated) {
             mismatch = !!(state.sourceType && meta.sourceType && state.sourceType !== meta.sourceType || state.fileName && meta.fileName && state.fileName !== meta.fileName);
-            const replacements = state.pageReplacements;
+            if (doc) {
+              const fileFields = /* @__PURE__ */ new Set(["sourceType", "fileName", "pageReplacements"]);
+              mismatch = mismatch || doc.conflicts.some((conflict) => !conflict.path?.length || ["state", "meta"].includes(conflict.path[0]) && (conflict.path.length === 1 || fileFields.has(conflict.path[1])));
+              for (const [actual, expected] of [[state, doc.state], [meta, doc.meta]])
+                for (const field of ["sourceType", "fileName"])
+                  if (!C.equal(actual?.[field] || null, expected?.[field] || null)) mismatch = true;
+              if (!C.equal(state.pageReplacements ?? null, doc.state?.pageReplacements ?? null)) mismatch = true;
+            }
+            const replacements = state.pageReplacements ?? null;
             if (replacements !== null) {
               if (!replacements || typeof replacements !== "object" || Array.isArray(replacements)) mismatch = true;
               else {
@@ -2927,18 +4944,34 @@ var SentlogScopeRecoveryBuild = (() => {
           if (!associated) missingAssociation++;
           if (absent) missingFile++;
           if (mismatch) metadataMismatch++;
-          rows.push([id, associated, backed, absent, mismatch, copy?.size ?? null, copy?.sha256 ?? null]);
+          rows.push([id, associated, backed, absent, mismatch, copy?.size ?? null, copy?.sha256 ?? null, retained]);
         }
         return {
           requiredDrawings: required.size,
+          metadataDocuments: documents.size,
+          retainedAssociations,
           missingAssociation,
           missingFile,
           metadataMismatch,
-          sha256: hash(canon(rows)),
+          sha256: hash(canon([rows, metadataRows.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)])),
           coverageVerified: false
         };
       }
-      async function inspectRecoveryEvidence({ indexedDB, oldScope, scope, localProjectId, baselineId, transport, currentScope, authGeneration, signal, experimentalBatch = false } = {}) {
+      async function inspectRecoveryEvidence({
+        indexedDB,
+        oldScope,
+        scope,
+        localProjectId,
+        baselineId,
+        transport,
+        currentScope,
+        authGeneration,
+        signal,
+        experimentalBatch = false,
+        verifiedBatches,
+        shadowStage,
+        readRecoveryPreview
+      } = {}) {
         const old = Object.fromEntries(keys.map((k) => [k, oldScope?.[k]]));
         const current = Object.fromEntries(keys.map((k) => [k, scope?.[k]]));
         need(
@@ -2964,25 +4997,40 @@ var SentlogScopeRecoveryBuild = (() => {
         );
         const options = { indexedDB, oldScope: old, scope: current, localProjectId, baselineId, transport, currentScope: guardedScope, signal };
         check();
-        const originalsBefore = await inspectOriginalStore(options);
+        const previewBefore = shadowStage ? await readRecoveryPreview?.() : null;
+        check();
+        if (shadowStage) need(previewBefore?.kind === "sentlog-recovery-claims-preview" && previewBefore.bindingId === shadowStage.payload.bindingId, "RECOVERY_SHADOW_PREVIEW", "Current WAL preview is required");
+        const sourceBefore = await readExisting(indexedDB, old);
         check();
         const targetBefore = await readExisting(indexedDB, current, { allowAbsent: true });
         check();
-        const before = await inspectRetainedWal(options);
+        options.relevantDrawingIds = recoveryDrawingIds(sourceBefore.envelope, targetBefore?.envelope);
+        check();
+        const before = await inspectRetainedWalSnapshot(options);
+        check();
+        const originalsBefore = await inspectOriginalStore({ ...options, fileSelection: before.fileSelection });
         check();
         const inspected = await inspectDiskPending({
           ...options,
           targetCursor: targetBefore?.envelope.state.cursor ?? null,
           targetState: experimentalBatch ? targetBefore?.envelope.state ?? null : null,
-          experimentalBatch
+          experimentalBatch,
+          verifiedBatches,
+          shadowStage
         });
         check();
         const { batchDraft, ...disk } = inspected;
         need(disk.baselineId === baselineId, "RECOVERY_EVIDENCE_BASELINE", "WAL and replica baseline differ");
-        const after = await inspectRetainedWal(options);
+        need(
+          sourceBefore.envelope.revision === disk.oldReplicaRevision && sourceBefore.sha256 === disk.oldReplicaSha256,
+          "RECOVERY_EVIDENCE_CHANGED",
+          "Source replica changed after drawing selection"
+        );
+        const after = await inspectRetainedWalSnapshot(options);
         check();
         need(before.sha256 === after.sha256, "RECOVERY_EVIDENCE_CHANGED", "WAL, control or original-file rows changed during replica receipt scan");
-        const originalsAfter = await inspectOriginalStore(options);
+        after.repeatedSnapshotCompared = true;
+        const originalsAfter = await inspectOriginalStore({ ...options, fileSelection: after.fileSelection });
         check();
         need(
           originalsBefore.present === originalsAfter.present && originalsBefore.sha256 === originalsAfter.sha256,
@@ -3017,9 +5065,28 @@ var SentlogScopeRecoveryBuild = (() => {
           "Current replica cursor is ahead of authenticated head"
         );
         const targetPending = targetAfter !== null && (targetAfter.envelope.state.outbox.length > 0 || (targetAfter.envelope.state.blockedOutbox || []).length > 0);
-        const photoReferences = inspectBatchPhotoReferences(batchDraft, after, originalsAfter, localProjectId);
-        const drawingReferences = inspectBatchDrawings(batchDraft, after);
-        const reason = replicaComparison?.reviewRequired ? "target-review-required" : targetPending ? "target-pending-order-unverified" : originalsAfter.unmatchedRows > 0 ? "original-association-unverified" : after.claimId !== null || after.pendingProjectIntents > 0 || after.ambiguousPendingIntents > 0 ? "wal-projection-unverified" : photoReferences.missingShared || photoReferences.missingOriginal || photoReferences.metadataMismatch ? "photo-reference-unverified" : drawingReferences.missingAssociation || drawingReferences.missingFile || drawingReferences.metadataMismatch ? "drawing-reference-unverified" : null;
+        const previewAfter = shadowStage ? await readRecoveryPreview() : null;
+        check();
+        let shadowCovered = false;
+        if (shadowStage) {
+          need(C.equal(previewBefore, previewAfter), "RECOVERY_SHADOW_CHANGED", "Editor inputs changed during recovery evidence scan");
+          const rows = new Map(previewAfter.rowEvidence.map((row) => [row.id, row])), frozen = shadowStage.payload.rowEvidence, ids = shadowStage.payload.shadow.claims.flatMap((claim) => claim.rowIds);
+          need(
+            Array.isArray(frozen) && frozen.length === ids.length && new Set(ids).size === ids.length && frozen.every((row) => ids.includes(row.id) && C.equal(row, rows.get(row.id))),
+            "RECOVERY_SHADOW_CHANGED",
+            "Frozen editor rows differ from the retained WAL"
+          );
+          shadowCovered = after.ambiguousPendingIntents === 0 && ids.length === after.pendingProjectIntents && (after.claimId === null || shadowStage.payload.shadow.claims.some((claim) => claim.id === after.claimId));
+        }
+        const referenceState = shadowStage?.payload.shadow.state || sourceBefore.envelope.state;
+        const referenceDraft = verifiedBatches ? { request: { plan_units: [
+          ...referenceState.outbox,
+          ...(referenceState.blockedOutbox || []).map((row) => row.event)
+        ].map((source) => ({ source })) } } : batchDraft;
+        const photoReferences = inspectBatchPhotoReferences(referenceDraft, after, originalsAfter, localProjectId);
+        const drawingReferences = await inspectBatchDrawings(referenceDraft, after, referenceState.records);
+        check();
+        const reason = replicaComparison?.reviewRequired ? "target-review-required" : targetPending ? "target-pending-order-unverified" : originalsAfter.unmatchedRows > 0 ? "original-association-unverified" : !shadowCovered && (after.claimId !== null || after.pendingProjectIntents > 0 || after.ambiguousPendingIntents > 0) ? "wal-projection-unverified" : photoReferences.missingShared || photoReferences.missingOriginal || photoReferences.metadataMismatch ? "photo-reference-unverified" : drawingReferences.missingAssociation || drawingReferences.missingFile || drawingReferences.metadataMismatch ? "drawing-reference-unverified" : null;
         const exposedDraft = reason ? { kind: "isolated-recovery-batch-v1", reason, request: null, authorized: false } : batchDraft;
         const batchEvidence = experimentalBatch ? {
           kind: "isolated-disk-batch-evidence-v1",
@@ -3038,6 +5105,7 @@ var SentlogScopeRecoveryBuild = (() => {
             disk.baselineSha256,
             disk.historySha256,
             [after.pendingProjectIntents, after.ambiguousPendingIntents, after.claimId],
+            ...shadowStage ? [shadowStage.id] : [],
             photoReferences,
             drawingReferences,
             disk.targetProjection ?? null,
@@ -3069,6 +5137,7 @@ var SentlogScopeRecoveryBuild = (() => {
           serverHeadRechecked: true,
           observedAuthGeneration: generation,
           replicaComparison,
+          shadowCovered,
           atomicCrossDatabaseSnapshot: false,
           walVerified: false,
           originalFilesVerified: false,
@@ -3079,16 +5148,21 @@ var SentlogScopeRecoveryBuild = (() => {
       function inspectRecoveryBatchEvidence2(options) {
         return inspectRecoveryEvidence({ ...options, experimentalBatch: true });
       }
-      module.exports = { inspectDiskPending, inspectRecoveryEvidence, inspectRecoveryBatchEvidence: inspectRecoveryBatchEvidence2 };
+      module.exports = { inspectDiskPending, inspectRecoveryEvidence, inspectRecoveryBatchEvidence: inspectRecoveryBatchEvidence2, readRecoverySource: readExisting };
     }
   });
 
   // <stdin>
   var stdin_exports = {};
   __export(stdin_exports, {
-    inspectRecoveryBatchEvidence: () => import_iphone_scope_recovery_disk.inspectRecoveryBatchEvidence
+    inspectBatchedRecovery: () => import_iphone_scope_recovery_batches.inspectBatchedRecovery,
+    inspectRecoveryBatchEvidence: () => import_iphone_scope_recovery_disk.inspectRecoveryBatchEvidence,
+    readRecoveryBaseline: () => import_iphone_scope_recovery_baseline.readRecoveryBaseline,
+    readRecoverySource: () => import_iphone_scope_recovery_disk.readRecoverySource
   });
   var import_iphone_scope_recovery_disk = __toESM(require_iphone_scope_recovery_disk());
+  var import_iphone_scope_recovery_baseline = __toESM(require_iphone_scope_recovery_baseline());
+  var import_iphone_scope_recovery_batches = __toESM(require_iphone_scope_recovery_batches());
   return __toCommonJS(stdin_exports);
 })();
 if(typeof module==='object'&&module.exports)module.exports=Object.freeze(SentlogScopeRecoveryBuild);else (typeof window!=='undefined'?window:globalThis).SentlogScopeRecovery=Object.freeze(SentlogScopeRecoveryBuild);

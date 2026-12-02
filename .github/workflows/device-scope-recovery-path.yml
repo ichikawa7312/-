@@ -1,12 +1,15 @@
 name: Actual device scope recovery path
 
 on:
+  push:
+    branches: ['fix/iphone-mixed-bound-project-scopes-20261130']
   pull_request:
     paths:
       - 'db/device_scope_recovery_v1.sql'
       - 'sentlog/delta-sync-app-runtime.js'
       - 'sentlog/delta-sync-transport.js'
-      - 'sentlog/delta-sync-recovery-session.js'
+      - 'sentlog/delta-sync-recovery-*.js'
+      - 'sentlog/record-store.js'
       - 'sentlog/scope-recovery-evidence.js'
       - 'tools/iphone-scope-recovery-*.cjs'
       - 'tools/blob-hash-runtime/**'
@@ -41,8 +44,9 @@ jobs:
       - name: Verify durable requests and authenticated transport
         run: |
           export NODE_PATH="$RUNNER_TEMP/recovery-deps/node_modules"
-          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs
+          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs tests/delta_recovery_batches.test.cjs tests/delta_recovery_shadow.test.cjs tests/delta_recovery_shadow_ledger.test.cjs tests/delta_recovery_cutover.test.cjs tests/delta_recovery_metadata_files.test.cjs tests/delta_recovery_ui.test.cjs
       - name: Recover actual application edits through actual PostgreSQL RPCs
         run: |
           export NODE_PATH="$RUNNER_TEMP/recovery-deps/node_modules"
           node tests/delta_recovery_app_e2e.cjs
+          node tests/delta_recovery_complete_app_e2e.cjs

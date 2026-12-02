@@ -4,9 +4,12 @@
 'use strict';
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
+const M=require('../sentlog/delta-sync-metadata.js');
 const {createHash}=require('node:crypto');
 const {inspectPending,inspectBatchDraft}=require('./iphone-scope-recovery-plan.cjs');
-const {inspectRetainedWal,inspectOriginalStore}=require('./iphone-scope-recovery-wal.cjs');
+const {inspectBatchedRecovery}=require('./iphone-scope-recovery-batches.cjs');
+const {readRecoveryBaseline}=require('./iphone-scope-recovery-baseline.cjs');
+const {inspectRetainedWalSnapshot,inspectOriginalStore}=require('./iphone-scope-recovery-wal.cjs');
 const DB='sentlog-delta-v1',STORE='replicas';
 const keys=['ownerId','projectId','deviceId'];
 const baselineKeys=['baselineId','ownerId','projectId','clientProjectId','snapshotRevision','snapshotSha256','manifestSha256','metadataManifestSha256'];
@@ -86,7 +89,36 @@ async function readExisting(factory,scope,{allowAbsent=false}={}){
     return {envelope,sha256:hash(encoded)};
   }finally{db.close();}
 }
-async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null,targetState=null,experimentalBatch=false}={}){
+// Include every drawing retained in either durable replica, including deleted
+// metadata revisions and baseline-only drawings. This is only a conservative
+// file selection: unknown metadata disables exclusion instead of guessing.
+function recoveryDrawingIds(...envelopes){
+  const ids=new Set(),add=id=>{need(valid(id),'RECOVERY_DISK_PROVENANCE','Invalid retained drawing reference');
+    ids.add(id);need(ids.size<=20000,'RECOVERY_LIMIT','Drawing selection exceeds inspection budget');};
+  for(const envelope of envelopes){
+    if(!envelope)continue;
+    const baselineIds=envelope.provenance.baseline.drawingIds;
+    if(baselineIds!==undefined){
+      need(Array.isArray(baselineIds),'RECOVERY_DISK_PROVENANCE','Invalid baseline drawing references');
+      for(const id of baselineIds)add(id);
+    }
+    for(const [key,record] of Object.entries(envelope.state.records)){
+      const [drawingId]=JSON.parse(key);
+      if(drawingId!=='@sentlog:metadata:v1'){add(drawingId);continue;}
+      const revisions=record.collab.fields.metaIdentity?.revisions;
+      if(!Array.isArray(revisions)||!revisions.length)return null;
+      for(const revision of revisions){
+        const identity=revision.value;
+        if(revision.unset||identity?.version!==1||!['drawing','project'].includes(identity.kind)||
+          identity.localProjectId!==envelope.provenance.baseline.clientProjectId)return null;
+        if(identity.kind==='drawing'){if(!valid(identity.drawingId))return null;add(identity.drawingId);}
+      }
+    }
+  }
+  return [...ids].sort();
+}
+async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,transport,currentScope,signal,targetCursor=null,targetState=null,experimentalBatch=false,
+  verifiedBatches,shadowStage}={}){
   need(same(scope,currentScope?.())&&!signal?.aborted,'RECOVERY_SCOPE_CHANGED','Current account or registration changed');
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]])),current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&old.projectId===current.projectId&&old.deviceId!==current.deviceId&&valid(localProjectId),
@@ -94,14 +126,31 @@ async function inspectDiskPending({indexedDB,oldScope,scope,localProjectId,trans
   const first=await readExisting(indexedDB,old),b=first.envelope.provenance.baseline;
   need(b.clientProjectId===localProjectId,'RECOVERY_DISK_PROVENANCE','Local project does not match old replica provenance');
   const readOnlyTransport={getScope:()=>transport.getScope(),list:(...args)=>transport.list(...args),
+    ...(verifiedBatches?{lookupRecoveryReceipt:(...args)=>transport.lookupRecoveryReceipt(...args)}:{}),
     async inspect(options){
       const mode=await transport.inspect(options);
       need(baselineKeys.every(k=>mode?.baseline?.[k]===b[k]),'RECOVERY_DISK_PROVENANCE','Server baseline differs from old installation proof');
       return mode;
     }};
-  const planner=experimentalBatch?inspectBatchDraft:inspectPending;
-  const receipt=await planner({oldState:first.envelope.state,scope:current,baselineId:b.baselineId,
-    transport:readOnlyTransport,currentScope,signal,targetCursor,targetState});
+  let sourceState=first.envelope.state;
+  if(shadowStage){
+    need(shadowStage.id===hash(canon(shadowStage.payload))&&shadowStage.payload?.sourceEnvelopeSha256===first.sha256&&
+      same(shadowStage.payload.oldScope,old)&&same(shadowStage.payload.scope,current)&&
+      shadowStage.payload.baselineId===b.baselineId&&shadowStage.payload.localProjectId===localProjectId,
+      'RECOVERY_SHADOW_SOURCE','Frozen input projection does not match the original replica');
+    sourceState=shadowStage.payload.shadow.state;D.validateState(sourceState,old,true);verifyPendingCoverage(sourceState);
+    need(shadowStage.payload.shadow.shadowSha256===hash(canon(sourceState)),
+      'RECOVERY_SHADOW_SOURCE','Frozen input projection changed');
+  }
+  if(verifiedBatches&&!targetState){
+    const base=await readRecoveryBaseline({transport,scope:current,currentScope,signal,
+      sharedMetadata:Object.prototype.hasOwnProperty.call(first.envelope.state.records,D.keyOf(M.namespace,'project'))});
+    need(baselineKeys.every(k=>base.baseline[k]===b[k]),'RECOVERY_DISK_PROVENANCE','Fetched baseline differs from source proof');
+    targetState=base.state;targetCursor=0;
+  }
+  const planner=verifiedBatches?inspectBatchedRecovery:experimentalBatch?inspectBatchDraft:inspectPending;
+  const receipt=await planner({oldState:sourceState,scope:current,baselineId:b.baselineId,
+    transport:readOnlyTransport,currentScope,signal,targetCursor,targetState,...(verifiedBatches?{verifiedBatches}:{})});
   const second=await readExisting(indexedDB,old);
   need(first.envelope.revision===second.envelope.revision&&first.sha256===second.sha256,
     'RECOVERY_DISK_CHANGED','Durable replica changed during receipt inspection; preserve it and retry');
@@ -175,15 +224,43 @@ function inspectBatchPhotoReferences(draft,wal,originals,localProjectId){
 }
 // Check actual editor drawing associations and retained background bytes.
 // This is not a certificate that an unversioned PDF/DXF is the original.
-function inspectBatchDrawings(draft,wal){
-  const required=new Set();
-  for(const {source} of draft?.request?.plan_units||[])
-    for(const event of D.eventsOf(source))required.add(event.drawingId);
+async function inspectBatchDrawings(draft,wal,records={}){
+  const required=new Set(),documents=new Map(),metadataRows=[];
+  async function document(record){
+    if(documents.has(record.id))return documents.get(record.id);
+    const doc=await M.materializeDocument(record);
+    need(doc.identity.localProjectId===wal.localProjectId,'RECOVERY_EVIDENCE_METADATA',
+      'Retained metadata belongs to another local project');
+    documents.set(record.id,doc);metadataRows.push([record.id,doc.identity,hash(canon(record))]);return doc;
+  }
+  for(const {source} of draft?.request?.plan_units||[]){
+    for(const event of D.eventsOf(source)){
+      if(event.drawingId!==M.namespace){required.add(event.drawingId);continue;}
+      // Patch events normally omit unchanged identity fields. Resolve them
+      // from the complete validated source graph, never from a guessed ID.
+      const record=records[D.keyOf(M.namespace,event.recordId)]||(event.kind==='create'?event.record:null);
+      need(record&&C.equal(C.upgrade(record).collab,D.combine(record,event).collab),
+        'RECOVERY_EVIDENCE_METADATA','Metadata event is not covered by its durable document');
+      const doc=await document(record);
+      if(doc.kind==='drawing')required.add(doc.identity.drawingId);
+    }
+  }
   const entries=wal.drawingMetadata,files=new Map((wal.drawingFileInventory||[]).map(x=>[x.key,x]));
   const byId=new Map((entries||[]).map(x=>[x.id,x]));
-  let missingAssociation=0,missingFile=0,metadataMismatch=0;const rows=[];
+  const owners=new Map(wal.fileSelection?.owners||[]);
+  let missingAssociation=0,missingFile=0,metadataMismatch=0,retainedAssociations=0;const rows=[];
   for(const id of [...required].sort()){
-    const entry=byId.get(id),state=entry?.state,meta=entry?.meta;
+    const documentId=await M.drawingRecordId(id),sourceRecord=records[D.keyOf(M.namespace,documentId)];
+    const doc=documents.get(documentId)||(sourceRecord?await document(sourceRecord):null);
+    let entry=byId.get(id),retained=false;
+    // A deleted drawing may survive only in its immutable metadata history.
+    // Require an unambiguous local owner and a completed deletion; missing
+    // live drawings or an ambiguous/foreign workspace remain blocked.
+    if(!entry&&Array.isArray(entries)&&wal.fileSelection?.scoped&&doc?.deleted&&!doc.pendingDelete&&
+      (!owners.has(id)||owners.get(id)===wal.localProjectId)){
+      entry={state:doc.state,meta:doc.meta};retained=true;retainedAssociations++;
+    }
+    const state=entry?.state,meta=entry?.meta;
     const copy=files.get('background:'+id);
     const associated=!!state&&!!meta;
     const backed=associated&&!!(state.sourceType||state.fileName||meta.sourceType||meta.fileName);
@@ -192,7 +269,16 @@ function inspectBatchDrawings(draft,wal){
     if(associated){
       mismatch=!!((state.sourceType&&meta.sourceType&&state.sourceType!==meta.sourceType)||
         (state.fileName&&meta.fileName&&state.fileName!==meta.fileName));
-      const replacements=state.pageReplacements;
+      if(doc){
+        const fileFields=new Set(['sourceType','fileName','pageReplacements']);
+        mismatch=mismatch||doc.conflicts.some(conflict=>!conflict.path?.length||
+          (['state','meta'].includes(conflict.path[0])&&(conflict.path.length===1||fileFields.has(conflict.path[1]))));
+        for(const [actual,expected] of [[state,doc.state],[meta,doc.meta]])
+          for(const field of ['sourceType','fileName'])
+            if(!C.equal(actual?.[field]||null,expected?.[field]||null))mismatch=true;
+        if(!C.equal(state.pageReplacements??null,doc.state?.pageReplacements??null))mismatch=true;
+      }
+      const replacements=state.pageReplacements??null;
       if(replacements!==null){
         if(!replacements||typeof replacements!=='object'||Array.isArray(replacements))mismatch=true;
         else{
@@ -208,16 +294,17 @@ function inspectBatchDrawings(draft,wal){
       }
     }
     if(!associated)missingAssociation++;if(absent)missingFile++;if(mismatch)metadataMismatch++;
-    rows.push([id,associated,backed,absent,mismatch,copy?.size??null,copy?.sha256??null]);
+    rows.push([id,associated,backed,absent,mismatch,copy?.size??null,copy?.sha256??null,retained]);
   }
-  return {requiredDrawings:required.size,missingAssociation,missingFile,metadataMismatch,
-    sha256:hash(canon(rows)),coverageVerified:false};
+  return {requiredDrawings:required.size,metadataDocuments:documents.size,retainedAssociations,missingAssociation,missingFile,metadataMismatch,
+    sha256:hash(canon([rows,metadataRows.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0)])),coverageVerified:false};
 }
-// Read-only cross-store evidence bracket. Each individual scanner checks
-// its own stable snapshot; this coordinator detects intervening committed
+// Read-only cross-store evidence bracket. Each scanner captures one coherent
+// read transaction before and after receipt inspection, detecting committed
 // edits across the receipt scan as well. It is NOT a cross-DB lock or
 // completeness proof, and must never authorize replay or an ACK.
-async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,authGeneration,signal,experimentalBatch=false}={}){
+async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,baselineId,transport,currentScope,authGeneration,signal,experimentalBatch=false,
+  verifiedBatches,shadowStage,readRecoveryPreview}={}){
   const old=Object.fromEntries(keys.map(k=>[k,oldScope?.[k]]));
   const current=Object.fromEntries(keys.map(k=>[k,scope?.[k]]));
   need(keys.every(k=>valid(old[k])&&valid(current[k]))&&old.ownerId===current.ownerId&&
@@ -238,18 +325,26 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     'RECOVERY_SCOPE_CHANGED','Recovery registration changed');
   const options={indexedDB,oldScope:old,scope:current,localProjectId,baselineId,transport,currentScope:guardedScope,signal};
   check();
+  const previewBefore=shadowStage?await readRecoveryPreview?.():null;check();
+  if(shadowStage)need(previewBefore?.kind==='sentlog-recovery-claims-preview'&&
+    previewBefore.bindingId===shadowStage.payload.bindingId,'RECOVERY_SHADOW_PREVIEW','Current WAL preview is required');
   // Observe existing new-registration work, never initialize or replace it.
-  const originalsBefore=await inspectOriginalStore(options);check();
+  const sourceBefore=await readExisting(indexedDB,old);check();
   const targetBefore=await readExisting(indexedDB,current,{allowAbsent:true});check();
-  const before=await inspectRetainedWal(options);check();
+  options.relevantDrawingIds=recoveryDrawingIds(sourceBefore.envelope,targetBefore?.envelope);check();
+  const before=await inspectRetainedWalSnapshot(options);check();
+  const originalsBefore=await inspectOriginalStore({...options,fileSelection:before.fileSelection});check();
   const inspected=await inspectDiskPending({...options,targetCursor:targetBefore?.envelope.state.cursor??null,
-    targetState:experimentalBatch?targetBefore?.envelope.state??null:null,experimentalBatch});check();
+    targetState:experimentalBatch?targetBefore?.envelope.state??null:null,experimentalBatch,verifiedBatches,shadowStage});check();
   // Never expose the raw draft through the evidence report before all brackets pass.
   const {batchDraft,...disk}=inspected;
   need(disk.baselineId===baselineId,'RECOVERY_EVIDENCE_BASELINE','WAL and replica baseline differ');
-  const after=await inspectRetainedWal(options);check();
+  need(sourceBefore.envelope.revision===disk.oldReplicaRevision&&sourceBefore.sha256===disk.oldReplicaSha256,
+    'RECOVERY_EVIDENCE_CHANGED','Source replica changed after drawing selection');
+  const after=await inspectRetainedWalSnapshot(options);check();
   need(before.sha256===after.sha256,'RECOVERY_EVIDENCE_CHANGED','WAL, control or original-file rows changed during replica receipt scan');
-  const originalsAfter=await inspectOriginalStore(options);check();
+  after.repeatedSnapshotCompared=true;
+  const originalsAfter=await inspectOriginalStore({...options,fileSelection:after.fileSelection});check();
   need(originalsBefore.present===originalsAfter.present&&originalsBefore.sha256===originalsAfter.sha256,
     'RECOVERY_EVIDENCE_ORIGINAL_CHANGED','Camera-original database changed during inspection; retain all bytes');
   // Server changes during the long file scan invalidate earlier observations.
@@ -270,11 +365,26 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     'RECOVERY_EVIDENCE_TARGET_HEAD','Current replica cursor is ahead of authenticated head');
   const targetPending=targetAfter!==null&&(targetAfter.envelope.state.outbox.length>0||
     (targetAfter.envelope.state.blockedOutbox||[]).length>0);
-  const photoReferences=inspectBatchPhotoReferences(batchDraft,after,originalsAfter,localProjectId);
-  const drawingReferences=inspectBatchDrawings(batchDraft,after);
+  const previewAfter=shadowStage?await readRecoveryPreview():null;check();
+  let shadowCovered=false;
+  if(shadowStage){
+    need(C.equal(previewBefore,previewAfter),'RECOVERY_SHADOW_CHANGED','Editor inputs changed during recovery evidence scan');
+    const rows=new Map(previewAfter.rowEvidence.map(row=>[row.id,row])),frozen=shadowStage.payload.rowEvidence,
+      ids=shadowStage.payload.shadow.claims.flatMap(claim=>claim.rowIds);
+    need(Array.isArray(frozen)&&frozen.length===ids.length&&new Set(ids).size===ids.length&&
+      frozen.every(row=>ids.includes(row.id)&&C.equal(row,rows.get(row.id))),
+      'RECOVERY_SHADOW_CHANGED','Frozen editor rows differ from the retained WAL');
+    shadowCovered=after.ambiguousPendingIntents===0&&ids.length===after.pendingProjectIntents&&
+      (after.claimId===null||shadowStage.payload.shadow.claims.some(claim=>claim.id===after.claimId));
+  }
+  const referenceState=shadowStage?.payload.shadow.state||sourceBefore.envelope.state;
+  const referenceDraft=verifiedBatches?{request:{plan_units:[...referenceState.outbox,
+    ...(referenceState.blockedOutbox||[]).map(row=>row.event)].map(source=>({source}))}}:batchDraft;
+  const photoReferences=inspectBatchPhotoReferences(referenceDraft,after,originalsAfter,localProjectId);
+  const drawingReferences=await inspectBatchDrawings(referenceDraft,after,referenceState.records);check();
   const reason=replicaComparison?.reviewRequired?'target-review-required':targetPending?'target-pending-order-unverified':
     originalsAfter.unmatchedRows>0?'original-association-unverified':
-    after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0?'wal-projection-unverified':
+    !shadowCovered&&(after.claimId!==null||after.pendingProjectIntents>0||after.ambiguousPendingIntents>0)?'wal-projection-unverified':
     photoReferences.missingShared||photoReferences.missingOriginal||photoReferences.metadataMismatch?'photo-reference-unverified':
     drawingReferences.missingAssociation||drawingReferences.missingFile||drawingReferences.metadataMismatch?'drawing-reference-unverified':null;
   const exposedDraft=reason?{kind:'isolated-recovery-batch-v1',reason,request:null,authorized:false}:batchDraft;
@@ -284,7 +394,7 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     kind:'isolated-disk-batch-evidence-v1',authorized:false,
     observationSha256:hash(canon([old,current,baselineId,localProjectId,generation,disk.oldReplicaSha256,
       targetAfter?.sha256??null,after.sha256,originalsAfter.sha256,disk.headSeq,disk.baselineSha256,disk.historySha256,
-      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],photoReferences,drawingReferences,disk.targetProjection??null,exposedDraft])),
+      [after.pendingProjectIntents,after.ambiguousPendingIntents,after.claimId],...(shadowStage?[shadowStage.id]:[]),photoReferences,drawingReferences,disk.targetProjection??null,exposedDraft])),
     draft:exposedDraft
   }:null;
   return {kind:'isolated-recovery-evidence',version:1,baselineId,localProjectId,
@@ -293,10 +403,10 @@ async function inspectRecoveryEvidence({indexedDB,oldScope,scope,localProjectId,
     targetReplica:targetAfter===null?{present:false}:{present:true,revision:targetAfter.envelope.revision,
       sha256:targetAfter.sha256,pendingUnits:targetAfter.envelope.state.outbox.length,
       blockedUnits:(targetAfter.envelope.state.blockedOutbox||[]).length},
-    serverHeadRechecked:true,observedAuthGeneration:generation,replicaComparison,
+    serverHeadRechecked:true,observedAuthGeneration:generation,replicaComparison,shadowCovered,
     atomicCrossDatabaseSnapshot:false,walVerified:false,originalFilesVerified:false,
     deviceOwnershipVerified:false,readyForReplay:false};
 }
 // Only the isolated test harness asks for a draft derived from durable rows.
 function inspectRecoveryBatchEvidence(options){return inspectRecoveryEvidence({...options,experimentalBatch:true});}
-module.exports={inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence};
+module.exports={inspectDiskPending,inspectRecoveryEvidence,inspectRecoveryBatchEvidence,readRecoverySource:readExisting};

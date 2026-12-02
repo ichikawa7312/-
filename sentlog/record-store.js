@@ -323,7 +323,7 @@
   }
   function retentionAuthority(controls,workspace){
     const bound=new Map(controls.filter(x=>x?.kind==='binding').map(x=>[x.localProjectId,x])),
-      claimed=new Set(controls.filter(x=>x?.kind==='claim').flatMap(x=>x.rowIds)),owners=new Map();
+      claimed=new Set(controls.filter(x=>x?.kind==='claim'||x?.kind==='binding-recovery').flatMap(x=>x.rowIds||[])),owners=new Map();
     for(const project of workspaceOf(workspace).projects)for(const drawing of project.drawings||[]){
       if(!owners.has(drawing.id))owners.set(drawing.id,new Set());owners.get(drawing.id).add(project.id);
     }
@@ -540,12 +540,16 @@
   const sameScope=(a,b)=>a&&b&&scopeKeys.every(k=>a[k]===b[k]);
   const cutoffFileKey=(bindingId,index)=>'cutoff-file:'+JSON.stringify([bindingId,index]);
   function checkedCutoffFile(binding,file,index,rows=cutoffFiles){
-    const id=cutoffFileKey(binding.id,index),row=rows.get(id);
+    const retained=binding.recoverySource?.cutoffReferences?.[index],origin=retained||{bindingId:binding.id,scope:binding.scope,index};
+    if(retained&&(binding.recoverySource?.version!==1||binding.recoverySource?.kind!=='sentlog-scope-recovery-source'||
+      typeof binding.recoverySource.archiveKey!=='string'||retained.key!==file.key||retained.valueRef!==file.valueRef))
+      throw journalError('JOURNAL_CUTOFF_REF','復旧前の保護ファイルの参照を確認できません');
+    const id=cutoffFileKey(origin.bindingId,origin.index),row=rows.get(id);
     if(file.valueRef!==id||!row||row.version!==1||row.kind!=='cutoff-file'||row.id!==id||
-      row.bindingId!==binding.id||row.localProjectId!==binding.localProjectId||!sameScope(row.scope,binding.scope)||
+      row.bindingId!==origin.bindingId||row.localProjectId!==binding.localProjectId||!sameScope(row.scope,origin.scope)||
       row.key!==file.key||!Number.isSafeInteger(row.revision)||row.revision<1||
       !(row.value instanceof Blob||row.value===null&&row.archiveRelease?.kind==='sentlog-archived-copy'&&
-        sameScope(row.archiveRelease.scope,binding.scope)&&row.archiveRelease.localProjectId===binding.localProjectId&&row.archiveRelease.file?.key===file.key))
+        sameScope(row.archiveRelease.scope,origin.scope)&&row.archiveRelease.localProjectId===binding.localProjectId&&row.archiveRelease.file?.key===file.key))
       throw journalError('JOURNAL_CUTOFF_REF','保護した移行前ファイルの参照を確認できません。元の記録を保持しています');
     return row;
   }
@@ -615,7 +619,7 @@
         bindingState(binding);
         for(const [index,file]of (binding.cutoff.files||[]).entries()){
           if(!Object.prototype.hasOwnProperty.call(file,'valueRef'))continue;
-          const id=cutoffFileKey(binding.id,index);
+          const id=file.valueRef;
           control.get(id).onsuccess=event=>files.set(id,event.target.result);
         }
       }catch(error){tx.sentlogJournalError=error;tx.abort();}
@@ -765,6 +769,8 @@
       if(!item){result.onsuccess?.({target:result});return;}
       const row=item.value;
       if(row?.kind==='claim')result.result.push({version:row.version,kind:row.kind,id:row.id,scope:row.scope,
+        localProjectId:row.localProjectId,rowIds:row.rowIds,fileReferences:row.fileReferences});
+      else if(row?.kind==='binding-recovery')result.result.push({version:row.version,kind:row.kind,id:row.id,scope:row.scope,
         localProjectId:row.localProjectId,rowIds:row.rowIds,fileReferences:row.fileReferences});
       else if(row?.kind==='binding'&&mode!=='claims'){
         const summary={version:row.version,kind:row.kind,id:row.id,scope:row.scope,localProjectId:row.localProjectId,
@@ -967,10 +973,10 @@
       }else item.continue();
     }catch(error){tx.sentlogJournalError=error;tx.abort();}};
   }
-  function collectClaimJournal(tx,localProjectId,scope,callback){
+  function collectClaimJournal(tx,localProjectId,scope,callback,options={}){
     collectProjectRecords(tx,localProjectId,[WS],initial=>{
       const binding=bindingIn(initial,localProjectId,scope);
-      if(binding.phase!=='active'||initial.controls.some(row=>row?.kind==='claim'&&row.localProjectId===localProjectId)){
+      if(binding.phase!=='active'||!options.recovery&&initial.controls.some(row=>row?.kind==='claim'&&row.localProjectId===localProjectId)){
         initial.rows=[];callback(initial);return;
       }
       const rows=[];
@@ -980,7 +986,7 @@
         rows.push({id:row.id,seq:row.seq,at:row.at,projectIds:row.projectIds,drawingIds:row.drawingIds,
           changes:row.changes,contexts:row.contexts,files:(row.files||[]).map(file=>({key:file.key})),archiveRestore:row.archiveRestore});
       },()=>{
-        if(!rows.length){initial.rows=[];callback(initial);return;}
+        if(!rows.length&&!options.recovery){initial.rows=[];callback(initial);return;}
         const restored=rows.find(row=>row.archiveRestore?.localProjectId===localProjectId);
         let afterWorkspace=initial.raw.get(WS),beforeWorkspace;
         if(restored)for(let index=rows.length-1;index>=0;index--)if(rows[index].seq>restored.seq)
@@ -997,6 +1003,34 @@
         collectProjectRecords(tx,localProjectId,[WS,...drawingKeys],data=>{data.rows=rows;callback(data);});
       });
     });
+  }
+  // The ordinary writer and recovery previews deliberately share this parser.
+  // A preview must never reserve/ack a claim or regroup an already sent prefix.
+  function buildJournalClaim(data,binding,scope,localProjectId,{afterSeq=binding.ackedSeq,throughSeq,id,createdAt,
+    replayBaseline=binding.replayBaseline||null,metadataRecords=binding.metadataRecords}={}){
+    const allRows=data.rows.filter(x=>x.seq>afterSeq).sort((a,b)=>a.seq-b.seq);
+    const restored=allRows.find(row=>row.archiveRestore?.localProjectId===localProjectId);
+    const end=Math.min(restored?.seq??Infinity,throughSeq??Infinity),rows=allRows.filter(row=>row.seq<=end);
+    if(!rows.length)return null;
+    const afterRaw=new Map(data.raw);for(const row of [...allRows].reverse())if(row.seq>end)for(const change of row.changes)
+      if(change.before===null)afterRaw.delete(change.key);else afterRaw.set(change.key,change.before);
+    const beforeRaw=new Map(afterRaw);for(const row of [...rows].reverse())for(const change of row.changes)
+      if(change.before===null)beforeRaw.delete(change.key);else beforeRaw.set(change.key,change.before);
+    const before=projectSnapshot(beforeRaw,localProjectId,binding.cutoff.snapshot),after=projectSnapshot(afterRaw,localProjectId,before);
+    const owned=new Set([...before.project.drawings,...after.project.drawings].map(x=>x.id));
+    const relevant=rows.filter(row=>row.projectIds.includes(localProjectId)||row.drawingIds.some(drawing=>owned.has(drawing)));
+    if(!relevant.length)return null;
+    const contexts=relevant.flatMap(row=>row.contexts||[]),operations=contexts.map(x=>x.operation);
+    const operation=operations.includes('restore')?'restore':operations.includes('move')?'move':operations.includes('delete')?'delete':'edit';
+    const expectedRaw=throughSeq===undefined?data.raw:afterRaw;
+    const expectedRecords=[...new Set([WS,...before.project.drawings.map(d=>DRAW+d.id),...after.project.drawings.map(d=>DRAW+d.id)])].map(key=>[key,expectedRaw.get(key)??null]);
+    return {version:1,kind:'claim',id,scope:copy(scope),localProjectId,
+      throughSeq:rows[rows.length-1].seq,rowIds:relevant.map(x=>x.id),before,after,expectedRecords,operation,
+      actor:copy(binding.actor),at:relevant[relevant.length-1].at,metadataRecords:copy(metadataRecords),
+      replayBaseline:copy(replayBaseline),contexts,
+      fileReferences:relevant.flatMap(row=>(row.files||[]).map((file,index)=>({rowId:row.id,seq:row.seq,index,key:file.key}))),
+      createdAt:createdAt??relevant[relevant.length-1].at,
+      ...(restored?{archiveRestore:copy(restored.archiveRestore)}:{})};
   }
   function collectProjectFiles(tx,drawingIds,callback){
     const store=tx.objectStore(STORE),ids=[...drawingIds];
@@ -1040,6 +1074,215 @@
     if(!binding||!sameScope(binding.scope,scope))throw journalError('JOURNAL_SCOPE','案件の共有先が変わっています');return binding;
   }
   const replayProofs=new WeakMap();
+  const recoveryPreviews=new WeakMap(),recoveryHandovers=new WeakMap();
+  function recoveryCheck(validate,signal){
+    window.SentlogRecords.assertSafe();
+    if(signal?.aborted)throw journalError('JOURNAL_RECOVERY_CANCELLED','端末の接続切替を中止しました。元の記録は保持しています');
+    if(typeof validate!=='function'||validate()!==true)throw journalError('JOURNAL_RECOVERY_CHANGED','確認中に共有先が変わりました。元の記録を保持しています');
+    if(pending.size||inFlight||flight||fileTasks.size||exclusive||operation)
+      throw journalError('JOURNAL_RECOVERY_BUSY','入力と写真の保存が完了してから端末の接続を切り替えます');
+  }
+  async function previewRecoveryClaims({scope:inputScope,localProjectId,afterSeq,replayBaseline,metadataRecords,validate,signal}={}){
+    assertReady();const scope=checkedScope(inputScope);
+    if(typeof localProjectId!=='string'||!localProjectId||afterSeq!==undefined&&(!Number.isSafeInteger(afterSeq)||afterSeq<0))
+      throw journalError('JOURNAL_RECOVERY_PREVIEW','復旧する入力の保存順序を確認できません');
+    await settled();recoveryCheck(validate,signal);
+    const tx=transaction('readonly'),done=complete(tx);let data,clock=0;
+    tx.objectStore(CONTROL).get('clock').onsuccess=e=>{clock=e.target.result??0;};
+    collectClaimJournal(tx,localProjectId,scope,value=>{data=value;},{recovery:true});
+    await done;recoveryCheck(validate,signal);
+    const binding=bindingIn(data,localProjectId,scope);bindingState(binding);
+    if(binding.phase!=='active'||Number(data.meta?.revision)!==revision||!Number.isSafeInteger(clock)||clock<0||
+      afterSeq!==undefined&&(afterSeq<binding.ackedSeq||afterSeq>clock))
+      throw journalError('JOURNAL_RECOVERY_CHANGED','保存内容が変わりました。復旧する入力を再確認します');
+    const existing=data.controls.find(row=>row?.kind==='claim'&&row.localProjectId===localProjectId),claims=[];
+    if(existing&&!sameScope(existing.scope,scope))throw journalError('JOURNAL_SCOPE','処理中の共有先が一致しません');
+    const start=afterSeq??binding.ackedSeq;
+    if(existing&&start<existing.throughSeq){
+      if(start!==binding.ackedSeq)throw journalError('JOURNAL_RECOVERY_PREFIX','保存済みの入力の途中から復旧できません');
+      // Preserve the exact original identity. A following preview can start at
+      // this claim's throughSeq after its shadow has been durably frozen.
+      claims.push(copy(existing));
+    }else{
+      const draft=buildJournalClaim(data,binding,scope,localProjectId,{afterSeq:start,
+        ...(replayBaseline!==undefined?{replayBaseline}:{}),...(metadataRecords!==undefined?{metadataRecords}:{})});
+      if(draft){draft.id='claim:recovery:'+await recordBlobHash(new Blob([JSON.stringify(draft)]));claims.push(draft);}
+    }
+    const snapshot=projectSnapshot(data.raw,localProjectId,binding.cutoff.snapshot);
+    const rowEvidence=[];
+    for(const row of data.rows)rowEvidence.push({id:row.id,seq:row.seq,sha256:await recordBlobHash(new Blob([JSON.stringify(row)]))});
+    recoveryCheck(validate,signal);
+    if(Number(data.meta?.revision)!==revision)throw journalError('JOURNAL_RECOVERY_CHANGED','入力の照合中に記録が変わりました');
+    const result={version:1,kind:'sentlog-recovery-claims-preview',scope:copy(scope),localProjectId,bindingId:binding.id,
+      sourceRevision:revision,clock,afterSeq:start,claims,rowIds:claims.flatMap(claim=>claim.rowIds),
+      rowEvidence,throughSeq:claims.length?claims[claims.length-1].throughSeq:start,snapshot};
+    recoveryPreviews.set(result,{data:copy({...data,raw:[...data.raw]}),clock,bindingText:archiveReleaseText(binding),
+      claimText:archiveReleaseText(existing),revision,validate,signal,result:copy(result)});
+    return result;
+  }
+  async function prepareRecoveryHandover({preview,claims=[],targetScope:inputTarget,actor,normalizedAfter,
+    targetState,targetStore,baseline,proof,validate,signal}={}){
+    assertReady();const saved=recoveryPreviews.get(preview),targetScope=checkedScope(inputTarget);
+    if(!saved||archiveReleaseText(preview)!==archiveReleaseText(saved.result)||!Array.isArray(claims)||
+      !targetStore?.readForVerification||!window.SentlogDeltaSyncCore||!normalizedAfter||
+      !actor||actor.deviceId!==targetScope.deviceId||typeof actor.deviceName!=='string')
+      throw journalError('JOURNAL_RECOVERY_PROOF','保存済み入力と切替先の照合が必要です');
+    const frozen=copy(claims),data={...copy(saved.data),raw:new Map(saved.data.raw)},scope=preview.scope,
+      binding=bindingIn(data,preview.localProjectId,scope),D=window.SentlogDeltaSyncCore;
+    if(scope.ownerId!==targetScope.ownerId||scope.projectId!==targetScope.projectId||scope.deviceId===targetScope.deviceId||
+      baseline?.baselineId!==binding.baselineId||baseline.ownerId!==scope.ownerId||baseline.projectId!==scope.projectId||
+      baseline.clientProjectId!==preview.localProjectId||baseline.state!=='active'||baseline.deltaEnabled!==true||
+      proof?.kind!=='authenticated-scope-recovery-cutover-v1'||!Number.isSafeInteger(proof.headSeq)||
+      !['sourceSha256','targetSha256','historySha256'].every(key=>/^[0-9a-f]{64}$/.test(proof[key]||'')))
+      throw journalError('JOURNAL_RECOVERY_PROOF','共有先で受理された履歴を照合できません');
+    await settled();recoveryCheck(validate,signal);D.validateState(targetState,targetScope,true);
+    if(targetState.cursor!==proof.headSeq||targetState.outbox.length||(targetState.blockedOutbox||[]).length||
+      archiveReleaseText(await targetStore.readForVerification())!==archiveReleaseText(targetState))
+      throw journalError('JOURNAL_RECOVERY_TARGET','切替先への保存が完了していません');
+    recoveryCheck(validate,signal);
+    const originalClaim=data.controls.find(row=>row?.kind==='claim'&&row.localProjectId===preview.localProjectId);
+    const covered=new Set(),owned=new Set(preview.snapshot.project.drawings.map(drawing=>drawing.id));let through=binding.ackedSeq;
+    for(const claim of frozen){
+      if(claim?.version!==1||claim.kind!=='claim'||!sameScope(claim.scope,scope)||claim.localProjectId!==preview.localProjectId||
+        claim.archiveRestore||!Number.isSafeInteger(claim.throughSeq)||claim.throughSeq<=through||claim.throughSeq>saved.clock||
+        !Array.isArray(claim.rowIds)||claim.rowIds.some(id=>covered.has(id)))
+        throw journalError('JOURNAL_RECOVERY_CLAIM','復旧した入力の順序または原本を確認できません');
+      if(originalClaim&&claim.id===originalClaim.id){
+        if(archiveReleaseText(claim)!==archiveReleaseText(originalClaim)||through!==binding.ackedSeq)
+          throw journalError('JOURNAL_RECOVERY_CLAIM','処理中だった入力の原本が変わりました');
+      }else{
+        const rebuilt=buildJournalClaim(data,binding,scope,preview.localProjectId,{afterSeq:through,throughSeq:claim.throughSeq,
+          replayBaseline:claim.replayBaseline,metadataRecords:claim.metadataRecords});
+        if(!rebuilt)throw journalError('JOURNAL_RECOVERY_CLAIM','復旧した入力に対応する履歴がありません');
+        rebuilt.id='claim:recovery:'+await recordBlobHash(new Blob([JSON.stringify(rebuilt)]));
+        if(archiveReleaseText(rebuilt)!==archiveReleaseText(claim))
+          throw journalError('JOURNAL_RECOVERY_CLAIM','復旧した入力と保存済み履歴が一致しません');
+      }
+      for(const id of claim.rowIds)covered.add(id);
+      for(const drawing of [...claim.before.project.drawings,...claim.after.project.drawings])owned.add(drawing.id);
+      through=claim.throughSeq;
+    }
+    if(originalClaim&&!frozen.some(claim=>claim.id===originalClaim.id))throw journalError('JOURNAL_RECOVERY_CLAIM','処理中の入力が復旧履歴に含まれていません');
+    const allOwners=new Set(workspaceOf(data.raw.get(WS)).projects.flatMap(project=>project.drawings||[]).map(drawing=>drawing.id));
+    for(const row of data.rows){
+      const relevant=row.projectIds.includes(preview.localProjectId)||row.drawingIds.some(id=>owned.has(id));
+      if(relevant&&!covered.has(row.id)||!row.projectIds.length&&row.drawingIds.some(id=>!allOwners.has(id)))
+        throw journalError('JOURNAL_RECOVERY_PENDING','まだ共有履歴に反映していない入力を保持しています');
+    }
+    // Normalized replay output comes from the exact durable target, not a caller
+    // supplied completed flag. Each visible/tombstoned source revision must be
+    // retained by that target before the binding's fresh cutoff may advance.
+    const finalSnapshot=frozen.length?normalizedAfter:preview.snapshot;
+    for(const drawing of [...(finalSnapshot.drawings||[]),...(finalSnapshot.project?.deltaMetadata?.retainedDrawings||[])])
+      for(const bucket of ['shapes','collabDeletedRecords'])for(const record of drawing.state?.[bucket]||[]){
+        const key=D.keyOf(drawing.meta.id,record.id),target=targetState.records[key];
+        if(!target)throw journalError('JOURNAL_RECOVERY_TARGET','切替先に元の記録がありません');
+        D.diffRecord(record,target,{eventId:'recovery-cutover-proof',drawingId:drawing.meta.id,projectId:scope.projectId,deviceId:scope.deviceId});
+      }
+    recoveryCheck(validate,signal);
+    const cutoverId=await recordBlobHash(new Blob([JSON.stringify({bindingId:binding.id,targetScope,proof,through,
+      claimIds:frozen.map(claim=>claim.id)})]));recoveryCheck(validate,signal);
+    const ticket=Object.freeze({version:1,kind:'sentlog-recovery-handover-ticket',id:cutoverId});
+    recoveryHandovers.set(ticket,{saved,preview:copy(preview),claims:frozen,targetScope,actor:copy(actor),
+      normalizedAfter:copy(normalizedAfter),targetState:copy(targetState),targetStore,baseline:copy(baseline),proof:copy(proof),
+      through,owned,validate,signal,id:cutoverId,status:'prepared'});return ticket;
+  }
+  async function commitRecoveryHandover(ticket){
+    const plan=recoveryHandovers.get(ticket);
+    if(!plan||plan.status!=='prepared')throw journalError('JOURNAL_RECOVERY_PROOF','切替前の保存照合が必要です');
+    await settled();recoveryCheck(plan.validate,plan.signal);
+    if(archiveReleaseText(await plan.targetStore.readForVerification())!==archiveReleaseText(plan.targetState))
+      throw journalError('JOURNAL_RECOVERY_TARGET','切替先が更新されています。元の接続を保持しました');
+    recoveryCheck(plan.validate,plan.signal);
+    let tx;
+    try{tx=connection.transaction([STORE,JOURNAL,CONTROL],'readwrite',{durability:'strict'});
+      if(tx.durability!=='strict'){tx.abort();throw journalError('JOURNAL_RECOVERY_DURABILITY','接続切替を確実に保存する機能を利用できません');}}
+    catch(error){throw error;}
+    const done=complete(tx),control=tx.objectStore(CONTROL),files=tx.objectStore(STORE),scope=plan.preview.scope,
+      localProjectId=plan.preview.localProjectId,archiveKey='recovery-binding:'+plan.id,newId='binding:recovery:'+plan.id;
+    let current,clock=0,archive,result,newRows=[],pinnedRows=[],waiting=3;
+    const finish=()=>{if(--waiting)return;try{
+      recoveryCheck(plan.validate,plan.signal);
+      const binding=bindingIn(current,localProjectId,scope),claim=current.controls.find(row=>row?.kind==='claim'&&row.localProjectId===localProjectId);
+      if(revision!==plan.saved.revision||Number(current.meta?.revision)!==plan.saved.revision||clock!==plan.saved.clock||
+        archiveReleaseText(binding)!==plan.saved.bindingText||archiveReleaseText(claim)!==plan.saved.claimText||
+        archiveReleaseText(current.rows)!==archiveReleaseText(plan.saved.data.rows)||
+        [...current.raw].some(([key,value])=>new Map(plan.saved.data.raw).get(key)!==value))
+        throw journalError('JOURNAL_RECOVERY_CHANGED','照合後に入力や接続が変わりました。元の記録を保持しました');
+      if(archive!==undefined)throw journalError('JOURNAL_RECOVERY_EXISTS','この切替の保存記録が既にあります。接続を読み直してください');
+      const references=[],cutoffFilesList=[];
+      const save=()=>{try{
+        recoveryCheck(plan.validate,plan.signal);
+        const cutoff={...copy(binding.cutoff),bindingId:newId,scope:copy(plan.targetScope),cutoffSeq:plan.through,
+          sourceRevision:revision,sourceMeta:copy(current.meta),snapshot:copy(plan.preview.snapshot),
+          rawEntries:[...current.raw],files:cutoffFilesList,metadataRecords:copy(plan.normalizedAfter.metadataRecords||{}),
+          serverRevision:plan.baseline.snapshotRevision};
+        const source={version:1,kind:'sentlog-scope-recovery-source',archiveKey,oldBindingId:binding.id,
+          oldScope:copy(scope),cutoffReferences:references,proof:copy(plan.proof)};
+        result={version:1,kind:'binding',id:newId,scope:copy(plan.targetScope),localProjectId,phase:'active',actor:copy(plan.actor),
+          cutoffSeq:plan.through,ackedSeq:plan.through,metadataRecords:copy(plan.normalizedAfter.metadataRecords||{}),
+          createdAt:Date.now(),baselineId:binding.baselineId,baselineProof:{migrationId:'scope-recovery:'+plan.id,
+            localProjectId,fingerprint:plan.proof.sourceSha256,planSha256:plan.proof.historySha256},
+          replayBaseline:{before:copy(plan.preview.snapshot),after:copy(plan.normalizedAfter)},cutoff,recoverySource:source};
+        bindingState(result);
+        const retained={version:1,kind:'binding-recovery',id:archiveKey,localProjectId,scope:copy(scope),
+          binding:copy(binding),claim:copy(claim||null),claims:copy(plan.claims),rowIds:pinnedRows.map(row=>row.id),
+          fileReferences:pinnedRows.flatMap(row=>(row.files||[]).map((file,index)=>({rowId:row.id,seq:row.seq,index,key:file.key}))),
+          rawEntries:[...current.raw],sourceRevision:revision,clock,proof:copy(plan.proof),targetBindingId:newId,
+          cutoffReferences:copy(references),sourceAckAuthorized:false,createdAt:Date.now()};
+        control.add(retained,archiveKey);
+        for(const row of newRows)control.add(row,row.id);
+        control.put(result,'binding:'+localProjectId);
+        // This is a pointer move of already archived evidence, never a source
+        // WAL acknowledgement. The original full claim remains above forever.
+        if(claim)control.delete('claim:'+localProjectId);
+      }catch(error){tx.sentlogJournalError=error;tx.abort();}};
+      collectProjectFiles(tx,plan.owned,live=>{
+        const byKey=new Map(live.map(file=>[file.key,file])),required=new Set();
+        for(const drawing of [...(plan.preview.snapshot.drawings||[]),...(plan.preview.snapshot.project.deltaMetadata?.retainedDrawings||[])]){
+          if(drawing.meta.sourceType||drawing.meta.fileName||drawing.state?.sourceType||drawing.state?.fileName)required.add('background:'+drawing.meta.id);
+          for(const bucket of ['shapes','collabDeletedRecords'])for(const record of drawing.state?.[bucket]||[])
+            for(const photo of record.photos||[])if(photo?.id)required.add('photo:'+drawing.meta.id+':'+photo.id);
+        }
+        for(const key of required)if(!byKey.has(key))throw journalError('JOURNAL_RECOVERY_FILES','参照する図面・写真の原本を確認できません。接続は変更していません');
+        let remaining=live.length;
+        if(!remaining){save();return;}
+        live.forEach((file,index)=>{control.get('file:'+file.key).onsuccess=e=>{try{
+          const generation=e.target.result??0,oldIndex=binding.cutoff.files.findIndex(old=>old.key===file.key);
+          if(oldIndex>=0&&Number.isSafeInteger(generation)&&generation<=binding.cutoffSeq){
+            const original=binding.cutoff.files[oldIndex],prior=binding.recoverySource?.cutoffReferences?.[oldIndex];
+            if(!original.valueRef)throw journalError('JOURNAL_CUTOFF_REF','移行前のファイルの保護を確認できません');
+            references[index]={...(prior||{bindingId:binding.id,index:oldIndex,scope:copy(binding.scope)}),key:file.key,valueRef:original.valueRef};
+            cutoffFilesList[index]={key:file.key,valueRef:original.valueRef};
+            control.get(original.valueRef).onsuccess=event=>{try{
+              const retained=checkedCutoffFile(binding,original,oldIndex,new Map([[original.valueRef,event.target.result]]));
+              if(!(retained.value instanceof Blob))throw journalError('JOURNAL_RECOVERY_FILES','移行前の図面・写真の原本を確認できません');
+              if(!--remaining)save();
+            }catch(error){tx.sentlogJournalError=error;tx.abort();}};
+            return;
+          }else{
+            const id=cutoffFileKey(newId,index);references[index]=null;cutoffFilesList[index]={key:file.key,valueRef:id};
+            // Native immutable Blob handles are reused; no byte read, encoding
+            // or JS-side file copy is needed. Original cutoff/WAL rows remain.
+            newRows.push({version:1,kind:'cutoff-file',id,bindingId:newId,localProjectId,scope:copy(plan.targetScope),
+              key:file.key,revision:1,value:file.value});
+          }
+          if(!--remaining)save();
+        }catch(error){tx.sentlogJournalError=error;tx.abort();}};});
+      });
+    }catch(error){tx.sentlogJournalError=error;tx.abort();}};
+    collectClaimJournal(tx,localProjectId,scope,data=>{current=data;finish();},{recovery:true});
+    control.get('clock').onsuccess=e=>{clock=e.target.result??0;finish();};
+    control.get(archiveKey).onsuccess=e=>{archive=e.target.result;waiting++;
+      const cursor=tx.objectStore(JOURNAL).openCursor();cursor.onsuccess=()=>{try{const item=cursor.result;
+        if(!item){finish();return;}const row=item.value;
+        if((row.projectIds||[]).includes(localProjectId)||(row.resolvedProjectIds||[]).includes(localProjectId)||
+          (row.drawingIds||[]).some(id=>plan.owned.has(id)))pinnedRows.push({id:row.id,seq:row.seq,files:(row.files||[]).map(file=>({key:file.key}))});
+        item.continue();}catch(error){tx.sentlogJournalError=error;tx.abort();}};finish();};
+    await done;plan.status='committed';bindings.set(localProjectId,result);for(const row of newRows)cutoffFiles.set(row.id,row);
+    await readProjectBinding(localProjectId);notify();return {bindingHandedOver:true,syncResumed:false,sourceRetained:true,
+      sourceAckAuthorized:false,archiveKey,binding:bindingState(result)};
+  }
   // A ticket is minted only after hashing immutable copy bytes. The final
   // removal uses the same records transaction as archiveAtomic: a failure
   // cannot delete the live file and leave its deletion preimage behind.
@@ -1098,6 +1341,7 @@
     await connect();const tx=transaction('readonly'),done=complete(tx);let data;
     tx.sentlogArchiveProject=localProjectId;archiveReleaseSnapshot(tx,[...catalog.keys()],result=>data=result);await done;archiveReleaseCheck(validate);
     const binding=data.binding;
+    if(binding?.recoverySource)throw journalError('JOURNAL_RECOVERY_RETAINED','端末復旧前の原本を保持しています。この案件の保護ファイルは整理できません');
     if(!binding||!sameScope(binding.scope,scope)||binding.phase!=='active'||!binding.baselineId||data.claim||Number(data.meta?.revision)!==revision)
       throw journalError('JOURNAL_ARCHIVE_CHANGED','引継ぎ済み記録と保管対象の対応が変わりました');
     const ownProject=workspaceOf(data.workspace).projects.find(p=>p.id===localProjectId),ids=new Set([
@@ -1408,6 +1652,9 @@
   }
   const deltaJournal={
     version:1,
+    previewRecoveryClaims,
+    async previewRecoveryClaim(options){const preview=await previewRecoveryClaims(options);return {...preview,claim:copy(preview.claims[0]||null),preview};},
+    prepareRecoveryHandover,commitRecoveryHandover,
     compactRedundantFiles,compactRedundantPageBackups,
     prepareArchivedRelease,
     proveArchiveRestore,validateArchiveRestore,
@@ -1686,32 +1933,8 @@
         const binding=bindingIn(data,localProjectId,scope);if(binding.phase!=='active')return;
         const existing=data.controls.find(x=>x?.kind==='claim'&&x.localProjectId===localProjectId);
         if(existing){if(!sameScope(existing.scope,scope))throw journalError('JOURNAL_SCOPE','処理中の共有先が一致しません');result=existing;return;}
-        const allRows=data.rows.filter(x=>x.seq>binding.ackedSeq).sort((a,b)=>a.seq-b.seq);
-        const restored=allRows.find(row=>row.archiveRestore?.localProjectId===localProjectId);
-        const rows=restored?allRows.filter(row=>row.seq<=restored.seq):allRows;
-        if(!rows.length)return;
-        // Hydration is a distinct replay boundary. A later editor write must
-        // be replayed normally after the archived cache has been acknowledged.
-        const afterRaw=new Map(data.raw);if(restored)for(const row of [...allRows].reverse())if(row.seq>restored.seq)for(const change of row.changes)
-          if(change.before===null)afterRaw.delete(change.key);else afterRaw.set(change.key,change.before);
-        const beforeRaw=new Map(afterRaw);for(const row of [...rows].reverse())for(const change of row.changes)
-          if(change.before===null)beforeRaw.delete(change.key);else beforeRaw.set(change.key,change.before);
-        const before=projectSnapshot(beforeRaw,localProjectId,binding.cutoff.snapshot),after=projectSnapshot(afterRaw,localProjectId,before);
-        const owned=new Set([...before.project.drawings,...after.project.drawings].map(x=>x.id));
-        const relevant=rows.filter(row=>row.projectIds.includes(localProjectId)||row.drawingIds.some(id=>owned.has(id)));
-        if(!relevant.length)return;
-        const contexts=relevant.flatMap(row=>row.contexts||[]),operations=contexts.map(x=>x.operation);
-        const operation=operations.includes('restore')?'restore':operations.includes('move')?'move':operations.includes('delete')?'delete':'edit';
-        const expectedRecords=[...new Set([WS,...before.project.drawings.map(d=>DRAW+d.id),...after.project.drawings.map(d=>DRAW+d.id)])].map(key=>[key,data.raw.get(key)??null]);
-        result={version:1,kind:'claim',id:'claim:'+crypto.randomUUID(),scope:copy(scope),localProjectId,
-          throughSeq:rows[rows.length-1].seq,rowIds:relevant.map(x=>x.id),before,after,expectedRecords,operation,
-          actor:copy(binding.actor),at:relevant[relevant.length-1].at,metadataRecords:copy(binding.metadataRecords),
-          // rowIds pin the immutable WAL bytes until this claim is verified.
-          // Copying native database-backed Blobs into another control row is
-          // unnecessary and can fail on WebKit after a camera File is saved.
-          replayBaseline:copy(binding.replayBaseline||null),contexts,
-          fileReferences:relevant.flatMap(row=>(row.files||[]).map((file,index)=>({rowId:row.id,seq:row.seq,index,key:file.key}))),createdAt:Date.now(),
-          ...(restored?{archiveRestore:copy(restored.archiveRestore)}:{})};
+        result=buildJournalClaim(data,binding,scope,localProjectId,{id:'claim:'+crypto.randomUUID(),createdAt:Date.now()});
+        if(!result)return;
         tx.objectStore(CONTROL).put(result,'claim:'+localProjectId);
       });await done;return copy(result);
     },
@@ -1782,7 +2005,7 @@
         const stop=error=>{tx.sentlogJournalError=error;try{tx.abort();}catch{}};
         const ready=()=>{if(--waiting)return;try{
           check();if(!meta||Number(meta.revision)!==revision)throw journalError('JOURNAL_STALE','別の画面で保存内容が変更されました。履歴は変更していません');
-          const claims=controls.filter(row=>row?.kind==='claim'),uncertainClaims=claims.some(row=>!Array.isArray(row.rowIds));
+          const claims=controls.filter(row=>row?.kind==='claim'||row?.kind==='binding-recovery'),uncertainClaims=claims.some(row=>!Array.isArray(row.rowIds));
           const claimed=new Set(claims.flatMap(row=>Array.isArray(row.rowIds)?row.rowIds:[]));
           const q=log.openCursor(cursor?IDBKeyRange.lowerBound(cursor,true):undefined);
           q.onsuccess=()=>{try{
@@ -2292,7 +2515,7 @@
       /^[0-9a-f]{64}$/.test(proof.replicaSha256||'');
   }
   function maintenanceClaimed(data,row,owner){
-    return data.controls.some(claim=>claim?.kind==='claim'&&(!Array.isArray(claim.rowIds)||
+    return data.controls.some(claim=>(claim?.kind==='claim'||claim?.kind==='binding-recovery')&&(!Array.isArray(claim.rowIds)||
       claim.localProjectId===owner||claim.rowIds.includes(row?.id)||
       (claim.fileReferences||[]).some(ref=>ref.rowId===row?.id||ref.seq===row?.seq)));
   }

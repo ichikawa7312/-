@@ -143,8 +143,9 @@ jobs:
           node tests/delta_legacy_unicode_pglite.cjs
           node tests/delta_checkpoint_pglite.cjs
           node tests/delta_app_backend.test.cjs
-          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs
+          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs tests/delta_recovery_batches.test.cjs tests/delta_recovery_shadow.test.cjs tests/delta_recovery_shadow_ledger.test.cjs tests/delta_recovery_cutover.test.cjs tests/delta_recovery_metadata_files.test.cjs tests/delta_recovery_ui.test.cjs
           node tests/delta_recovery_app_e2e.cjs
+          node tests/delta_recovery_complete_app_e2e.cjs
           node tests/delta_release_pglite.cjs
           node tests/delta_receipt_cache_pglite.cjs
           node tests/delta_activation_performance_pglite.cjs

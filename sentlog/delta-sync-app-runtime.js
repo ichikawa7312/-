@@ -182,11 +182,10 @@
       return copy(c.mode);
       });
     }
-    // Explicit development-only integration boundary for the read-only
+    // Explicit integration boundary for the read-only
     // recovery evidence scanner. Never enters context()/sync()/install(),
     // never uses the old device as the transport identity, and does not
     // refresh auth, create a replica, subscribe to realtime, or send/ACK.
-    // The production constructor does not enable the scanner.
     async function inspectHistoricRecovery(cp,options={}){
       return historicRecovery(cp,options,'inspect');
     }
@@ -210,18 +209,32 @@
     async function sendHistoricRecovery(cp,options={}){
       return historicRecovery(cp,options,'send');
     }
-    async function historicRecovery(cp,{signal}={},mode){
+    async function recoverHistoricProject(cp,options={}){
+      const result=await historicRecovery(cp,options,'recover');
+      if(!result.bindingHandedOver)return result;
+      const oldContext=contexts.get(cp.client_key);if(oldContext){closeContext(oldContext);contexts.delete(cp.client_key);}
+      try{try{options.onProgress?.({phase:'resuming',localProjectId:cp.client_key});}catch{}
+        const resumed=await sync(cp,{confirmation:true});
+        insist(resumed?.enabled===true&&resumed.pending===0&&resumed.applied===true&&resumed.deferred===false,
+          'DELTA_RECOVERY_RESUME','接続先の切替は保存しました。通常の同期と画面反映の完了を待っています');
+        try{options.onProgress?.({phase:'complete',localProjectId:cp.client_key});}catch{}
+        return {...result,syncResumed:true};}
+      catch(error){return {...result,syncResumed:false,resumeError:{code:error.code||error.name,message:error.message}};}
+    }
+    async function historicRecovery(cp,{signal,onProgress}={},mode){
       insist(inspectRecoveryEvidence!==null,'DELTA_RECOVERY_DISABLED','復旧診断は未提供です');
       insist(!closed&&!recoveryInspection&&!signal?.aborted&&cp?.id&&cp?.client_key,
         'DELTA_RECOVERY_BUSY','復旧診断を開始できません');
       recoveryInspection=true;
-      let transport,recoverySession;
+      let transport,recoverySession,shadowLedger,recoverySourceStore,recoveryTargetStore;
+      const sending=mode==='send'||mode==='recover';
       try{
         const project=copy(cp),generation=authGeneration();
         const scope={ownerId:session()?.user?.id,projectId:project.id,deviceId:deviceId(project)};
         const current=()=>!closed&&!signal?.aborted&&authGeneration()===generation&&
           session()?.user?.id===scope.ownerId&&deviceId(project)===scope.deviceId?copy(scope):null;
         const verify=()=>insist(same(current(),scope),'DELTA_RECOVERY_CHANGED','診断中にログインまたは端末が変わりました');
+        const progress=detail=>{if(current()&&typeof onProgress==='function')try{onProgress({...detail,localProjectId:project.client_key});}catch{}};
         const journal=records.deltaJournal;
         insist(SCOPE.every(k=>typeof scope[k]==='string'&&scope[k])&&typeof journal.readBindingState==='function',
           'DELTA_RECOVERY_SCOPE','保存済み案件を確認できません');
@@ -243,7 +256,8 @@
           rpc(name,args,options){
             verify();
             const allowed=['sentlog_delta_inspect_v1','sentlog_delta_list_groups_v1',
-              ...(mode==='send'?['sentlog_delta_recover_batch_v1','sentlog_delta_recover_receipt_v1']:[])];
+              ...(sending?['sentlog_delta_recover_batch_v1','sentlog_delta_recover_receipt_v1',
+                'sentlog_delta_read_baseline_page_v1','sentlog_delta_read_baseline_metadata_page_v1','sentlog_delta_capabilities_v1']:[])];
             insist(allowed.includes(name)&&
               args?.p_project_id===scope.projectId&&args?.p_device_id===scope.deviceId,
               'DELTA_RECOVERY_READ_ONLY','復旧診断から変更を送信できません');
@@ -253,13 +267,17 @@
         const readOnly=Object.freeze({
           getScope:()=>{verify();return transport.getScope();},
           inspect:async options=>{verify();const value=await transport.inspect({...options,signal});verify();
-            if(mode==='send')await verifyBinding();return value;},
+            if(sending)await verifyBinding();return value;},
           list:async(pid,after,limit,options)=>{verify();
             insist(pid===scope.projectId,'DELTA_RECOVERY_SCOPE','別案件を診断できません');
             const value=await transport.list(pid,after,limit,{...options,signal});verify();
-            if(mode==='send')await verifyBinding();return value;}
+            if(sending)await verifyBinding();return value;},
+          ...(sending?{
+            readBaselinePage:async(...args)=>{verify();const value=await transport.readBaselinePage(...args);await verifyBinding();return value;},
+            readBaselineMetadataPage:async(...args)=>{verify();const value=await transport.readBaselineMetadataPage(...args);await verifyBinding();return value;}
+          }:{})
         });
-        if(mode==='send'){
+        if(sending){
           const sessionApi=root.SentlogDeltaRecoverySession||(typeof module==='object'&&module.exports?
             require('./delta-sync-recovery-session.js'):null);
           insist(typeof sessionApi?.createSession==='function','DELTA_RECOVERY_DISABLED','復旧送信を読み込めません');
@@ -284,13 +302,91 @@
           recoverySession=sessionApi.createSession({indexedDB:root.indexedDB,scope:copy(scope),
             currentScope:current,authGeneration,transport:guarded});
           const pending=await recoverySession.current();verify();
-          if(pending&&pending.state!=='not-accepted'){
+          let lastRow=pending?.state==='verified'?pending:null;
+          if(pending&&!['not-accepted','verified'].includes(pending.state)){
             // Recover the outcome of the prior frozen request before planning
             // anything new. Never invent a replacement after a lost response.
+            progress({phase:'checking-receipt'});
             const row=await recoverySession.resume(pending.id,{signal});verify();await verifyBinding();
-            if(row.state!=='not-accepted')return {kind:'app-historic-recovery-send-v1',row,
-              sourceRetained:true,syncResumed:false,ackAuthorized:false};
+            if(row.state==='verified')lastRow=row;
           }
+          const evidenceApi=root.SentlogScopeRecovery||(typeof module==='object'&&module.exports?
+            require('./scope-recovery-evidence.js'):null);
+          const shadowApi=root.SentlogDeltaRecoveryShadow||(typeof module==='object'&&module.exports?
+            require('./delta-sync-recovery-shadow.js'):null);
+          insist(typeof evidenceApi?.readRecoverySource==='function'&&typeof shadowApi?.createLedger==='function'&&
+            typeof journal.previewRecoveryClaims==='function','DELTA_RECOVERY_DISABLED','保存済み入力の復旧処理を読み込めません');
+          shadowLedger=shadowApi.createLedger({indexedDB:root.indexedDB,oldScope:binding.scope,scope,
+            localProjectId:project.client_key,baselineId:binding.baselineId,currentScope:current,authGeneration});
+          progress({phase:'protecting-input'});
+          const source=await evidenceApi.readRecoverySource(root.indexedDB,binding.scope);await verifyBinding();
+          let stage=await shadowLedger.current(),preview;
+          const previewOptions=()=>{
+            const shadow=stage?.payload.shadow,last=shadow?.claims?.[shadow.claims.length-1];
+            return {scope:binding.scope,localProjectId:project.client_key,validate:()=>{verify();return true;},signal,
+              ...(shadow?.throughSeq!==null&&shadow?.throughSeq!==undefined?{afterSeq:shadow.throughSeq}:{}),
+              ...(last?{replayBaseline:{before:last.after,after:shadow.normalizedAfter},
+                metadataRecords:shadow.normalizedAfter?.metadataRecords||last.metadataRecords}:{} )};
+          };
+          // Existing claims and later editor input remain separate immutable
+          // boundaries. Persist each shadow before constructing a network batch.
+          for(let step=0;step<10000;step++){
+            preview=await journal.previewRecoveryClaims(previewOptions());await verifyBinding();
+            if(stage&&!preview.claims.length)break;
+            stage=await shadowLedger.prepare({source,preview,signal});verify();
+            if(!preview.claims.length)break;
+            insist(step<9999,'DELTA_RECOVERY_BUSY','入力が続いています。復旧控えを保持しました');
+          }
+          const readPreview=()=>journal.previewRecoveryClaims(previewOptions());
+          const verifiedRows=async()=>{
+            const rows=[];for(const item of await recoverySession.list({signal}))if(item.state==='verified'){
+              const row=await recoverySession.read(item.id,{signal});verify();
+              if(row.request.old_did===binding.scope.deviceId&&row.request.bid===binding.baselineId)rows.push(row);
+            }
+            return rows;
+          };
+          const freshEvidence=async()=>{
+            progress({phase:'checking-files'});
+            const value=await inspectRecoveryEvidence({indexedDB:root.indexedDB,oldScope:copy(binding.scope),
+              scope:copy(scope),localProjectId:project.client_key,baselineId:binding.baselineId,
+              transport:guarded,currentScope:current,authGeneration,signal,verifiedBatches:await verifiedRows(),
+              shadowStage:stage,readRecoveryPreview:readPreview});await verifyBinding();
+            insist(value?.batchEvidence?.authorized===false&&value.observedAuthGeneration===generation&&
+              same(value.oldScope,binding.scope)&&same(value.currentScope,scope),
+              'DELTA_RECOVERY_EVIDENCE','復旧の照合条件が一致しません');return value;
+          };
+          for(let step=0;step<10000;step++){
+            const evidence=await freshEvidence(),draft=evidence.batchEvidence.draft;
+            if(draft.reason==='nothing-to-replay'&&evidence.disk.batching?.allSourceHistoryVerified===true){
+              const result={kind:'app-historic-recovery-send-v1',row:lastRow,evidence,sourceRetained:true,
+                syncResumed:false,ackAuthorized:false,allSourceHistoryVerified:true};
+              if(mode!=='recover')return result;
+              progress({phase:'handover'});
+              const cutoverApi=root.SentlogDeltaRecoveryCutover||(typeof module==='object'&&module.exports?
+                require('./delta-sync-recovery-cutover.js'):null);
+              insist(typeof cutoverApi?.createCoordinator==='function','DELTA_RECOVERY_DISABLED','同期先の安全な切替処理を読み込めません');
+              recoverySourceStore=make.store({...binding.scope,indexedDB:root.indexedDB});
+              recoveryTargetStore=make.store({...scope,indexedDB:root.indexedDB});
+              const cutover=cutoverApi.createCoordinator({records,scope,oldScope:binding.scope,localProjectId:project.client_key,
+                currentScope:current,authGeneration,transport:guarded,sourceStore:recoverySourceStore,targetStore:recoveryTargetStore,
+                inspectRecovery:args=>evidenceApi.inspectBatchedRecovery(args),
+                readBaseline:args=>evidenceApi.readRecoveryBaseline(args),actor:actor(project)});
+              preview=await readPreview();verify();
+              const handed=await cutover.complete({shadow:stage.payload.shadow,preview,verifiedBatches:await verifiedRows(),signal});verify();
+              return {...result,...handed,syncResumed:false};
+            }
+            insist(draft?.authorized===false&&draft.reason===null&&draft.request,
+              'DELTA_RECOVERY_EVIDENCE','安全に再送できない記録があります。元の入力を保持しています');
+            const prepared=await recoverySession.prepare(copy(draft.request),{
+              baselineSha256:evidence.disk.baselineSha256,observationSha256:evidence.batchEvidence.observationSha256,signal});
+            await verifyBinding();
+            progress({phase:'sending',batch:step+1,units:draft.request.plan_units.length,
+              remainingUnits:evidence.disk.batching?.remainingUnits});
+            const row=await recoverySession.resume(prepared.id,{signal});await verifyBinding();
+            insist(['verified','not-accepted'].includes(row.state),'DELTA_RECOVERY_UNCERTAIN','復旧要求の受領状況を保持しています');
+            if(row.state==='verified')lastRow=row;
+          }
+          throw fail('DELTA_RECOVERY_BUSY','復旧の続きが残っています。受領済みの結果を保持しました');
         }
         if(mode==='receipt'){
           // The adapter is explicitly injected by the disposable harness.
@@ -360,7 +456,8 @@
           C.equal(row.request,draft.request)&&row.observationSha256===evidence.batchEvidence.observationSha256,
           'DELTA_RECOVERY_EVIDENCE','保持した復旧要求が診断結果と一致しません');
         return {kind:'isolated-app-recovery-preparation-v1',row,readyForReplay:false,ackAuthorized:false};
-      }finally{try{recoverySession?.close();transport?.close();}finally{recoveryInspection=false;}}
+      }finally{try{recoverySession?.close();shadowLedger?.close();recoverySourceStore?.close();recoveryTargetStore?.close();transport?.close();}
+        finally{recoveryInspection=false;}}
     }
     function assertConfirmable(c,local){
       insist(local?.phase==='active'&&c.mode?.enabled===true,'DELTA_APP_CONFIRM_PENDING',
@@ -617,7 +714,7 @@
       check(c);await c.controller.project();check(c);return {saved:true};
       });
     }
-    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,inspectHistoricRecoveryReceipt,sendHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
+    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,inspectHistoricRecoveryReceipt,sendHistoricRecovery,recoverHistoricProject,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
       isActive:id=>contexts.get(id)?.mode?.enabled===true,
       wake(){for(const c of contexts.values())if(current(c)){c.transport.wake();
         if(c.parked)queueParked(c);else{c.replica?.onOnline();projectSoon(c);}}},
