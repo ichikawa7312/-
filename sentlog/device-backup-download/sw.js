@@ -25,20 +25,25 @@ self.addEventListener('fetch',event=>{
  if(!session||session.used)return;
  session.used=true;sessions.delete(token);
  const port=session.port;
- let awaiting=false,closed=false,controllerRef;
+ let awaiting=false,closed=false,received=0;
  const stream=new ReadableStream({
   start(controller){
-   controllerRef=controller;
    port.onmessage=event=>{
     if(closed)return;
     const msg=event.data||{};
     if(msg.type==='chunk'){
      awaiting=false;
      const data=msg.buffer;
-     if(!(data instanceof ArrayBuffer)){closed=true;controller.error(new Error('Invalid ZIP block'));port.close();return;}
+     if(!(data instanceof ArrayBuffer)){closed=true;controller.error(new Error('Invalid ZIP block'));port.postMessage({type:'abort'});port.close();return;}
+     received+=data.byteLength;
+     if(!Number.isSafeInteger(received)){closed=true;controller.error(new Error('Invalid ZIP size'));port.postMessage({type:'abort'});port.close();return;}
      controller.enqueue(new Uint8Array(data));
     }else if(msg.type==='end'){
-     closed=true;controller.close();port.close();
+     // Older producers have no byte count; keep their protocol compatible.
+     // New producers require a matching completion ACK.
+     if(msg.bytes!==undefined&&msg.bytes!==received){closed=true;controller.error(new Error('ZIP length mismatch'));port.postMessage({type:'abort'});port.close();return;}
+     closed=true;controller.close();
+     port.postMessage({type:'end-ack',bytes:received});port.close();
     }else if(msg.type==='abort'){
      closed=true;controller.error(new Error('ZIP download aborted'));port.close();
     }

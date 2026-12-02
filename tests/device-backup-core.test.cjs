@@ -34,3 +34,72 @@ test('exports only selected functional localStorage keys',()=>{
  assert.equal(core.allowedLocalKey('sentlogCloudDeviceV1'),true);
  for(const key of ['sentlogCloudSessionV1','sentlogAccessToken','jwt','unknown-app'])assert.equal(core.allowedLocalKey(key),false);
 });
+
+// Exercise the actual ZIP writer with a logical >4 GiB entry and a subsequent
+// record whose local header offset itself needs ZIP64. A sparse synthetic file
+// avoids wasting runner disk blocks; every byte is still read and CRC-checked
+// by Python's independent ZIP reader. No browser/iOS or OPFS claim is implied.
+test('ZIP64: independent reader verifies >4 GiB entry and >4 GiB offset', {timeout:240000},async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const {execFileSync}=require('node:child_process');
+ const zip=require('../sentlog/original-photo-zip.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sentlog-zip64-'));
+ const archive=path.join(dir,'synthetic.zip');
+ let fd;
+ try{
+  fd=fs.openSync(archive,'wx');
+  const size=2**32+1,zero=new ArrayBuffer(zip.CHUNK_BYTES);
+  const last=Uint8Array.of(173).buffer;
+  const synthetic={size,slice(start,end){
+   assert.ok(start>=0&&end<=size&&end>start);
+   assert.ok(end-start<=zip.CHUNK_BYTES);
+   return {arrayBuffer:async()=>{
+    if(end-start===zip.CHUNK_BYTES&&end<=2**32)return zero;
+    assert.equal(start,2**32);assert.equal(end,size);return last;
+   }};
+  }};
+  let position=0;
+  const writer=zip.createWriter({write(bytes){
+   // Hole only for a known all-zero fixture payload, never for ZIP metadata.
+   if(bytes.buffer!==zero){
+    let done=0;
+    while(done<bytes.length){
+     const n=fs.writeSync(fd,bytes,done,bytes.length-done,position+done);
+     assert.ok(n>0);done+=n;
+    }
+   }
+   position+=bytes.length;return bytes.length;
+  }});
+  await writer.add({path:'binary/large-original.bin',blob:synthetic});
+  await writer.add({path:'records/after-boundary.json',blob:new Blob(['{"wal":"retained"}'])});
+  const result=await writer.close();
+  assert.equal(result.zip64,true);assert.equal(result.entryCount,2);
+  assert.equal(result.byteLength,BigInt(position));
+  fs.ftruncateSync(fd,position);fs.closeSync(fd);fd=undefined;
+  assert.ok(fs.statSync(archive).size>2**32);
+  const report=execFileSync('python3',['-c',[
+   'import hashlib, sys, zipfile',
+   'with zipfile.ZipFile(sys.argv[1]) as z:',
+   '    assert z.namelist() == ["binary/large-original.bin", "records/after-boundary.json"]',
+   '    info = z.getinfo("binary/large-original.bin")',
+   '    assert info.file_size == 2**32+1 and info.compress_size == info.file_size',
+   '    assert z.getinfo("records/after-boundary.json").header_offset > 2**32',
+   '    actual = hashlib.sha256(); expected = hashlib.sha256(); total = 0',
+   '    zero = bytes(1024*1024)',
+   '    with z.open(info) as stream:',
+   '        while True:',
+   '            part = stream.read(len(zero))',
+   '            if not part: break',
+   '            actual.update(part); total += len(part)',
+   '    for _ in range(4096): expected.update(zero)',
+   '    expected.update(bytes([173]))',
+   '    assert total == info.file_size and actual.digest() == expected.digest()',
+   '    assert z.read("records/after-boundary.json") == b\'{"wal":"retained"}\'',
+   '    print("ZIP64 independent CRC/SHA-256 and trailing record offset verified",total)',
+  ].join('\n'),archive],{encoding:'utf8',timeout:180000});
+  console.log(report.trim());
+ }finally{
+  if(fd!==undefined)fs.closeSync(fd);
+  fs.rmSync(dir,{recursive:true,force:true});
+ }
+});
