@@ -77,14 +77,14 @@ def run(engine):
             # Private/incognito Chromium contexts have a much smaller quota.
             # Use isolated, disk-backed profiles, as in installed desktop browsers.
             src=getattr(p,engine).launch_persistent_context(
-                user_data_dir=str(Path(tmp)/'source-'+engine),
+                user_data_dir=str(Path(tmp)/('source-'+engine)),
                 headless=True,accept_downloads=True)
             dst=p.chromium.launch_persistent_context(
                 user_data_dir=str(Path(tmp)/'receiver-chromium'),
                 headless=True,accept_downloads=True)
             try:
-                source=src.new_page()
-                target=dst.new_page()
+                source=src.pages[0] if src.pages else src.new_page()
+                target=dst.pages[0] if dst.pages else dst.new_page()
                 target.add_init_script("""window.showSaveFilePicker=async()=>{
                   const root=await navigator.storage.getDirectory();
                   const folder=await root.getDirectoryHandle('peer-gib-'+crypto.randomUUID(),{create:true});
@@ -114,13 +114,14 @@ def run(engine):
                     record();return c;
                   }});
                 }"""
-                source.add_init_script(monitor)
-                target.add_init_script(monitor)
+                source.add_init_script('('+monitor+')()')
+                target.add_init_script('('+monitor+')()')
                 source.goto(url)
                 target.goto(url)
                 for name,page in [('source',source),('receiver',target)]:
                     estimate=page.evaluate("async()=>await navigator.storage.estimate()")
                     print(json.dumps({'phase':'quota','side':name,'estimate':estimate}),flush=True)
+                    assert isinstance(estimate.get('quota'),(int,float)) and isinstance(estimate.get('usage'),(int,float)), 'Synthetic runner did not report quota/usage'
                     assert estimate['quota']-estimate['usage']>COUNT*SIZE+128*1024*1024, 'Insufficient synthetic runner quota'
                 source.evaluate(SEED)
                 fixture={'count':COUNT,'size':SIZE}

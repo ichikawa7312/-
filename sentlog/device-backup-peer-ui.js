@@ -16,6 +16,16 @@ function init({available,enableStart}){
  const peer=root.SentlogBackupPeer;
  const canReceive=typeof root.showSaveFilePicker==='function';
  panel.hidden=false;
+ // Keep pairing material in the page only; no localStorage, URL, or cloud.
+ const copy=root.document.createElement('button');
+ copy.id='peer-copy';copy.type='button';copy.className='secondary';
+ copy.textContent='接続コードをコピー';local.after(copy);
+ copy.addEventListener('click',async()=>{
+  if(!local.value)return;
+  try{await root.navigator.clipboard.writeText(local.value);
+   status.textContent='接続コードをコピーしました。信頼する相手の端末に貼り付けてください。';
+  }catch{local.focus();local.select();status.textContent='自動コピーできません。選択したコードを全文コピーしてください。';}
+ });
  function refresh(){
   const configurable=available()&&!busy;
   send.disabled=!configurable||role!==null;
@@ -23,6 +33,7 @@ function init({available,enableStart}){
   apply.disabled=!configurable||phase!=='await-remote';
   reset.disabled=!configurable||role===null;
   remote.disabled=!configurable||phase!=='await-remote';
+  copy.disabled=!configurable||!local.value;
   if(available())enableStart(role===null||(role==='sender'&&phase==='connected'));
  }
  function release(){
@@ -58,10 +69,33 @@ function init({available,enableStart}){
    listener();
   });
  }
+ const PREFIX='SLZIP1:';
+ function encodeDescription(data){
+  const bytes=new TextEncoder().encode(JSON.stringify(data));
+  let ascii='';
+  for(const byte of bytes)ascii+=String.fromCharCode(byte);
+  return PREFIX+root.btoa(ascii).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+ }
  function description(value,type){
-  if(value.length>128*1024)throw Error('接続情報が大きすぎます');
+  if(typeof value!=='string'||value.length>192*1024)throw Error('接続情報が大きすぎます');
   let data;
-  try{data=JSON.parse(value);}catch{throw Error('接続情報を正しく貼り付けてください');}
+  try{
+   const trimmed=value.trim();
+   if(trimmed.startsWith(PREFIX)){
+    // Email or message wrapping must not corrupt an otherwise intact code.
+    // Strip only whitespace/zero-width separators, never repair altered bytes.
+    const token=trimmed.slice(PREFIX.length).replace(/[\s\u200b\u200c\u200d\ufeff]/g,'');
+    if(!token||!/^[A-Za-z0-9_-]+$/.test(token)||token.length%4===1)throw Error('invalid code');
+    const ascii=root.atob(token.replace(/-/g,'+').replace(/_/g,'/'));
+    const bytes=Uint8Array.from(ascii,c=>c.charCodeAt(0));
+    if(bytes.length>128*1024)throw Error('oversize code');
+    data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+   }else{
+    // Backward-compatible input for the previously published JSON format.
+    if(trimmed.length>128*1024)throw Error('oversize JSON');
+    data=JSON.parse(trimmed);
+   }
+  }catch{throw Error('接続コードを読み取れません。相手側で全文コピーし、貼り付け直してください');}
   if(data?.type!==type||typeof data.sdp!=='string'||!data.sdp.startsWith('v=0')||
     !/^m=application /m.test(data.sdp)||/^m=(audio|video) /m.test(data.sdp)||
     !/^a=fingerprint:sha-256 /im.test(data.sdp)||
@@ -125,7 +159,7 @@ function init({available,enableStart}){
     watchChannel(c,c.createDataChannel(LABEL,{ordered:true}));
     await c.setLocalDescription(await c.createOffer());await gather(c);
     if(ticket!==serial)return;
-    local.value=JSON.stringify(description(JSON.stringify(c.localDescription),'offer'));
+    local.value=encodeDescription(description(JSON.stringify(c.localDescription),'offer'));
     phase='await-remote';status.textContent='接続情報をPCに渡し、PCからの応答を貼り付けてください。';
    }
   }catch(error){
@@ -136,13 +170,21 @@ function init({available,enableStart}){
  }
  async function applyRemote(){
   if(!available()||busy||phase!=='await-remote'||!pc)return;
+  // Validate the paste before changing the live connection or destination.
+  // A typo or incomplete clipboard must not force a new pairing/file.
+  let incoming;
+  try{incoming=description(remote.value,role==='sender'?'answer':'offer');}
+  catch(error){
+   status.textContent=(error?.message||String(error))+'。接続設定は保持しています。元データは変更していません。';
+   refresh();remote.focus();return;
+  }
   const ticket=serial,c=pc;busy=true;phase='connecting';refresh();
   try{
-   await c.setRemoteDescription(description(remote.value,role==='sender'?'answer':'offer'));
+   await c.setRemoteDescription(incoming);
    if(role==='receiver'){
     await c.setLocalDescription(await c.createAnswer());await gather(c);
     if(ticket!==serial)return;
-    local.value=JSON.stringify(description(JSON.stringify(c.localDescription),'answer'));
+    local.value=encodeDescription(description(JSON.stringify(c.localDescription),'answer'));
     if(phase!=='connected')status.textContent='PCの接続情報を送信端末に渡してください。';
    }
    if(ticket!==serial)return;

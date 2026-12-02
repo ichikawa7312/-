@@ -40,14 +40,14 @@ jobs:
         run: python tests/device_backup_peer_large_ui.py --engine ${{ matrix.engine }}
   deployed-peer-files:
     # The PR containing this workflow changes tests only. Compare the two
-    # deployed scripts against the reviewed, already published PR #177 merge,
+    # deployed scripts against the reviewed, already published PR #181 merge,
     # not an unmerged future version. No production login or app writes.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 0dd62d076690d98f863d5190c35ca50c393bade7
+          ref: 35716d411d467974075117ce604d2123cc80830b
       - name: Independently compare both live peer scripts with deployed merge
         run: |
           python3 - <<'PY'
