@@ -7,6 +7,8 @@ on:
       - 'tools/sentlog_native_backup_receiver.py'
       - 'tools/sentlog_native_receiver_candidate_requirements.txt'
       - 'tools/verify_device_backup.py'
+      - 'tests/device_backup_gui_browser.py'
+      - 'tests/device_backup_native_receiver_browser.py'
 permissions:
   contents: read
 jobs:
@@ -14,7 +16,7 @@ jobs:
     # Private synthetic CI build only. No release, artifact upload, signing
     # credentials, deployment, user data or changes to the web application.
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,3 +60,35 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Bundled GUI smoke failed: $($proc.ExitCode)" }
           if (@(Get-ChildItem -Force -LiteralPath $scratch).Count -ne 0) { throw 'Unexpected file created by smoke test' }
           Write-Host 'Bundled GUI startup passed; no backup or connection created. Not a distribution-ready build.'
+
+      - name: Freeze separate CI-only console harness using the exact GUI worker
+        shell: pwsh
+        run: |
+          # This harness is never included in the GUI build or uploaded.
+          # Exercise frozen dependencies and ZIP verification, not just Tk startup.
+          @'
+          import json
+          import sys
+          import threading
+          from pathlib import Path
+          from sentlog_native_backup_gui import worker
+          from sentlog_native_backup_receiver import decode_code
+          request = json.loads(sys.stdin.readline())
+          cancel = threading.Event()
+          def watch_cancel():
+              sys.stdin.readline()
+              cancel.set()
+          threading.Thread(target=watch_cancel, daemon=True).start()
+          def emit(kind, value):
+              print(json.dumps([kind, value], ensure_ascii=True), flush=True)
+          worker(Path(request["path"]), decode_code(request["code"]), emit, cancel)
+          '@ | Set-Content -Encoding utf8 frozen-ci-worker.py
+          .package-env/Scripts/python.exe -m PyInstaller --noconfirm --clean --onedir --console --noupx --name SentlogBackupCIWorker --paths tools frozen-ci-worker.py
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen CI worker packaging failed' }
+      - name: Install isolated browser test adapter
+        run: |
+          python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+          python -m pip check
+          python -m playwright install chromium
+      - name: Verify 1GiB direct ZIP through frozen worker without Python path
+        run: python tests/device_backup_gui_browser.py --receiver-exe dist/SentlogBackupCIWorker/SentlogBackupCIWorker.exe --gib 1

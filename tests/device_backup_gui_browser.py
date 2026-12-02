@@ -12,6 +12,7 @@ from collections import Counter
 import hashlib
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import shutil
@@ -194,7 +195,7 @@ def check_exact_fixture(z, snapshot, expected, size, associations):
     return len(actual)
 
 
-async def run(receiver_python,gib=0):
+async def run(receiver_python,gib=0,receiver_exe=None):
     from device_backup_native_receiver_browser import (
         Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
         verify, async_playwright, SIZE,
@@ -245,11 +246,25 @@ async def run(receiver_python,gib=0):
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
                     code=await page.locator('#peer-local').input_value()
+                    child_options={}
+                    if receiver_exe:
+                        # The separate, CI-only frozen worker has no source or
+                        # Python path. It is not the distributable GUI executable.
+                        env=os.environ.copy()
+                        env.pop('PYTHONPATH',None)
+                        env.pop('PYTHONHOME',None)
+                        if sys.platform=='win32':
+                            system=env['SystemRoot']
+                            env['PATH']=str(Path(system)/'System32')+os.pathsep+system
+                        command=[str(Path(receiver_exe).resolve())]
+                        child_options={'cwd':folder,'env':env}
+                    else:
+                        command=[str(Path(receiver_python).resolve()),'-u',
+                                 str(Path(__file__).resolve()),'--worker']
                     process=await asyncio.create_subprocess_exec(
-                        str(Path(receiver_python).resolve()), '-u', str(Path(__file__).resolve()),
-                        '--worker', stdin=asyncio.subprocess.PIPE,
+                        *command, stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                        limit=1024*1024)
+                        limit=1024*1024, **child_options)
                     process.stdin.write((json.dumps({'path':str(path),'code':code})+'\n').encode('ascii'))
                     await process.stdin.drain()
                     kind,answer=await next_event(70)
@@ -310,7 +325,8 @@ async def run(receiver_python,gib=0):
                          'payloadBytes':payload,'sourceHashesVerified':count,
                          'exactRecordsVerified':records_verified,
                          'sourceUnchanged':True,'streamOnly':True,
-                         'verifiedBeforeFinished':True,'workerStopped':True}),flush=True)
+                         'verifiedBeforeFinished':True,'workerStopped':True,
+                         'frozenWorker':bool(receiver_exe)}),flush=True)
                 except Exception as exc:
                     # Do not print pairing codes or paths from browser exceptions.
                     print(json.dumps({'guiWorker':True,'status':'failed',
@@ -335,12 +351,14 @@ async def run(receiver_python,gib=0):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--worker',action='store_true')
-    parser.add_argument('--receiver-python')
+    target=parser.add_mutually_exclusive_group()
+    target.add_argument('--receiver-python')
+    target.add_argument('--receiver-exe')
     parser.add_argument('--gib',type=int,choices=(1,4),default=0)
     args=parser.parse_args()
     if args.worker:
         worker_process()
-    elif args.receiver_python:
-        asyncio.run(run(args.receiver_python,args.gib))
+    elif args.receiver_python or args.receiver_exe:
+        asyncio.run(run(args.receiver_python,args.gib,args.receiver_exe))
     else:
-        parser.error('--receiver-python is required')
+        parser.error('--receiver-python or --receiver-exe is required')
