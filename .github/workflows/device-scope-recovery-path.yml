@@ -50,3 +50,29 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/recovery-deps/node_modules"
           node tests/delta_recovery_app_e2e.cjs
           node tests/delta_recovery_complete_app_e2e.cjs
+
+  native-receipt-trial-artifact:
+    needs: app-to-authenticated-sql
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build isolated static receipt trial
+        run: python scripts/build_iphone_receipt_trial.py --head "$(git rev-parse HEAD)" --output "$RUNNER_TEMP/iphone-receipt-trial"
+      - name: Install browser harness
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium webkit
+      - name: Verify actual trial files after offline browser process restart
+        run: |
+          python tests/iphone_receipt_trial_browser.py --root "$RUNNER_TEMP/iphone-receipt-trial" --engine chromium
+          python tests/iphone_receipt_trial_browser.py --root "$RUNNER_TEMP/iphone-receipt-trial" --engine webkit
+      - name: Upload isolated trial (no deploy, no real login)
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone-receipt-trial-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/iphone-receipt-trial
+          if-no-files-found: error
