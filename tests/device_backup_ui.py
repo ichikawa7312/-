@@ -243,6 +243,9 @@ def paired_ui_backup(browser, source_context, url):
         assert all(len(line)<=64 for line in offer.splitlines()[1:])
         assert source.locator('#peer-copy').is_enabled()
         target.locator('#peer-receive').click()
+        # File picker and writable preparation are asynchronous. Observe the
+        # receiver's ready state before asserting the empty-input controls.
+        target.locator('#peer-status').filter(has_text='送信端末の接続情報を貼り付け、適用してください').wait_for(timeout=15000)
         assert target.locator('#peer-apply').is_disabled()
         assert target.locator('#peer-paste').is_enabled()
         target.locator('#peer-remote').fill('broken clipboard')
