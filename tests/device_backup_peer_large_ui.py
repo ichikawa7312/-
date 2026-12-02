@@ -74,12 +74,14 @@ def run(engine):
     url=f'http://127.0.0.1:{server.server_port}/sentlog/device-backup.html'
     try:
         with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
-            browser=p.chromium.launch(headless=True)
-            src=(browser.new_context(accept_downloads=True) if engine=='chromium'
-                 else p.webkit.launch_persistent_context(
-                    user_data_dir=str(Path(tmp)/'source-webkit'),
-                    headless=True,accept_downloads=True))
-            dst=browser.new_context(accept_downloads=True)
+            # Private/incognito Chromium contexts have a much smaller quota.
+            # Use isolated, disk-backed profiles, as in installed desktop browsers.
+            src=getattr(p,engine).launch_persistent_context(
+                user_data_dir=str(Path(tmp)/'source-'+engine),
+                headless=True,accept_downloads=True)
+            dst=p.chromium.launch_persistent_context(
+                user_data_dir=str(Path(tmp)/'receiver-chromium'),
+                headless=True,accept_downloads=True)
             try:
                 source=src.new_page()
                 target=dst.new_page()
@@ -89,8 +91,37 @@ def run(engine):
                   const handle=await folder.getFileHandle('received.zip',{create:true});
                   window.testReceivedHandle=handle;return handle;
                 };""")
+                # Observe only connection states and candidate categories, not
+                # SDP strings, fingerprints, addresses or any connection secrets.
+                monitor="""() => {
+                  window.rtcDiagnostic=[];
+                  const Native=window.RTCPeerConnection;
+                  window.RTCPeerConnection=new Proxy(Native,{construct(target,args){
+                    const c=Reflect.construct(target,args);
+                    const record=()=>{
+                      window.rtcDiagnostic.push({connection:c.connectionState,
+                        ice:c.iceConnectionState,gathering:c.iceGatheringState,
+                        signaling:c.signalingState});
+                    };
+                    for(const name of ['connectionstatechange','iceconnectionstatechange',
+                        'icegatheringstatechange','signalingstatechange'])c.addEventListener(name,record);
+                    c.addEventListener('icecandidate',e=>{
+                      const a=e.candidate;
+                      if(a)window.rtcDiagnostic.push({candidate:a.type,protocol:a.protocol,
+                        addressType:a.address?.endsWith('.local')?'mdns':
+                        a.address?.includes(':')?'ipv6':a.address?'ipv4':'unknown'});
+                    });
+                    record();return c;
+                  }});
+                }"""
+                source.add_init_script(monitor)
+                target.add_init_script(monitor)
                 source.goto(url)
                 target.goto(url)
+                for name,page in [('source',source),('receiver',target)]:
+                    estimate=page.evaluate("async()=>await navigator.storage.estimate()")
+                    print(json.dumps({'phase':'quota','side':name,'estimate':estimate}),flush=True)
+                    assert estimate['quota']-estimate['usage']>COUNT*SIZE+128*1024*1024, 'Insufficient synthetic runner quota'
                 source.evaluate(SEED)
                 fixture={'count':COUNT,'size':SIZE}
                 source.evaluate(SEED_LARGE,fixture)
@@ -107,7 +138,10 @@ def run(engine):
                 target.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=30000)
                 source.locator('#peer-remote').fill(target.locator('#peer-local').input_value())
                 source.locator('#peer-apply').click()
-                source.wait_for_function("() => !document.querySelector('#start').disabled",timeout=45000)
+                source.wait_for_function("() => !document.querySelector('#start').disabled || document.querySelector('#peer-status').textContent.includes('元データは変更していません')",timeout=90000)
+                assert source.locator('#start').is_enabled(),source.locator('#peer-status').inner_text()
+                for name,page in [('source',source),('receiver',target)]:
+                    print(json.dumps({'phase':'paired','side':name,'rtc':page.evaluate('window.rtcDiagnostic')}),flush=True)
                 source.evaluate("""() => {
                   const Native=Worker;
                   window.Worker=new Proxy(Native,{construct(target,args){
@@ -168,14 +202,14 @@ def run(engine):
                     try:
                         print(json.dumps({'phase':'failed','side':name,
                              'status':page.locator('#status').inner_text(timeout=2000),
-                             'peerStatus':page.locator('#peer-status').inner_text(timeout=2000)},ensure_ascii=False),flush=True)
+                             'peerStatus':page.locator('#peer-status').inner_text(timeout=2000),
+                             'rtc':page.evaluate('window.rtcDiagnostic')},ensure_ascii=False),flush=True)
                     except Exception:
                         pass
                 raise
             finally:
                 dst.close()
                 src.close()
-                browser.close()
     finally:
         server.shutdown()
         server.server_close()
