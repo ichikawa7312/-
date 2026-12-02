@@ -137,8 +137,10 @@ SQL
 
 
 # Repeat the contention test at the actual ordered-batch boundary, rather
-# than just for one unit. A separate reader must see unknown before COMMIT,
-# then the entire receipt after COMMIT. No individual group member may leak.
+# than just for one unit. Receipt lookup now locks the project head FOR SHARE
+# to prove a definitive stale-head rejection safely. An overlapping reader
+# must wait for the writer, then see the entire committed receipt, never a
+# premature negative. The aborted writer below must instead yield unknown.
 batch_race() {
   local destination=$1 hold=$2 app=$3 lookup=$4
   local prefix=${5:-race-batch} pinned=${6:-6} digit=${7:-9}
@@ -170,18 +172,28 @@ SELECT pg_sleep(:'hold'::double precision);
 COMMIT;
 SQL
 }
-batch_race "$new" 12 test-recovery-batch-first false >"$dir/batch-first" 2>&1 & a=$!
+batch_race "$new" 20 test-recovery-batch-first false >"$dir/batch-first" 2>&1 & a=$!
 written "$dir/batch-first"
-# Separate connection while the writer holds an uncommitted full batch.
-batch_race "$new" 0 test-recovery-batch-unknown true >"$dir/batch-unknown" 2>&1
-grep -q '"status": "unknown"' "$dir/batch-unknown"
+# Start lookup asynchronously: a synchronous invocation would wait until
+# COMMIT and an assertion of unknown would be incorrect.
+batch_race "$new" 0 test-recovery-batch-reader true >"$dir/batch-reader" 2>&1 & reader=$!
+if ! blocked test-recovery-batch-reader; then
+  cat "$dir/batch-first" "$dir/batch-reader"
+  wait "$a" || true; wait "$reader" || true; exit 1
+fi
+if grep -q '^WRITTEN$' "$dir/batch-reader"; then
+  cat "$dir/batch-reader"; echo 'lookup returned before the writer resolved' >&2
+  wait "$a" || true; wait "$reader" || true; exit 1
+fi
 batch_race "$new" 0 test-recovery-batch-retry false >"$dir/batch-retry" 2>&1 & b=$!
 batch_race "$other" 0 test-recovery-batch-other false >"$dir/batch-other" 2>&1 & c=$!
 if ! blocked test-recovery-batch-retry || ! blocked test-recovery-batch-other; then
-  cat "$dir/batch-first" "$dir/batch-retry" "$dir/batch-other"
+  cat "$dir/batch-first" "$dir/batch-retry" "$dir/batch-other" "$dir/batch-reader"
   wait "$a" || true; wait "$b" || true; wait "$c" || true; exit 1
 fi
 wait "$a" || { cat "$dir/batch-first"; exit 1; }
+wait "$reader" || { cat "$dir/batch-reader"; exit 1; }
+grep -q '"status": "exact-retry"' "$dir/batch-reader" || { cat "$dir/batch-reader"; exit 1; }
 wait "$b" || { cat "$dir/batch-retry"; exit 1; }
 if wait "$c"; then cat "$dir/batch-other"; echo 'different destination accepted duplicate batch' >&2; exit 1; fi
 grep -q '23505.*RECOVERY_BATCH_CONFLICT' "$dir/batch-other" || { cat "$dir/batch-other"; exit 1; }
@@ -189,10 +201,13 @@ grep -q '"status": "committed"' "$dir/batch-first"
 grep -q '"status": "exact-retry"' "$dir/batch-retry"
 batch_race "$new" 0 test-recovery-batch-readback true >"$dir/batch-readback" 2>&1
 grep -q '"status": "exact-retry"' "$dir/batch-readback"
-# Both post-commit connections must return the exact same durable receipt.
+# The overlapping reader and both post-commit connections must return
+# the exact same durable receipt (including every atomic group member).
 grep '"status": "exact-retry"' "$dir/batch-retry" >"$dir/batch-retry-receipt"
 grep '"status": "exact-retry"' "$dir/batch-readback" >"$dir/batch-readback-receipt"
 cmp "$dir/batch-retry-receipt" "$dir/batch-readback-receipt"
+grep '"status": "exact-retry"' "$dir/batch-reader" >"$dir/batch-reader-receipt"
+cmp "$dir/batch-reader-receipt" "$dir/batch-readback-receipt"
 psql -X -v ON_ERROR_STOP=1 <<'SQL'
 SELECT sentlog_delta_private.test_recovery_check(
  (SELECT last_seq=9 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
@@ -205,13 +220,20 @@ SELECT sentlog_delta_private.test_recovery_check(
    FROM sentlog_delta_private.test_recovery_batches WHERE batch_id='recovery-batch-v1:'||repeat('9',64)) AND
  (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id IN ('race-batch-a','race-batch-group')) AND
  (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id IN ('race-batch-a','race-batch-b','race-batch-c')),
- 'concurrent ordered batch: unknown before commit, exact retry and readback after commit, one destination and complete group');
+ 'concurrent ordered batch: lookup waits then returns exact receipt, one destination and complete group');
 SQL
 
 # CI only: actual backend termination before COMMIT must leave no partial batch.
 batch_race "$new" 60 test-recovery-batch-abort false abort-batch 9 8 >"$dir/batch-abort" 2>&1 & a=$!
 written "$dir/batch-abort"
 grep -q '"status": "committed"' "$dir/batch-abort"
+# The same locked lookup must return unknown when its writer is terminated
+# before commit, rather than retaining a false success or terminal rejection.
+batch_race "$new" 0 test-recovery-batch-abort-reader true abort-batch 9 8 >"$dir/batch-abort-reader" 2>&1 & reader=$!
+if ! blocked test-recovery-batch-abort-reader; then
+  cat "$dir/batch-abort" "$dir/batch-abort-reader"
+  wait "$a" || true; wait "$reader" || true; exit 1
+fi
 test "$(psql -XqAt -v ON_ERROR_STOP=1 <<'SQL'
 SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
  WHERE application_name='test-recovery-batch-abort' AND datname=current_database()
@@ -219,6 +241,8 @@ SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
 SQL
 )" = t
 if wait "$a"; then cat "$dir/batch-abort"; echo 'terminated transaction unexpectedly succeeded' >&2; exit 1; fi
+wait "$reader" || { cat "$dir/batch-abort-reader"; exit 1; }
+grep -q '"status": "unknown"' "$dir/batch-abort-reader" || { cat "$dir/batch-abort-reader"; exit 1; }
 batch_race "$new" 0 test-recovery-batch-abort-lookup true abort-batch 9 8 >"$dir/batch-abort-lookup" 2>&1
 grep -q '"status": "unknown"' "$dir/batch-abort-lookup"
 psql -X -v ON_ERROR_STOP=1 <<'SQL'

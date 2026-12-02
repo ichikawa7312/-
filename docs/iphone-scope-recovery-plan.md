@@ -17,6 +17,10 @@ The actual application-to-SQL regression uses synthetic fixtures: 65 old queue u
 
 The large-file test hashes an actual 1.0625 GiB synthetic local Blob. The foreign-file fixture represents more than 16 GiB using shared immutable backing bytes. These are runtime tests, not iPhone capacity or performance measurements. JavaScript browser-style bundle execution is not physical Safari verification.
 
+### Full-CI race regression correction — 2026-12-03
+
+On head `0f62fe5d`, full prototype run 46931579949 failed in the native database race shell after the three-client single-unit race passed. The batch test still synchronously expected an unknown receipt during an open writer transaction. The implemented definitive-negative protocol uses a head FOR SHARE lock, so this lookup waits for resolution. The CI script now starts the lookup independently, proves actual lock overlap, requires the exact complete receipt after commit, and requires unknown after an independently observed overlapping writer is terminated before commit. The original rollback, dense sequence, competing-destination, exact retry and reservation checks remain. No production SQL or application behavior is changed by this test correction. The corrected head must pass its own CI; no physical-device verification is implied.
+
 ### Remaining release gates and intentional stops
 
 Production SQL/Storage, `main`, and the two iPhones have not been changed by this work. The latest published development commit must pass the full existing CI and the generated-artifact checks; both physical iPhones, the old 11 projects, photos, drawings, records and pending input still need device verification before production release. A local synthetic pass is not recovery of the user's projects.
