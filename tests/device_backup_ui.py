@@ -238,12 +238,35 @@ def paired_ui_backup(browser, source_context, url):
         source.locator('#peer-send').click()
         source.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
         assert source.locator('#start').is_disabled()
+        offer=source.locator('#peer-local').input_value()
+        assert offer.startswith('SLZIP1:')
+        assert source.locator('#peer-copy').is_enabled()
         target.locator('#peer-receive').click()
-        target.locator('#peer-remote').fill(source.locator('#peer-local').input_value())
+        target.locator('#peer-remote').fill('broken clipboard')
+        target.locator('#peer-apply').click()
+        target.locator('#peer-status').filter(has_text='接続設定は保持しています').wait_for()
+        assert target.locator('#peer-apply').is_enabled()
+        assert target.locator('#peer-remote').input_value()=='broken clipboard'
+        assert source.locator('#peer-local').input_value()==offer
+        # Simulate mail wrapping the ASCII code without changing its content.
+        wrapped='\n'.join(offer[i:i+72] for i in range(0,len(offer),72))
+        target.locator('#peer-remote').fill(wrapped)
         target.locator('#peer-apply').click()
         target.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
         assert target.locator('#start').is_disabled()
-        source.locator('#peer-remote').fill(target.locator('#peer-local').input_value())
+        answer=target.locator('#peer-local').input_value()
+        assert answer.startswith('SLZIP1:')
+        source.locator('#peer-remote').fill('{"type":"answer","sdp":')
+        source.locator('#peer-apply').click()
+        source.locator('#peer-status').filter(has_text='接続設定は保持しています').wait_for()
+        assert source.locator('#peer-local').input_value()==offer
+        assert source.locator('#peer-apply').is_enabled()
+        assert source.locator('#start').is_disabled()
+        # A previous-release JSON response remains acceptable to the new UI.
+        import base64
+        token=answer.split(':',1)[1]
+        legacy=base64.urlsafe_b64decode(token+'='*((-len(token))%4)).decode('utf-8')
+        source.locator('#peer-remote').fill(legacy)
         source.locator('#peer-apply').click()
         source.wait_for_function("() => !document.querySelector('#start').disabled",timeout=30000)
         source.evaluate("""() => {
