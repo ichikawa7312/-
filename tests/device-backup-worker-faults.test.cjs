@@ -208,9 +208,9 @@ test('OPFS staging rechecks available quota during export and refuses further wr
 });
 test('direct destination does not create OPFS staging even with exhausted origin quota',async()=>{
  const x=setup({quota:true});
- const chunks=[];
- const handle={async createWritable(){return {async write(bytes){chunks.push(...bytes);},async close(){},async abort(){}};},
-  async getFile(){return new Blob([new Uint8Array(chunks)]);}};
+ const chunks=[];let committed=false;
+ const handle={async createWritable(options){assert.deepEqual({...options},{keepExistingData:false,mode:'exclusive'});return {async write(bytes){chunks.push(...bytes);},async close(){committed=true;},async abort(){}};},
+  async getFile(){return new Blob([new Uint8Array(committed?chunks:[])]);}};
  const sink=await x.context.makeSink(x.job,handle,null);
  await sink.write(new Uint8Array([1,2,3]));await sink.close();
  assert.equal((await sink.file()).size,3);
@@ -282,4 +282,25 @@ test('peer prototype: receiver write failure, size mismatch and disconnect never
    assert.equal(closed,mode==='size'?1:0);assert.equal(aborted,mode==='size'?0:1);assert.deepEqual(x.calls,[]);
   }finally{port1.close();port2.close();a.close();}
  }
+});
+
+test('direct destination rejects an existing nonempty file before creating a writer',async()=>{
+ const x=setup();let opened=0;
+ const handle={async getFile(){return new Blob(['preserve']);},async createWritable(){opened++;throw Error('must not open');}};
+ await assert.rejects(x.context.makeSink(x.job,handle,null),{code:'BACKUP_DESTINATION_EXISTS'});
+ assert.equal(opened,0);assert.deepEqual(x.calls,[]);
+});
+test('direct destination refuses commit when another writer changes the selected file',async()=>{
+ const x=setup();let original=new Blob([]),closed=0,aborted=0;
+ const handle={async getFile(){return original;},async createWritable(){return {
+  async write(){},async close(){closed++;},async abort(){aborted++;}
+ };}};
+ const sink=await x.context.makeSink(x.job,handle,null);
+ await sink.write(new Uint8Array([1,2,3]));
+ original=new Blob(['external original']);
+ await assert.rejects(sink.close(),{code:'BACKUP_DESTINATION_EXISTS'});
+ await assert.rejects(sink.file());
+ await sink.abort();
+ assert.equal(closed,0);assert.equal(aborted,1);
+ assert.equal(await original.text(),'external original');assert.deepEqual(x.calls,[]);
 });
