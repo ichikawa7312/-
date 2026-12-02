@@ -246,6 +246,7 @@ async def run(receiver_python,gib=0,receiver_exe=None):
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
                     code=await page.locator('#peer-local').input_value()
+                    phase='worker-launch'
                     child_options={}
                     if receiver_exe:
                         # The separate, CI-only frozen worker has no source or
@@ -254,7 +255,11 @@ async def run(receiver_python,gib=0,receiver_exe=None):
                         env.pop('PYTHONPATH',None)
                         env.pop('PYTHONHOME',None)
                         if sys.platform=='win32':
-                            system=env['SystemRoot']
+                            # os.environ normalizes Windows keys to uppercase.
+                            # Read via its case-insensitive mapping, not the plain copy.
+                            system=os.environ.get('SystemRoot')
+                            if not system:
+                                raise RuntimeError('Windows SystemRoot unavailable')
                             env['PATH']=str(Path(system)/'System32')+os.pathsep+system
                         command=[str(Path(receiver_exe).resolve())]
                         child_options={'cwd':folder,'env':env}
@@ -267,6 +272,7 @@ async def run(receiver_python,gib=0,receiver_exe=None):
                         limit=1024*1024, **child_options)
                     process.stdin.write((json.dumps({'path':str(path),'code':code})+'\n').encode('ascii'))
                     await process.stdin.drain()
+                    phase='worker-answer'
                     kind,answer=await next_event(70)
                     assert kind=='answer' and not path.exists()
                     await page.locator('#peer-remote').fill(answer)
