@@ -5,15 +5,14 @@
  */
 (function(root){
   'use strict';
-  const req=name=>typeof module==='object'&&module.exports?require('./'+name+'.js'):null;
-  const D=root.SentlogDeltaSyncCore||req('delta-sync-core');
-  const C=root.SentlogRecordCollaboration||req('record-collaboration');
-  const I=root.SentlogDeltaIndexedDB||req('delta-sync-indexeddb');
-  const T=root.SentlogDeltaTransport||req('delta-sync-transport');
-  const B=root.SentlogDeltaAppBridge||req('delta-sync-app-bridge');
-  const A=root.SentlogDeltaAssets||req('delta-sync-assets');
-  const AT=root.SentlogDeltaAssetTransport||req('delta-sync-asset-transport');
-  const AR=root.SentlogDeltaAssetRuntime||req('delta-sync-asset-runtime');
+  const D=root.SentlogDeltaSyncCore||(typeof module==='object'&&module.exports?require('./delta-sync-core.js'):null);
+  const C=root.SentlogRecordCollaboration||(typeof module==='object'&&module.exports?require('./record-collaboration.js'):null);
+  const I=root.SentlogDeltaIndexedDB||(typeof module==='object'&&module.exports?require('./delta-sync-indexeddb.js'):null);
+  const T=root.SentlogDeltaTransport||(typeof module==='object'&&module.exports?require('./delta-sync-transport.js'):null);
+  const B=root.SentlogDeltaAppBridge||(typeof module==='object'&&module.exports?require('./delta-sync-app-bridge.js'):null);
+  const A=root.SentlogDeltaAssets||(typeof module==='object'&&module.exports?require('./delta-sync-assets.js'):null);
+  const AT=root.SentlogDeltaAssetTransport||(typeof module==='object'&&module.exports?require('./delta-sync-asset-transport.js'):null);
+  const AR=root.SentlogDeltaAssetRuntime||(typeof module==='object'&&module.exports?require('./delta-sync-asset-runtime.js'):null);
   const SCOPE=['ownerId','projectId','deviceId'];
   const copy=x=>root.structuredClone(x),same=(a,b)=>a&&b&&SCOPE.every(k=>a[k]===b[k]);
   const fail=(code,message)=>Object.assign(Error(message),{code});
@@ -36,8 +35,8 @@
     insist(inspectRecoveryEvidence===null||typeof inspectRecoveryEvidence==='function','DELTA_APP_CONFIG','復旧診断の設定が不正です');
     const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve(),recoveryInspection=false;
     const heavy=['controller','bridge','replica','assets','assetTransport','assetStore','store'];
-    const J=()=>root.SentlogDeltaAppJournal||req('delta-sync-app-journal');
-    const M=()=>root.SentlogDeltaMetadata||req('delta-sync-metadata');
+    const J=()=>root.SentlogDeltaAppJournal||(typeof module==='object'&&module.exports?require('./delta-sync-app-journal.js'):null);
+    const M=()=>root.SentlogDeltaMetadata||(typeof module==='object'&&module.exports?require('./delta-sync-metadata.js'):null);
     const make={store:I.createStore,transport:T.createTransport,provider:T.createRestProvider,
       replica:D.createReplica,bridge:B.createBridge,assetStore:A.createIndexedDBStore,
       assetTransport:AT.createTransport,assets:AR.createRuntime,...factories};
