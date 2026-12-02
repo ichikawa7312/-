@@ -119,6 +119,7 @@ class Receiver:
         self.last_activity=time.monotonic()
         self.pc.on('datachannel',self.on_channel)
         self.pc.on('connectionstatechange',self.on_connection)
+        self.pc.on('iceconnectionstatechange',self.on_connection)
 
     def fail(self,message):
         if self.done.is_set(): return
@@ -130,7 +131,8 @@ class Receiver:
         self.done.set()
 
     def on_connection(self):
-        if self.pc.connectionState in ('failed','closed'):
+        if (self.pc.connectionState in ('failed','closed') or
+                self.pc.iceConnectionState in ('failed','closed')):
             self.fail('Connection ended before all bytes were received')
 
     def send(self,value):
@@ -157,7 +159,7 @@ class Receiver:
                 msg=json.loads(message)
                 if self.state=='hello' and msg=={'type':'hello'}:
                     self.state='data';self.send({'type':'ready'});return
-                if self.state=='data' and msg.get('type')=='end':
+                if self.state=='data' and isinstance(msg,dict) and set(msg)=={'type','bytes'} and msg.get('type')=='end':
                     self.dest.seal(msg.get('bytes'))
                     # Published sender's final timeout is 15s. A 100GB hash
                     # pass can take much longer. ACK durable byte count only;
@@ -192,7 +194,9 @@ class Receiver:
             except asyncio.TimeoutError:pass
         if self.error or self.state!='sealed':raise RuntimeError(self.error or 'Incomplete transfer')
         # Do not delay verification or label the incomplete archive complete.
-        return await asyncio.to_thread(self.dest.verify_and_publish)
+        report=await asyncio.to_thread(self.dest.verify_and_publish)
+        self.state='verified'
+        return report
 
     async def close(self):
         await self.pc.close()

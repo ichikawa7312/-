@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
@@ -70,8 +71,28 @@ class DestinationTest(unittest.TestCase):
                 self.assertEqual(d.partial.read_bytes(),data)
             finally:d.close()
 
+def transport_state(pc):
+    sctp=pc.sctp
+    dtls=sctp.transport if sctp else None
+    ice=dtls.transport if dtls else None
+    return {'connection':pc.connectionState,'ice':pc.iceConnectionState,
+            'gathering':pc.iceGatheringState,'signaling':pc.signalingState,
+            'dtls':dtls.state if dtls else None,'sctp':sctp.state if sctp else None,
+            'iceRole':ice.role if ice else None}
+
 class PeerTest(unittest.IsolatedAsyncioTestCase):
     async def test_native_transport(self):
+        # Mandatory real host-candidate path; do not replace with loopback.
+        await self.exercise_native_transport()
+
+    async def test_native_loopback_control(self):
+        # Diagnostic only: both synthetic peers are on this runner. Compare
+        # against the unmodified host candidate test to isolate network
+        # routing from DTLS/SCTP. No production patch or browser override.
+        with patch('aioice.ice.get_host_addresses',return_value=['127.0.0.1']):
+            await self.exercise_native_transport()
+
+    async def exercise_native_transport(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest=ZipDestination(Path(tmp)/'native.zip')
             receiver=Receiver(dest);sender=RTCPeerConnection(RTCConfiguration(iceServers=[]))
@@ -83,7 +104,13 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
                 offer=decode_code(encode_code(sender.localDescription))
                 answer=await receiver.answer(offer)
                 await sender.setRemoteDescription(decode_code(encode_code(answer),'answer'))
-                await asyncio.wait_for(opened.wait(),40)
+                try:
+                    await asyncio.wait_for(opened.wait(),40)
+                except TimeoutError:
+                    print(json.dumps({'sender':transport_state(sender),
+                                      'receiver':transport_state(receiver.pc),
+                                      'channel':ch.readyState}),flush=True)
+                    raise
                 task=asyncio.create_task(receiver.receive(connect_timeout=40,idle_timeout=15))
                 try:
                     ch.send(json.dumps({'type':'hello'}))
@@ -95,7 +122,9 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue((await asyncio.wait_for(task,15))['valid_internal_checksums'])
                     self.assertEqual(dest.path.read_bytes(),data)
                 finally:
-                    if not task.done():task.cancel()
+                    if not task.done():
+                        task.cancel()
+                        await asyncio.gather(task,return_exceptions=True)
             finally:
                 await sender.close();await receiver.close()
 
