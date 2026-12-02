@@ -29,10 +29,11 @@ function receipt(r){let seq=r.pinned_head;const ack=(e,n)=>({seq:n,...Object.fro
  return {status:'exact-retry',ack:{startSeq:1,endSeq:3,receipts:r.plan_units.map(({target})=>{if(target.kind!=='atomic-group')return {...ack(target,++seq),duplicate:false};const startSeq=seq+1,events=target.events.map(e=>ack(e,++seq));return {schema:1,projectId:PID,deviceId:CURRENT,groupId:target.groupId,startSeq,endSeq:seq,events,duplicate:false};})}};}
 function history(r){let seq=0;return r.plan_units.map(({target})=>target.kind==='atomic-group'?{seq:seq+1,endSeq:seq+=target.events.length,group:clone(target)}:{seq:++seq,event:clone(target)});}
 const fromArgs=a=>({pid:a.p_project_id,old_did:a.p_old_device_id,new_did:a.p_device_id,bid:a.p_baseline_id,pinned_head:a.p_pinned_head,batch_key:a.p_batch_key,plan_units:a.p_plan_units});
-let generation=1,lose=false,transport=null,session=null;
+let generation=1,lose=false,transport=null,session=null,fixtureCalls=0;
 function create(){
  const provider=T.createRestProvider({url:'https://synthetic.invalid',key:'fixture',Socket:null,channelFactory:null,session:()=>({access_token:'synthetic-token',user:{id:OWNER}}),fetch:async(url,options)=>{
    ok(new URL(url).origin==='https://synthetic.invalid','Unexpected target');
+   fixtureCalls++;
    if(url.endsWith('/auth/v1/user'))return {ok:true,status:200,text:async()=>JSON.stringify({id:OWNER})};
    const name=url.split('/').pop(),args=JSON.parse(options.body),accepted=read('accepted');
    let value;
@@ -71,12 +72,30 @@ async function stage2(){
  create();try{
   const row=await session.read(cp.id);
   ok(row&&row.requestSha256===cp.requestSha256&&['uncertain','verified'].includes(row.state),'Durable request missing or changed');
+  if(navigator.onLine===false){
+   const calls=fixtureCalls,accepted=read('accepted');
+   ok(accepted?.sends===1,'Synthetic receipt evidence missing');
+   if(row.state==='uncertain'){
+    let blocked=false;
+    try{await session.resume(row.id);}catch(e){if(e.code!=='DELTA_OFFLINE')throw e;blocked=true;}
+    ok(blocked,'Offline transport must refuse authentication');
+   }
+   const retained=await session.read(row.id);
+   ok(retained.state===row.state&&retained.requestSha256===cp.requestSha256&&canon(retained.request)===canon(row.request)&&
+      canon(read('accepted'))===canon(accepted)&&fixtureCalls===calls,'Offline request or receipt evidence changed');
+   show({stage:'2a: offline retained',build,requestSha256:retained.requestSha256,state:retained.state,sends:accepted.sends,fixtureCalls:fixtureCalls-calls,sourceAckAuthorized:false,online:navigator.onLine,instruction:'通信を戻してから手順2をもう一度実行してください。'});
+   return;
+  }
   const verified=await session.resume(row.id);
   ok(verified.state==='verified'&&verified.proof.matchedUnits===2&&verified.proof.sourceAckAuthorized===false&&verified.requestSha256===cp.requestSha256&&read('accepted').sends===1,'Receipt verification failed');
   show({stage:'2: exact receipt verified',build,requestSha256:verified.requestSha256,historySha256:verified.proof.historySha256,matchedUnits:2,events:3,sends:1,sourceAckAuthorized:false,online:navigator.onLine,userAgent:navigator.userAgent,physicalDevice:'operator verification required',scope:'synthetic session only'});
  }finally{close();}
 }
 let busy=false;const pageId=crypto.randomUUID();
+function networkStatus(){ $('network').textContent=navigator.onLine?'online':'offline'; }
+window.addEventListener('online',networkStatus);
+window.addEventListener('offline',networkStatus);
+networkStatus();
 function buttons(){ $('start').disabled=busy||!!read('checkpoint')||!!read('accepted');$('resume').disabled=busy||!read('checkpoint')||read('checkpoint').page===pageId;}
 function run(fn){return async()=>{if(busy)return;busy=true;buttons();try{await fn();}catch(e){show({stage:'STOP',code:e.code||e.name,error:e.message,build});}finally{busy=false;buttons();}};}
 try{

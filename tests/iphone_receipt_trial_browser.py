@@ -41,14 +41,25 @@ try:
         # The origin stays stopped even during this emulation transition.
         context.set_offline(False)
         context.set_offline(True)
+        expect(page.locator('#network')).to_have_text('offline', timeout=20000)
+        page.locator('#resume').click()
+        expect(page.locator('#result')).to_contain_text('2a: offline retained', timeout=20000)
+        offline=json.loads(page.locator('#result').inner_text())
+        assert offline['requestSha256']==first['requestSha256'] and offline['sends']==1
+        assert offline['state']=='uncertain' and offline['fixtureCalls']==0 and offline['sourceAckAuthorized'] is False
+        assert offline['online'] is False
+        # Restore the online indicator, keeping the origin stopped. Only the
+        # synthetic fetch fixture can supply the receipt.
+        context.set_offline(False)
+        expect(page.locator('#network')).to_have_text('online', timeout=20000)
         page.locator('#resume').click()
         expect(page.locator('#result')).to_contain_text('2: exact receipt verified', timeout=20000)
         result=json.loads(page.locator('#result').inner_text())
         assert result['requestSha256']==first['requestSha256'] and result['sends']==1
         assert result['events']==3 and result['matchedUnits']==2 and result['sourceAckAuthorized'] is False
-        assert result['online'] is False, f'Offline browser indicator not applied: {result}'
+        assert result['online'] is True
         context.close()
-        print(json.dumps({'engine':a.engine,'physical_iPhone':False,'origin_unreachable':True,'offline_restart':result},ensure_ascii=False))
+        print(json.dumps({'engine':a.engine,'physical_iPhone':False,'origin_unreachable':True,'offline_restart':offline,'online_synthetic_reconciliation':result},ensure_ascii=False))
 finally:
     if not server_stopped:
         server.shutdown();server.server_close()
