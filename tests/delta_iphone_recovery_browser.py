@@ -1,0 +1,125 @@
+"""Native browser recovery experiment, disposable localhost profile only."""
+import argparse, functools, json, tempfile, threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+SETUP=r"""async()=>{
+ const {C,D,disk,retry,createHash}=RecoveryTest;
+ const assert=(v,m)=>{if(!v)throw Error(m);};
+ const hash=v=>createHash('sha256').update(JSON.stringify(C.canonical(v))).digest('hex');
+ assert(createHash('sha256').update('abc').digest('hex')==='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad','SHA adapter');
+ const old={ownerId:'owner',projectId:'project',deviceId:'old'},now={...old,deviceId:'new'},localProjectId='local';
+ const baseline={schema:1,state:'active',deltaEnabled:true,baselineId:'base',ownerId:old.ownerId,projectId:old.projectId,
+  clientProjectId:localProjectId,snapshotRevision:1,snapshotSha256:'a'.repeat(64),manifestSha256:'b'.repeat(64),metadataManifestSha256:'c'.repeat(64)};
+ const event=D.diffRecord(null,C.upgrade({id:'r',memo:'未送信 🌧️',photos:[{id:'p',name:'photo.jpg',size:3,sha256:createHash('sha256').update('ABC').digest('hex')}]}),
+  {eventId:'e',projectId:old.projectId,deviceId:old.deviceId,drawingId:'d'});
+ const state={version:2,scope:old,cursor:0,records:{[D.keyOf('d','r')]:event.record},outbox:[event]};
+ const envelope={storageVersion:1,revision:1,scope:old,state,provenance:{version:1,scope:old,baseline,
+  source:{localProjectId,fingerprint:'d'.repeat(64)},initialStateSha256:hash(state)}};
+ async function seed(name,version,stores,write){
+  const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(name,version);
+   q.onupgradeneeded=()=>{for(const [n,o] of stores)q.result.createObjectStore(n,o);};
+   q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+  try{await new Promise((resolve,reject)=>{const tx=db.transaction(stores.map(x=>x[0]),'readwrite');
+   tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);write(tx);});}finally{db.close();}
+ }
+ await seed('sentlog-delta-v1',1,[['replicas']],t=>t.objectStore('replicas').put(envelope,JSON.stringify(Object.values(old))));
+ const WJ='sentlog_delta_journal_v1',WC='sentlog_delta_control_v1',WF='files';
+ await seed('surveyFieldNoteDB',2,[[WJ],[WC],[WF]],t=>{
+  t.objectStore(WC).put({version:1,kind:'binding',id:'binding',scope:old,localProjectId,
+   baselineId:'base',phase:'active',ackedSeq:1,cutoffSeq:0},'binding:'+localProjectId);
+  t.objectStore(WC).put(1,'clock');
+  t.objectStore(WJ).put({version:1,kind:'sentlog-app-intent',id:'wal:1',seq:1,projectIds:[localProjectId],drawingIds:['d'],changes:[],files:[]},1);
+  const meta={id:'d',sourceType:'pdf',fileName:'drawing.pdf'};
+  t.objectStore(WF).put(JSON.stringify({projects:[{id:localProjectId,drawings:[meta]}]}),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
+  t.objectStore(WF).put(JSON.stringify({...meta,shapes:[]}),'__sentlog_record__:surveyFieldNoteDrawingV1:d');
+  t.objectStore(WF).put(new Blob(['PDF']),'background:d');
+  t.objectStore(WF).put(new Blob(['ABC']),'photo:d:p');
+ });
+ await seed('sentlog-original-photos-v1',1,[['photos'],['meta',{keyPath:'key'}]],t=>{
+  const blob=new Blob(['CAMERA'],{type:'image/jpeg'});
+  t.objectStore('photos').put(blob,'d:p');
+  t.objectStore('meta').put({key:'d:p',drawingId:'d',photoId:'p',size:blob.size,projectId:localProjectId,originalRevision:'original-v1'});
+ });
+ let generation=0;
+ const transport={getScope:()=>now,inspect:async()=>({...now,enabled:true,headSeq:0,baseline}),
+  list:async()=>{throw Error('empty head');},push(){throw Error('never send');}};
+ const opts={indexedDB,oldScope:old,scope:now,localProjectId,baselineId:'base',transport,currentScope:()=>now,authGeneration:()=>generation};
+ const e=await disk.inspectRecoveryBatchEvidence(opts);
+ assert(e.batchEvidence.draft.request?.plan_units.length===1,'expected draft');
+ assert(e.photoReferences.requiredRevisions>0&&e.photoReferences.missingOriginal===0,'photo reference');
+ assert(e.readyForReplay===false&&e.batchEvidence.authorized===false,'unauthorized only');
+ const before=[e.disk.oldReplicaSha256,e.retainedWal.sha256,e.cameraOriginalStore.sha256];
+ let rejected=false;
+ try{await disk.inspectRecoveryBatchEvidence({...opts,transport:{...transport,inspect:async()=>{generation++;return transport.inspect();}}});}
+ catch(error){rejected=error.code==='RECOVERY_AUTH_CHANGED';}
+ assert(rejected,'same-scope auth change must stop inspection');
+ assert(!(await indexedDB.databases()).some(d=>d.name==='sentlog-isolated-recovery-retry-v1'),'inspection created journal');
+ let frozen=null,durability='strict';
+ try{frozen=await retry.retainFrozenRequest({indexedDB,evidence:e,currentScope:now});}
+ catch(error){if(error.code!=='RETRY_DURABILITY')throw error;durability='unsupported';}
+ const after=await disk.inspectRecoveryBatchEvidence(opts);
+ assert(JSON.stringify(before)===JSON.stringify([after.disk.oldReplicaSha256,after.retainedWal.sha256,after.cameraOriginalStore.sha256]),'source changed');
+ return {before,durability,frozen,old,now,localProjectId,baseline};
+}"""
+RESTORE=r"""async saved=>{
+ const {disk,retry,C}=RecoveryTest,{old,now,localProjectId,baseline}=saved;
+ const assert=(v,m)=>{if(!v)throw Error(m);};
+ const row=await retry.readFrozenRequest({indexedDB,currentScope:now});
+ assert(C.equal(row,saved.frozen),'frozen request differs after restart');
+ const transport={getScope:()=>now,inspect:async()=>({...now,enabled:true,headSeq:0,baseline}),
+  list:async()=>{throw Error('no history');},push(){throw Error('never send');},lookupRecoveryReceipt:async()=>({status:'unknown'})};
+ if(row){
+  const r=await retry.inspectFrozenReceiptLookup({indexedDB,scope:now,transport,currentScope:()=>now,authGeneration:()=>0});
+  assert(r.receiptState==='unknown'&&!r.readyForReplay&&!r.ackAuthorized,'unknown authorized send');
+ }
+ const e=await disk.inspectRecoveryBatchEvidence({indexedDB,oldScope:old,scope:now,localProjectId,baselineId:'base',transport,currentScope:()=>now,authGeneration:()=>0});
+ assert(C.equal(saved.before,[e.disk.oldReplicaSha256,e.retainedWal.sha256,e.cameraOriginalStore.sha256]),'source changed after restart');
+ return {preserved:true,retryReopened:!!row,unknownNeverAuthorizes:!!row};
+}"""
+def main():
+ p=argparse.ArgumentParser()
+ p.add_argument('--browser',choices=['chromium','webkit'],required=True)
+ p.add_argument('--bundle',type=Path,required=True)
+ p.add_argument('--output',type=Path,required=True)
+ a=p.parse_args()
+ report={'browser':a.browser,'status':'running','physical_iPhone':False}
+ with tempfile.TemporaryDirectory() as tmp:
+  root=Path(tmp);(root/'index.html').write_text('<!doctype html><meta charset=utf-8><script src="bundle.js"></script>')
+  (root/'bundle.js').write_bytes(a.bundle.read_bytes())
+  (root/'sw.js').write_text("""self.addEventListener('install',e=>e.waitUntil(caches.open('recovery-test').then(c=>c.addAll(['./index.html','./bundle.js'])).then(()=>self.skipWaiting())));
+self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch',e=>e.respondWith(caches.match(e.request).then(r=>r||Response.error())));""")
+  server=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(SimpleHTTPRequestHandler,directory=root))
+  threading.Thread(target=server.serve_forever,daemon=True).start()
+  url=f'http://127.0.0.1:{server.server_port}/index.html'
+  try:
+   with sync_playwright() as pw:
+    engine=getattr(pw,a.browser);profile=str(root/'profile')
+    context=engine.launch_persistent_context(profile,headless=True)
+    page=context.pages[0] if context.pages else context.new_page()
+    page.goto(url)
+    page.evaluate("async()=>{await navigator.serviceWorker.register('./sw.js');await navigator.serviceWorker.ready;}")
+    page.wait_for_function('!!navigator.serviceWorker.controller')
+    saved=page.evaluate(SETUP);report['strict_durability']=saved['durability']
+    context.set_offline(True);page.reload(wait_until='domcontentloaded')
+    report['offline_reload']=page.evaluate(RESTORE,saved)
+    context.close()
+    context=engine.launch_persistent_context(profile,headless=True);context.set_offline(True)
+    page=context.pages[0] if context.pages else context.new_page()
+    page.goto(url,wait_until='domcontentloaded');report['offline_new_process']=page.evaluate(RESTORE,saved)
+    context.close()
+    if saved['durability']!='strict':
+     report['status']='source-preservation-only'
+     raise RuntimeError('Strict retry durability unavailable; recovery remains blocked')
+    report['status']='passed'
+  except Exception as e:
+   report['error']=str(e)
+   if report['status']=='running':report['status']='failed'
+   raise
+  finally:
+   server.shutdown();server.server_close()
+   a.output.parent.mkdir(parents=True,exist_ok=True)
+   a.output.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
+if __name__=='__main__':main()
