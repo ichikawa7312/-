@@ -28,11 +28,13 @@
   function createRuntime({records,url,key,session,ensureSession,authGeneration,subscribeAuth,deviceId,authorizeScope=async()=>{},
     install,applyProjection,readFile,withFileLock,actor,onStatus=()=>{},onPhotoReceived=()=>{},onFileJournaled=()=>{},canProject=()=>true,recoverShared=null,
     network=()=>root.navigator?.onLine!==false,visible=()=>!root.document?.hidden,
-    factories={},inspectRecoveryEvidence=null,fetch:fetcher=root.fetch}={}){
+    factories={},inspectRecoveryEvidence=null,retainRecoveryRequest=null,fetch:fetcher=root.fetch}={}){
     insist(records?.deltaJournal&&[session,ensureSession,authGeneration,subscribeAuth,deviceId,install,
       applyProjection,readFile,withFileLock,actor,canProject,onFileJournaled].every(x=>typeof x==='function')&&(recoverShared===null||typeof recoverShared==='function'),
       'DELTA_APP_CONFIG','編集・保存・同期の接続方法を確認できません');
     insist(inspectRecoveryEvidence===null||typeof inspectRecoveryEvidence==='function','DELTA_APP_CONFIG','復旧診断の設定が不正です');
+    insist(retainRecoveryRequest===null||(typeof retainRecoveryRequest==='function'&&inspectRecoveryEvidence!==null),
+      'DELTA_APP_CONFIG','復旧準備の設定が不正です');
     const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve(),recoveryInspection=false;
     const heavy=['controller','bridge','replica','assets','assetTransport','assetStore','store'];
     const J=()=>root.SentlogDeltaAppJournal||(typeof module==='object'&&module.exports?require('./delta-sync-app-journal.js'):null);
@@ -181,7 +183,16 @@
     // never uses the old device as the transport identity, and does not
     // refresh auth, create a replica, subscribe to realtime, or send/ACK.
     // The production constructor does not enable the scanner.
-    async function inspectHistoricRecovery(cp,{signal}={}){
+    async function inspectHistoricRecovery(cp,options={}){
+      return historicRecovery(cp,options,false);
+    }
+    // Explicit CI-only opt-in: retain an immutable, unauthorized request in
+    // the isolated retry journal. No send, ACK, rebind or source-store write.
+    async function prepareHistoricRecovery(cp,options={}){
+      insist(retainRecoveryRequest!==null,'DELTA_RECOVERY_DISABLED','復旧準備は未提供です');
+      return historicRecovery(cp,options,true);
+    }
+    async function historicRecovery(cp,{signal}={},prepare){
       insist(inspectRecoveryEvidence!==null,'DELTA_RECOVERY_DISABLED','復旧診断は未提供です');
       insist(!closed&&!recoveryInspection&&!signal?.aborted&&cp?.id&&cp?.client_key,
         'DELTA_RECOVERY_BUSY','復旧診断を開始できません');
@@ -234,7 +245,23 @@
           same(evidence.oldScope,binding.scope)&&same(evidence.currentScope,scope)&&
           evidence.localProjectId===project.client_key&&evidence.baselineId===binding.baselineId,
           'DELTA_RECOVERY_EVIDENCE','診断結果の安全条件が一致しません');
-        return evidence;
+        if(!prepare)return evidence;
+        const draft=evidence.batchEvidence?.draft;
+        insist(draft?.authorized===false&&draft.reason===null&&draft.request&&
+          evidence.observedAuthGeneration===generation,
+          'DELTA_RECOVERY_EVIDENCE','安全な再送準備に必要な証跡が揃っていません');
+        // Hold the coordinator's inspection lock through strict journal
+        // preparation. A later auth/binding change stops the operation but
+        // must never remove a request that may already be durably frozen.
+        verify();
+        const row=await retainRecoveryRequest({indexedDB:root.indexedDB,evidence,currentScope:copy(scope)});
+        verify();
+        const finalBinding=await journal.readBindingState(project.client_key);verify();
+        insist(C.equal(binding,finalBinding),'DELTA_RECOVERY_CHANGED','準備中に保存先が変わりました');
+        insist(row?.authorized===false&&same(row.oldScope,binding.scope)&&same(row.currentScope,scope)&&
+          C.equal(row.request,draft.request)&&row.observationSha256===evidence.batchEvidence.observationSha256,
+          'DELTA_RECOVERY_EVIDENCE','保持した復旧要求が診断結果と一致しません');
+        return {kind:'isolated-app-recovery-preparation-v1',row,readyForReplay:false,ackAuthorized:false};
       }finally{try{transport?.close();}finally{recoveryInspection=false;}}
     }
     function assertConfirmable(c,local){
@@ -492,7 +519,7 @@
       check(c);await c.controller.project();check(c);return {saved:true};
       });
     }
-    return {inspect,inspectHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
+    return {inspect,inspectHistoricRecovery,prepareHistoricRecovery,sync,photos,suspendPhotos,checkpoint,archiveProof,resolveMetadata,
       isActive:id=>contexts.get(id)?.mode?.enabled===true,
       wake(){for(const c of contexts.values())if(current(c)){c.transport.wake();
         if(c.parked)queueParked(c);else{c.replica?.onOnline();projectSoon(c);}}},

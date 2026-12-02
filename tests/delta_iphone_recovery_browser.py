@@ -81,24 +81,35 @@ SETUP=r"""async()=>{
  const disabled=RecoveryTest.app.createRuntime(appOptions);
  let disabledRejected=false;
  try{await disabled.inspectHistoricRecovery(cp);}catch(error){disabledRejected=error.code==='DELTA_RECOVERY_DISABLED';}
- finally{disabled.close();}
  assert(disabledRejected&&rpcReads===0,'default app must not start diagnostic');
- const integrated=RecoveryTest.app.createRuntime({...appOptions,inspectRecoveryEvidence:disk.inspectRecoveryBatchEvidence});
+ disabledRejected=false;
+ try{await disabled.prepareHistoricRecovery(cp);}catch(error){disabledRejected=error.code==='DELTA_RECOVERY_DISABLED';}
+ finally{disabled.close();}
+ assert(disabledRejected&&rpcReads===0,'default app must not prepare retry');
+ const integrated=RecoveryTest.app.createRuntime({...appOptions,inspectRecoveryEvidence:disk.inspectRecoveryBatchEvidence,
+  retainRecoveryRequest:retry.retainFrozenRequest});
+ let frozen=null,durability='strict';
  try{
   const actual=await integrated.inspectHistoricRecovery(cp);
   assert(actual.readyForReplay===false&&actual.batchEvidence.authorized===false,'app boundary authorized recovery');
   assert(C.equal(before,[actual.disk.oldReplicaSha256,actual.retainedWal.sha256,actual.cameraOriginalStore.sha256]),'app scanner changed source');
   assert(actual.batchEvidence.draft.request?.plan_units.length===1,'app scanner did not inspect durable pending edit');
+  assert(!(await indexedDB.databases()).some(d=>d.name==='sentlog-isolated-recovery-retry-v1'),'diagnostic created journal');
+  try{
+   const prepared=await integrated.prepareHistoricRecovery(cp);
+   assert(!prepared.readyForReplay&&!prepared.ackAuthorized&&prepared.row.authorized===false,'app preparation authorized send');
+   frozen=prepared.row;
+   assert(C.equal(frozen.request,actual.batchEvidence.draft.request),'app froze different request');
+   const again=await integrated.prepareHistoricRecovery(cp);
+   assert(C.equal(again.row,frozen),'app retry replaced frozen request');
+  }catch(error){if(error.code!=='RETRY_DURABILITY')throw error;durability='unsupported';}
  }finally{integrated.close();}
- assert(rpcReads>0&&transportClosed===1,'app diagnostic did not close read transport');
+ assert(rpcReads>0&&transportClosed===(frozen?3:2),'app recovery did not close read transport');
  let rejected=false;
  try{await disk.inspectRecoveryBatchEvidence({...opts,transport:{...transport,inspect:async()=>{generation++;return transport.inspect();}}});}
  catch(error){rejected=error.code==='RECOVERY_AUTH_CHANGED';}
  assert(rejected,'same-scope auth change must stop inspection');
- assert(!(await indexedDB.databases()).some(d=>d.name==='sentlog-isolated-recovery-retry-v1'),'inspection created journal');
- let frozen=null,durability='strict';
- try{frozen=await retry.retainFrozenRequest({indexedDB,evidence:e,currentScope:now});}
- catch(error){if(error.code!=='RETRY_DURABILITY')throw error;durability='unsupported';}
+ assert(C.equal(await retry.readFrozenRequest({indexedDB,currentScope:now}),frozen),'auth change altered frozen request');
  const after=await disk.inspectRecoveryBatchEvidence(opts);
  assert(JSON.stringify(before)===JSON.stringify([after.disk.oldReplicaSha256,after.retainedWal.sha256,after.cameraOriginalStore.sha256]),'source changed');
  return {before,durability,frozen,old,now,localProjectId,baseline,appBoundaryVerified:true};
