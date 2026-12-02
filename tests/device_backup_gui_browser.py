@@ -6,6 +6,8 @@ No Tk UI automation, real device data, external relay, browser security
 override, or production writes.
 """
 import asyncio
+import csv
+import io
 from collections import Counter
 import hashlib
 from http.server import ThreadingHTTPServer
@@ -35,6 +37,56 @@ def worker_process():
         print(json.dumps([kind,value],ensure_ascii=True),flush=True)
     worker(Path(request['path']),decode_code(request['code']),emit,cancel)
 
+
+# Add explicit geometry and distinct associations to the isolated fixture.
+# Identical drawing/damage display names must not hide record mix-ups.
+SEED_ASSOCIATIONS = r"""async () => {
+    const request=r=>new Promise((resolve,reject)=>{
+        r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    const db=await request(indexedDB.open('surveyFieldNoteDB'));
+    const ws={projects:[
+        {id:'P1',name:'PRIVATE_案件',drawings:[{id:'D1',name:'PRIVATE_図面'}]},
+        {id:'P2',name:'PRIVATE_案件2',drawings:[{id:'D2',name:'PRIVATE_図面'}]}
+    ]};
+    const first={id:'S1',name:'ひび割れ①',type:'line',x1:12.5,y1:31.25,
+        x2:83.75,y2:92.5,crackWidth:'0.20',comment:'PRIVATE_調査コメント',
+        photos:[{id:'A1',name:'PRIVATE_IMG_0001.jpg'}]};
+    const second={id:'S2',name:'ひび割れ①',type:'polyline',
+        points:[{x:14.5,y:15.5},{x:26.25,y:37.75},{x:40,y:42}],
+        crackWidth:'0.35',comment:'PRIVATE_2, "引用"\n改行',
+        photos:[{id:'A2',name:'PRIVATE_IMG_0002.jpg'}]};
+    const third={id:'S3',name:'ひび割れ①',type:'line',x1:90,y1:80,
+        x2:70,y2:60,crackWidth:'0.45',comment:'PRIVATE_別図面',photos:[]};
+    try{
+        await new Promise((resolve,reject)=>{
+            const tx=db.transaction(['files','sentlog_delta_journal_v1','sentlog_delta_control_v1'],'readwrite');
+            tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+            const files=tx.objectStore('files');
+            files.put(JSON.stringify(ws),'__sentlog_record__:surveyFieldNoteWorkspaceV1');
+            files.put(JSON.stringify({shapes:[first,second]}),'__sentlog_record__:surveyFieldNoteDrawingV1:D1');
+            files.put(JSON.stringify({shapes:[third]}),'__sentlog_record__:surveyFieldNoteDrawingV1:D2');
+            files.put(new Blob([new Uint8Array([9,8,7,6,5,4,3,2,1])],{type:'image/jpeg'}),'photo:D1:A2');
+            files.put(new Blob(['0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n'],{type:'application/dxf'}),'background:D2');
+            tx.objectStore('sentlog_delta_journal_v1').put(
+                {kind:'pending',projectId:'P2',body:{shapeId:'S3',drawingId:'D2',crackWidth:'0.50',comment:'PRIVATE_別図面の未送信'}},2);
+            tx.objectStore('sentlog_delta_control_v1').put({kind:'scope',cursor:2},'P2');
+        });
+    }finally{db.close();}
+    const originals=await request(indexedDB.open('sentlog-original-photos-v1'));
+    try{
+        await new Promise((resolve,reject)=>{
+            const tx=originals.transaction(['photos','meta'],'readwrite');
+            tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+            tx.objectStore('photos').put(new Blob([new Uint8Array([9,8,7,6,5,4,3,2,1])],{type:'image/jpeg'}),'D1:A2');
+            tx.objectStore('meta').put({key:'D1:A2',projectId:'P1',drawingId:'D1',size:9});
+        });
+    }finally{originals.close();}
+    localStorage.setItem('surveyFieldNoteWorkspaceV1',JSON.stringify(ws));
+    localStorage.setItem('surveyFieldNoteDrawingV1:D2',JSON.stringify({shapes:[third]}));
+    localStorage.setItem('sentlogCloudProjectSyncV2:P2',JSON.stringify({cursor:2}));
+    return {workspace:ws,drawings:{D1:[first,second],D2:[third]}};
+}"""
 
 # Compare the exact synthetic record keys AND associated values, not only
 # an unordered collection of photo hashes. Keep reads bounded: the large
@@ -68,7 +120,8 @@ SNAPSHOT_SMALL = r"""async () => {
         }finally{db.close();}
     }
     return {rows,local:[
-        'surveyFieldNoteWorkspaceV1','sentlogCloudDeviceV1','sentlogCloudSessionV1'
+        'surveyFieldNoteWorkspaceV1','sentlogCloudDeviceV1','sentlogCloudSessionV1',
+        'surveyFieldNoteDrawingV1:D2','sentlogCloudProjectSyncV2:P2'
     ].map(key=>[key,localStorage.getItem(key)])};
 }"""
 
@@ -86,7 +139,7 @@ def normalized_value(value):
 def record_key(db,store,key):
     return db,store,json.dumps(key,sort_keys=True,ensure_ascii=False)
 
-def check_exact_fixture(z, snapshot, expected, size):
+def check_exact_fixture(z, snapshot, expected, size, associations):
     wanted={record_key(db,store,key):normalized_value(value)
             for db,store,key,value in snapshot['rows']}
     assert len(wanted)==len(snapshot['rows'])
@@ -116,9 +169,28 @@ def check_exact_fixture(z, snapshot, expected, size):
             assert key not in saved, 'Authentication token exported'
         else:
             assert saved.get(key)==value, 'Local metadata differs'
-    csv=z.read('コメント・損傷一覧.csv').decode('utf-8-sig')
-    for field in ('PRIVATE_案件','PRIVATE_調査コメント','ひび割れ①','0.20'):
-        assert field in csv, 'Expected synthetic comment/damage data absent from CSV'
+    # Parse CSV structurally, including quoted commas and embedded newlines.
+    rows=list(csv.DictReader(io.StringIO(z.read('コメント・損傷一覧.csv').decode('utf-8-sig'),newline='')))
+    refs={d['id']:(p['id'],p['name'],d['name'])
+          for p in associations['workspace']['projects'] for d in p['drawings']}
+    expected_rows={(drawing,shape['id']):(i,shape)
+                   for drawing,shapes in associations['drawings'].items()
+                   for i,shape in enumerate(shapes,1)}
+    found=set()
+    for row in rows:
+        key=(row['図面ID'],row['記録ID'])
+        assert key in expected_rows and key not in found, 'Unexpected or duplicate CSV record'
+        found.add(key)
+        order,shape=expected_rows[key]
+        project,name,drawing_name=refs[key[0]]
+        assert (row['案件ID'],row['案件名'],row['図面名'])==(project,name,drawing_name)
+        assert row['順番']==str(order)
+        assert row['損傷名称（参考）']==shape['name']
+        assert row['ひび割れ幅候補（参考）']==shape['crackWidth']
+        assert row['コメント候補（参考）']=='comment: '+shape['comment']
+        assert json.loads(row['記録全文JSON'])==shape, 'CSV geometry or photo metadata differs'
+    assert found==expected_rows.keys(), 'Missing CSV record'
+    assert manifest['commentsCSV']['rows']==len(expected_rows)
     return len(actual)
 
 
@@ -156,16 +228,20 @@ async def run(receiver_python,gib=0):
                 ctx=await p.chromium.launch_persistent_context(
                     user_data_dir=str(Path(folder)/'source'),headless=True)
                 page=ctx.pages[0] if ctx.pages else await ctx.new_page()
+                phase='seed'
                 try:
                     await page.goto(url)
                     await page.evaluate(SEED)
+                    associations=await page.evaluate(SEED_ASSOCIATIONS)
                     estimate=await page.evaluate('async()=>await navigator.storage.estimate()')
                     print(json.dumps({'phase':'quota-preflight','availableBytes':estimate['quota']-estimate['usage'],'payloadBytes':payload}),flush=True)
                     assert estimate['quota']-estimate['usage']>payload+128*1024*1024, 'Insufficient synthetic browser quota'
                     await page.evaluate(SEED_LARGE,fixture)
                     assert await page.evaluate(FINGERPRINT,fixture)==expected
+                    phase='snapshot'
                     before=await page.evaluate(READONLY)
                     snapshot=await page.evaluate(SNAPSHOT_SMALL)
+                    phase='pairing'
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
                     code=await page.locator('#peer-local').input_value()
@@ -191,6 +267,7 @@ async def run(receiver_python,gib=0):
                         };return w;
                       }});
                     }""")
+                    phase='transfer'
                     await page.locator('#start').click()
                     deadline=time.monotonic()+(45*60 if gib else 180)
                     sealed=False
@@ -209,13 +286,15 @@ async def run(receiver_python,gib=0):
                     assert path.stat().st_size==verified_bytes
                     assert not path.with_name(path.name+'.partial').exists()
                     await page.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=15000)
+                    phase='source-recheck'
                     assert await page.evaluate(READONLY)==before
                     assert await page.evaluate(SNAPSHOT_SMALL)==snapshot, 'Synthetic source metadata changed'
                     assert await page.evaluate(FINGERPRINT,fixture)==expected
+                    phase='archive-verification'
                     assert verify(path)['valid_internal_checksums']
                     with zipfile.ZipFile(path) as z:
                         assert z.testzip() is None
-                        records_verified=check_exact_fixture(z,snapshot,expected,size)
+                        records_verified=check_exact_fixture(z,snapshot,expected,size,associations)
                         hashes=[]
                         for item in z.infolist():
                             if item.file_size!=size:continue
@@ -235,7 +314,7 @@ async def run(receiver_python,gib=0):
                 except Exception as exc:
                     # Do not print pairing codes or paths from browser exceptions.
                     print(json.dumps({'guiWorker':True,'status':'failed',
-                        'exception':type(exc).__name__,'events':kinds[-10:]}),flush=True)
+                        'exception':type(exc).__name__,'phase':phase,'events':kinds[-10:]}),flush=True)
                     raise SystemExit(1) from None
                 finally:
                     try:
