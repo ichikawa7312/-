@@ -20,6 +20,37 @@ function init({available,enableStart}){
  const copy=root.document.createElement('button');
  copy.id='peer-copy';copy.type='button';copy.className='secondary';
  copy.textContent='接続コードをコピー';local.after(copy);
+ const paste=root.document.createElement('button');
+ paste.id='peer-paste';paste.type='button';paste.className='secondary';
+ paste.textContent='受け取った接続コードを貼り付け';remote.after(paste);
+ remote.setAttribute('autocapitalize','off');
+ remote.setAttribute('autocorrect','off');
+ remote.setAttribute('spellcheck','false');
+ remote.placeholder='相手から受け取ったコードをここへ貼り付け';
+ remote.addEventListener('input',refresh);
+ paste.addEventListener('click',async()=>{
+  if(paste.disabled)return;
+  const ticket=serial;
+  try{
+   const value=await root.navigator.clipboard.readText();
+   if(ticket!==serial||phase!=='await-remote'||!available()||busy)return;
+   if(!value.trim()){
+    status.textContent='コピーした接続コードがありません。相手側のコードをコピーしてください。';
+    return;
+   }
+   if(value.length>192*1024){
+    status.textContent='貼り付ける接続コードが長すぎます。相手側のコードだけをコピーしてください。';
+    return;
+   }
+   remote.value=value;
+   status.textContent='接続コードを貼り付けました。「相手の接続情報を適用」を押してください。';
+   refresh();
+  }catch{
+   if(ticket!==serial||phase!=='await-remote')return;
+   remote.focus();
+   status.textContent='自動貼り付けを利用できません。入力欄を長押しして「ペースト」を選んでください。';
+  }
+ });
  copy.addEventListener('click',async()=>{
   if(!local.value)return;
   try{await root.navigator.clipboard.writeText(local.value);
@@ -30,7 +61,8 @@ function init({available,enableStart}){
   const configurable=available()&&!busy;
   send.disabled=!configurable||role!==null;
   receive.disabled=!configurable||role!==null||!canReceive;
-  apply.disabled=!configurable||phase!=='await-remote';
+  apply.disabled=!configurable||phase!=='await-remote'||!remote.value.trim();
+  paste.disabled=!configurable||phase!=='await-remote';
   reset.disabled=!configurable||role===null;
   remote.disabled=!configurable||phase!=='await-remote';
   copy.disabled=!configurable||!local.value;
@@ -74,17 +106,23 @@ function init({available,enableStart}){
   const bytes=new TextEncoder().encode(JSON.stringify(data));
   let ascii='';
   for(const byte of bytes)ascii+=String.fromCharCode(byte);
-  return PREFIX+root.btoa(ascii).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  const token=root.btoa(ascii).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  // Put the marker on its own line, and wrap the payload. Avoid looking
+  // like a custom-scheme URL to Outlook; retain compatibility with old readers.
+  return PREFIX+'\n'+(token.match(/.{1,64}/g)||[]).join('\n');
  }
  function description(value,type){
   if(typeof value!=='string'||value.length>192*1024)throw Error('接続情報が大きすぎます');
   let data;
   try{
    const trimmed=value.trim();
-   if(trimmed.startsWith(PREFIX)){
-    // Email or message wrapping must not corrupt an otherwise intact code.
-    // Strip only whitespace/zero-width separators, never repair altered bytes.
-    const token=trimmed.slice(PREFIX.length).replace(/[\s\u200b\u200c\u200d\ufeff]/g,'');
+   // Mail clients may lowercase the URI scheme. Only the marker is
+   // case-insensitive; the base64 payload remains exactly case-sensitive.
+   const marker=/^slzip1\s*:/i.exec(trimmed);
+   if(marker){
+    // Email wrapping must not corrupt an intact code. Strip only
+    // whitespace/zero-width separators, never guess altered payload bytes.
+    const token=trimmed.slice(marker[0].length).replace(/[\s\u200b\u200c\u200d\ufeff]/g,'');
     if(!token||!/^[A-Za-z0-9_-]+$/.test(token)||token.length%4===1)throw Error('invalid code');
     const ascii=root.atob(token.replace(/-/g,'+').replace(/_/g,'/'));
     const bytes=Uint8Array.from(ascii,c=>c.charCodeAt(0));
@@ -95,8 +133,9 @@ function init({available,enableStart}){
     if(trimmed.length>128*1024)throw Error('oversize JSON');
     data=JSON.parse(trimmed);
    }
-  }catch{throw Error('接続コードを読み取れません。相手側で全文コピーし、貼り付け直してください');}
-  if(data?.type!==type||typeof data.sdp!=='string'||!data.sdp.startsWith('v=0')||
+  }catch{throw Error('接続コードを読み取れません。相手側の接続コードを全文コピーして貼り付け直してください');}
+  if(data?.type!==type)throw Error(type==='answer'?'PC側で生成された応答コードを貼り付けてください。この端末自身のコードでは接続できません':'送信端末側で生成された接続コードを貼り付けてください');
+  if(typeof data.sdp!=='string'||!data.sdp.startsWith('v=0')||
     !/^m=application /m.test(data.sdp)||/^m=(audio|video) /m.test(data.sdp)||
     !/^a=fingerprint:sha-256 /im.test(data.sdp)||
     !/^a=candidate:/m.test(data.sdp)||
