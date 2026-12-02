@@ -191,9 +191,27 @@ async function makeSink(job,handle,streamPort){
  }
 
  if(handle){
-  const writer=await handle.createWritable();
-  return {kind:'direct',write:async bytes=>{check(job);await writer.write(bytes);return bytes.length;},
-   close:()=>writer.close(),abort:()=>writer.abort(),file:async()=>handle.getFile()};
+  // A desktop picker can return an existing file. Never replace a nonempty
+  // destination; request exclusive access where the browser implements it.
+  // The second check is not an atomic filesystem compare-and-swap.
+  const empty=async()=>{
+   if((await handle.getFile()).size!==0)throw fault('既存のZIPやファイルには上書きしません。新しい保存先を指定してください。','BACKUP_DESTINATION_EXISTS');
+   check(job);
+  };
+  await empty();
+  const writer=await handle.createWritable({keepExistingData:false,mode:'exclusive'});
+  let phase='open';
+  return {kind:'direct',write:async bytes=>{
+    check(job);if(phase!=='open')throw fault('ZIP保存先が閉じています');
+    await writer.write(bytes);return bytes.length;
+   },
+   close:async()=>{
+    await empty();if(phase!=='open')throw fault('ZIP保存先が閉じています');
+    phase='closing';try{await writer.close();phase='closed';}catch(error){phase='failed';throw error;}
+   },
+   abort:async()=>{if(phase==='closed'||phase==='aborted')return;phase='aborted';await writer.abort();},
+   file:async()=>{if(phase!=='closed')throw fault('ZIPの保存が完了していません');return handle.getFile();}
+  };
  }
  if(!navigator.storage?.getDirectory){
   // WebKit without OPFS: a tightly bounded, in-memory archive for small
