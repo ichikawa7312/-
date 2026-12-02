@@ -35,6 +35,93 @@ def worker_process():
         print(json.dumps([kind,value],ensure_ascii=True),flush=True)
     worker(Path(request['path']),decode_code(request['code']),emit,cancel)
 
+
+# Compare the exact synthetic record keys AND associated values, not only
+# an unordered collection of photo hashes. Keep reads bounded: the large
+# files are already hashed independently by FINGERPRINT, one at a time.
+SNAPSHOT_SMALL = r"""async () => {
+    const codec=globalThis.SentlogDeviceBackupCore;
+    const request=r=>new Promise((resolve,reject)=>{
+        r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+    });
+    const pack=async blob=>{
+        const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
+        return {path:'synthetic',size:blob.size,
+            sha256:Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')};
+    };
+    const rows=[];
+    for(const [name,stores] of [
+        ['surveyFieldNoteDB',['files','sentlog_delta_journal_v1','sentlog_delta_control_v1']],
+        ['sentlog-original-photos-v1',['photos','meta']]
+    ]){
+        const db=await request(indexedDB.open(name));
+        try{
+            for(const store of stores){
+                const keys=await request(db.transaction(store,'readonly').objectStore(store).getAllKeys());
+                for(const key of keys){
+                    if(name==='surveyFieldNoteDB'&&store==='files'&&
+                       typeof key==='string'&&key.startsWith('photo:D1:GB-'))continue;
+                    const value=await request(db.transaction(store,'readonly').objectStore(store).get(key));
+                    rows.push([name,store,await codec.encode(key,pack),await codec.encode(value,pack)]);
+                }
+            }
+        }finally{db.close();}
+    }
+    return {rows,local:[
+        'surveyFieldNoteWorkspaceV1','sentlogCloudDeviceV1','sentlogCloudSessionV1'
+    ].map(key=>[key,localStorage.getItem(key)])};
+}"""
+
+def normalized_value(value):
+    if isinstance(value,list):
+        return [normalized_value(item) for item in value]
+    if isinstance(value,dict):
+        result={k:normalized_value(v) for k,v in value.items()}
+        if result.get('tag') in ('blob','file','binary'):
+            data=result['data']
+            result['data']={k:data[k] for k in ('size','sha256')}
+        return result
+    return value
+
+def record_key(db,store,key):
+    return db,store,json.dumps(key,sort_keys=True,ensure_ascii=False)
+
+def check_exact_fixture(z, snapshot, expected, size):
+    wanted={record_key(db,store,key):normalized_value(value)
+            for db,store,key,value in snapshot['rows']}
+    assert len(wanted)==len(snapshot['rows'])
+    for index,digest in enumerate(expected):
+        key=record_key('surveyFieldNoteDB','files',
+                       {'tag':'string','value':f'photo:D1:GB-{index}'})
+        assert key not in wanted
+        wanted[key]={'tag':'blob','mime':'image/jpeg',
+                     'data':{'size':size,'sha256':digest}}
+    actual={}
+    manifest=json.loads(z.read('manifest.json'))
+    for db in manifest['databases']:
+        if db['name'] not in ('surveyFieldNoteDB','sentlog-original-photos-v1'):
+            continue
+        for store in db.get('stores',[]):
+            for entry in store['recordSha256']:
+                row=json.loads(z.read(entry['path']))
+                key=record_key(db['name'],store['name'],row['key'])
+                assert key not in actual, 'Duplicate source record key'
+                actual[key]=normalized_value(row['value'])
+    assert actual.keys()==wanted.keys(), 'Missing or extra synthetic source record'
+    assert actual==wanted, 'Synthetic record value or key-to-original association differs'
+    local=json.loads(z.read('local-storage.json'))
+    saved={row['key']:row['value'] for row in local}
+    for key,value in snapshot['local']:
+        if key=='sentlogCloudSessionV1':
+            assert key not in saved, 'Authentication token exported'
+        else:
+            assert saved.get(key)==value, 'Local metadata differs'
+    csv=z.read('コメント・損傷一覧.csv').decode('utf-8-sig')
+    for field in ('PRIVATE_案件','PRIVATE_調査コメント','ひび割れ①','0.20'):
+        assert field in csv, 'Expected synthetic comment/damage data absent from CSV'
+    return len(actual)
+
+
 async def run(receiver_python,gib=0):
     from device_backup_native_receiver_browser import (
         Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
@@ -78,6 +165,7 @@ async def run(receiver_python,gib=0):
                     await page.evaluate(SEED_LARGE,fixture)
                     assert await page.evaluate(FINGERPRINT,fixture)==expected
                     before=await page.evaluate(READONLY)
+                    snapshot=await page.evaluate(SNAPSHOT_SMALL)
                     await page.locator('#peer-send').click()
                     await page.wait_for_function("()=>document.querySelector('#peer-local').value.length>0",timeout=30000)
                     code=await page.locator('#peer-local').input_value()
@@ -122,10 +210,12 @@ async def run(receiver_python,gib=0):
                     assert not path.with_name(path.name+'.partial').exists()
                     await page.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=15000)
                     assert await page.evaluate(READONLY)==before
+                    assert await page.evaluate(SNAPSHOT_SMALL)==snapshot, 'Synthetic source metadata changed'
                     assert await page.evaluate(FINGERPRINT,fixture)==expected
                     assert verify(path)['valid_internal_checksums']
                     with zipfile.ZipFile(path) as z:
                         assert z.testzip() is None
+                        records_verified=check_exact_fixture(z,snapshot,expected,size)
                         hashes=[]
                         for item in z.infolist():
                             if item.file_size!=size:continue
@@ -139,6 +229,7 @@ async def run(receiver_python,gib=0):
                         assert verified_bytes>2**32, 'Expected a ZIP64-size archive'
                     print(json.dumps({'guiWorker':True,'archiveBytes':verified_bytes,
                          'payloadBytes':payload,'sourceHashesVerified':count,
+                         'exactRecordsVerified':records_verified,
                          'sourceUnchanged':True,'streamOnly':True,
                          'verifiedBeforeFinished':True,'workerStopped':True}),flush=True)
                 except Exception as exc:
