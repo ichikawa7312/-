@@ -195,6 +195,12 @@ jobs:
       - name: Convert large protected files with bounded buffers and resume interrupted startup
         timeout-minutes: 3
         run: python tests/delta_cutoff_materialization_browser.py --browser ${{ matrix.browser }} --output release-diagnostics/delta-cutoff-materialization-${{ matrix.browser }}.json
+      - name: Exercise the actual recovery evidence and frozen journal in native browser storage
+        timeout-minutes: 4
+        run: |
+          npm ci --prefix tools/blob-hash-runtime --ignore-scripts --no-audit --no-fund
+          node tools/blob-hash-runtime/build-recovery-test.mjs "$RUNNER_TEMP/recovery-browser-bundle.js"
+          python tests/delta_iphone_recovery_browser.py --browser ${{ matrix.browser }} --bundle "$RUNNER_TEMP/recovery-browser-bundle.js" --output release-diagnostics/iphone-recovery-${{ matrix.browser }}.json
       - name: Verify photo bytes, atomic receipts and incomplete delivery
         timeout-minutes: 4
         run: python tests/delta_assets_browser.py --browser ${{ matrix.browser }} --output release-diagnostics/delta-assets-${{ matrix.browser }}.json
