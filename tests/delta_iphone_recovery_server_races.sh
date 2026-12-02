@@ -141,28 +141,29 @@ SQL
 # then the entire receipt after COMMIT. No individual group member may leak.
 batch_race() {
   local destination=$1 hold=$2 app=$3 lookup=$4
+  local prefix=${5:-race-batch} pinned=${6:-6} digit=${7:-9}
   PGAPPNAME="$app" stdbuf -oL psql -XqAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
     -v owner="$owner" -v pid="$p1" -v old="$old" -v new="$destination" -v base="$base" \
-    -v hold="$hold" -v lookup="$lookup" <<'SQL'
+    -v hold="$hold" -v lookup="$lookup" -v prefix="$prefix" -v pinned="$pinned" -v digit="$digit" <<'SQL'
 BEGIN;
 SELECT set_config('request.jwt.claim.sub',:'owner',true);
 WITH e AS (
- SELECT sentlog_delta_private.test_recovery_event('race-batch-a') a,
-        sentlog_delta_private.test_recovery_event('race-batch-b') b,
-        sentlog_delta_private.test_recovery_event('race-batch-c') c
+ SELECT sentlog_delta_private.test_recovery_event(:'prefix'||'-a') a,
+        sentlog_delta_private.test_recovery_event(:'prefix'||'-b') b,
+        sentlog_delta_private.test_recovery_event(:'prefix'||'-c') c
 )
 SELECT jsonb_build_array(
  jsonb_build_object('source',a,'target',sentlog_delta_private.test_recovery_alternate(a,:'new')),
- jsonb_build_object('source',sentlog_delta_private.test_recovery_group('race-batch-group',jsonb_build_array(b,c)),
- 'target',sentlog_delta_private.test_recovery_group('recovery-v1:'||encode(sha256(convert_to('race-batch-group'||:'new','UTF8')),'hex'),
+ jsonb_build_object('source',sentlog_delta_private.test_recovery_group(:'prefix'||'-group',jsonb_build_array(b,c)),
+ 'target',sentlog_delta_private.test_recovery_group('recovery-v1:'||encode(sha256(convert_to(:'prefix'||'-group'||:'new','UTF8')),'hex'),
  jsonb_build_array(sentlog_delta_private.test_recovery_alternate(b,:'new'),sentlog_delta_private.test_recovery_alternate(c,:'new')),:'new'))
 ) AS plan FROM e \gset
 \if :lookup
-SELECT sentlog_delta_private.test_recovery_batch_readback(:'pid',:'old',:'new',:'base',6,
- 'recovery-batch-v1:'||repeat('9',64),:'plan'::jsonb);
+SELECT sentlog_delta_private.test_recovery_batch_readback(:'pid',:'old',:'new',:'base',:'pinned'::bigint,
+ 'recovery-batch-v1:'||repeat(:'digit',64),:'plan'::jsonb);
 \else
-SELECT sentlog_delta_private.test_recovery_batch(:'pid',:'old',:'new',:'base',6,
- 'recovery-batch-v1:'||repeat('9',64),:'plan'::jsonb);
+SELECT sentlog_delta_private.test_recovery_batch(:'pid',:'old',:'new',:'base',:'pinned'::bigint,
+ 'recovery-batch-v1:'||repeat(:'digit',64),:'plan'::jsonb);
 \endif
 \echo WRITTEN
 SELECT pg_sleep(:'hold'::double precision);
@@ -205,4 +206,49 @@ SELECT sentlog_delta_private.test_recovery_check(
  (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id IN ('race-batch-a','race-batch-group')) AND
  (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id IN ('race-batch-a','race-batch-b','race-batch-c')),
  'concurrent ordered batch: unknown before commit, exact retry and readback after commit, one destination and complete group');
+SQL
+
+# CI only: actual backend termination before COMMIT must leave no partial batch.
+batch_race "$new" 60 test-recovery-batch-abort false abort-batch 9 8 >"$dir/batch-abort" 2>&1 & a=$!
+written "$dir/batch-abort"
+grep -q '"status": "committed"' "$dir/batch-abort"
+test "$(psql -XqAt -v ON_ERROR_STOP=1 <<'SQL'
+SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity
+ WHERE application_name='test-recovery-batch-abort' AND datname=current_database()
+   AND pid<>pg_backend_pid();
+SQL
+)" = t
+if wait "$a"; then cat "$dir/batch-abort"; echo 'terminated transaction unexpectedly succeeded' >&2; exit 1; fi
+batch_race "$new" 0 test-recovery-batch-abort-lookup true abort-batch 9 8 >"$dir/batch-abort-lookup" 2>&1
+grep -q '"status": "unknown"' "$dir/batch-abort-lookup"
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=9 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
+ (SELECT count(*)=1 FROM sentlog_delta_private.test_recovery_batches) AND
+ (SELECT count(*)=0 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id LIKE 'abort-batch-%') AND
+ (SELECT count(*)=0 FROM sentlog_delta_private.test_recovery_ids WHERE id LIKE 'abort-batch-%'
+   OR id IN (SELECT 'recovery-v1:'||encode(sha256(convert_to(x||'aaaaaaaa-0000-4000-8000-000000000071','UTF8')),'hex')
+      FROM unnest(ARRAY['abort-batch-a','abort-batch-b','abort-batch-c','abort-batch-group']) AS ids(x))),
+ 'backend termination before commit rolls back batch, receipt, head and source/alternate reservations');
+SQL
+# Explicit synthetic retry of identical request. Unknown is NOT replay authority.
+batch_race "$new" 0 test-recovery-batch-abort-resend false abort-batch 9 8 >"$dir/batch-abort-resend" 2>&1
+grep -q '"status": "committed"' "$dir/batch-abort-resend"
+batch_race "$new" 0 test-recovery-batch-abort-exact false abort-batch 9 8 >"$dir/batch-abort-exact" 2>&1
+batch_race "$new" 0 test-recovery-batch-abort-readback true abort-batch 9 8 >"$dir/batch-abort-readback" 2>&1
+grep '"status": "exact-retry"' "$dir/batch-abort-exact" >"$dir/batch-abort-exact-receipt"
+grep '"status": "exact-retry"' "$dir/batch-abort-readback" >"$dir/batch-abort-readback-receipt"
+cmp "$dir/batch-abort-exact-receipt" "$dir/batch-abort-readback-receipt"
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+SELECT sentlog_delta_private.test_recovery_check(
+ (SELECT last_seq=12 FROM sentlog_delta_private.heads WHERE project_id='77777777-1111-4111-8111-111111111111') AND
+ (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_batches) AND
+ (SELECT acknowledgement->>'startSeq'='10' AND acknowledgement->>'endSeq'='12'
+   AND jsonb_array_length(acknowledgement->'receipts')=2
+   AND acknowledgement#>>'{receipts,1,startSeq}'='11'
+   AND acknowledgement#>>'{receipts,1,endSeq}'='12'
+   FROM sentlog_delta_private.test_recovery_batches WHERE batch_id='recovery-batch-v1:'||repeat('8',64)) AND
+ (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_receipts WHERE source_id IN ('abort-batch-a','abort-batch-group')) AND
+ (SELECT count(*)=0 FROM public.sentlog_delta_events WHERE event_id IN ('abort-batch-a','abort-batch-b','abort-batch-c')),
+ 'identical CI retry after backend termination commits one dense batch and exact durable receipt');
 SQL
