@@ -177,11 +177,14 @@ class Receiver:
         await asyncio.wait_for(self.pc.setLocalDescription(await self.pc.createAnswer()),30)
         return validate_description({'type':self.pc.localDescription.type,'sdp':self.pc.localDescription.sdp},'answer')
 
-    async def receive(self,connect_timeout=180,initial_timeout=600,idle_timeout=90,progress=None):
+    async def receive(self,connect_timeout=180,initial_timeout=600,idle_timeout=90,progress=None,cancelled=None):
         deadline=time.monotonic()+connect_timeout
         last_report=0
         while not self.done.is_set():
             now=time.monotonic()
+            if cancelled and cancelled():
+                self.fail('Cancelled by PC operator')
+                break
             if self.state=='waiting' and now>deadline:
                 self.fail('Pairing timeout')
             if self.state=='hello' and now-self.last_activity>initial_timeout:
@@ -194,6 +197,7 @@ class Receiver:
             except asyncio.TimeoutError:pass
         if self.error or self.state!='sealed':raise RuntimeError(self.error or 'Incomplete transfer')
         # Do not delay verification or label the incomplete archive complete.
+        if progress:progress('sealed',self.dest.position)
         report=await asyncio.to_thread(self.dest.verify_and_publish)
         self.state='verified'
         return report
