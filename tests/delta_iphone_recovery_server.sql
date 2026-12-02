@@ -131,7 +131,8 @@ BEGIN
   IF FOUND THEN
     IF prior.project_id IS DISTINCT FROM pid OR prior.old_device IS DISTINCT FROM old_did OR
        prior.current_device IS DISTINCT FROM new_did OR prior.baseline_id IS DISTINCT FROM bid OR
-       prior.source_unit IS DISTINCT FROM source_unit OR prior.target_unit IS DISTINCT FROM target_unit THEN
+       prior.source_unit IS DISTINCT FROM source_unit OR prior.target_unit IS DISTINCT FROM target_unit OR
+       pinned_head IS DISTINCT FROM (COALESCE(prior.acknowledgement->>'startSeq',prior.acknowledgement->>'seq')::bigint-1) THEN
       RAISE EXCEPTION 'RECOVERY_RECEIPT_CONFLICT' USING ERRCODE='23505';
     END IF;
     RETURN jsonb_build_object('status','exact-retry','ack',prior.acknowledgement);
@@ -228,6 +229,19 @@ BEGIN
  PERFORM sentlog_delta_private.test_recovery_check(receipt->>'status'='committed' AND receipt#>>'{ack,seq}'='1','solo source reservation and alternate append commit');
  retry:=sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,0,a,sentlog_delta_private.test_recovery_alternate(a));
  PERFORM sentlog_delta_private.test_recovery_check(retry->>'status'='exact-retry' AND retry->'ack'=receipt->'ack','lost response retries same durable receipt even after head advances');
+ -- A request with a newly observed head is not the exact frozen request.
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,1,a,sentlog_delta_private.test_recovery_alternate(a));
+  RAISE EXCEPTION 'changed solo pinned head accepted';
+ EXCEPTION WHEN unique_violation THEN
+  IF SQLERRM IS DISTINCT FROM 'RECOVERY_RECEIPT_CONFLICT' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,NULL,a,sentlog_delta_private.test_recovery_alternate(a));
+  RAISE EXCEPTION 'null solo pinned head accepted';
+ EXCEPTION WHEN unique_violation THEN
+  IF SQLERRM IS DISTINCT FROM 'RECOVERY_RECEIPT_CONFLICT' THEN RAISE; END IF;
+ END;
  BEGIN
   PERFORM sentlog_delta_private.test_recovery_replay(pid,old_did,other_did,bid,1,a,sentlog_delta_private.test_recovery_alternate(a,other_did));
   RAISE EXCEPTION 'second iPhone should not remap accepted source';
@@ -248,6 +262,17 @@ BEGIN
  receipt:=sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,1,source_group,target_group);
  retry:=sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,1,source_group,target_group);
  PERFORM sentlog_delta_private.test_recovery_check(receipt#>>'{ack,startSeq}'='2' AND receipt#>>'{ack,endSeq}'='3' AND retry->'ack'=receipt->'ack','whole group has one complete durable retry receipt');
+ BEGIN
+  PERFORM sentlog_delta_private.test_recovery_replay(pid,old_did,new_did,bid,3,source_group,target_group);
+  RAISE EXCEPTION 'changed group pinned head accepted';
+ EXCEPTION WHEN unique_violation THEN
+  IF SQLERRM IS DISTINCT FROM 'RECOVERY_RECEIPT_CONFLICT' THEN RAISE; END IF;
+ END;
+ PERFORM sentlog_delta_private.test_recovery_check(
+  (SELECT last_seq=3 FROM sentlog_delta_private.heads WHERE project_id=pid) AND
+  (SELECT count(*)=3 FROM public.sentlog_delta_events WHERE project_id=pid) AND
+  (SELECT count(*)=2 FROM sentlog_delta_private.test_recovery_receipts WHERE project_id=pid),
+  'changed or null pinned head does not change accepted events or durable receipts');
  -- First group member is valid; second is a valid-shaped patch to a missing record.
  missing:=(sentlog_delta_private.test_recovery_event('missing')-'record')||jsonb_build_object('kind','patch','patch',
   jsonb_build_object('comments','{}'::jsonb,'fields','{}'::jsonb,'photos','{}'::jsonb,'deletion',
