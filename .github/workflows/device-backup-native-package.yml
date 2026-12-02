@@ -1,0 +1,60 @@
+name: Native PC receiver Windows packaging prototype
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/device-backup-native-package.yml'
+      - 'tools/sentlog_native_backup_gui.py'
+      - 'tools/sentlog_native_backup_receiver.py'
+      - 'tools/sentlog_native_receiver_candidate_requirements.txt'
+      - 'tools/verify_device_backup.py'
+permissions:
+  contents: read
+jobs:
+  windows-package-smoke:
+    # Private synthetic CI build only. No release, artifact upload, signing
+    # credentials, deployment, user data or changes to the web application.
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated audited runtime candidate and pinned bundler
+        shell: pwsh
+        run: |
+          python -m venv .package-env
+          .package-env/Scripts/python.exe -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt pyinstaller==6.22.3
+          .package-env/Scripts/python.exe -m pip check
+          .package-env/Scripts/python.exe -m pip freeze | Set-Content -Encoding ascii package-resolved.txt
+          Get-Content package-resolved.txt
+      - name: Audit resolved build environment as well as runtime
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip_audit --requirement package-resolved.txt --no-deps --disable-pip --strict
+      - name: Build unsigned standalone GUI candidate for local smoke test
+        shell: pwsh
+        run: |
+          .package-env/Scripts/python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name SentlogBackupReceiverPrototype --paths tools tools/sentlog_native_backup_gui.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          $exe = Get-Item dist/SentlogBackupReceiverPrototype/SentlogBackupReceiverPrototype.exe
+          Get-FileHash -Algorithm SHA256 $exe.FullName
+          Get-AuthenticodeSignature $exe.FullName | Select-Object Status
+      - name: Start bundled GUI from isolated working directory without source or Python path
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/SentlogBackupReceiverPrototype/SentlogBackupReceiverPrototype.exe).Path
+          $scratch = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $scratch -PassThru
+          if (-not $proc.WaitForExit(60000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'Bundled GUI smoke timed out'
+          }
+          if ($proc.ExitCode -ne 0) { throw "Bundled GUI smoke failed: $($proc.ExitCode)" }
+          if (@(Get-ChildItem -Force -LiteralPath $scratch).Count -ne 0) { throw 'Unexpected file created by smoke test' }
+          Write-Host 'Bundled GUI startup passed; no backup or connection created. Not a distribution-ready build.'
