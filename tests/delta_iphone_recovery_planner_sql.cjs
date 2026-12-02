@@ -6,7 +6,7 @@ const {execFileSync}=require('node:child_process');
 const {createHash}=require('node:crypto');
 const {IDBFactory}=require('fake-indexeddb');
 const {inspectRecoveryBatchEvidence}=require('../tools/iphone-scope-recovery-disk.cjs');
-const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback}=require('../tools/iphone-scope-recovery-retry.cjs');
+const {retainFrozenRequest,readFrozenRequest,inspectFrozenReadback,inspectFrozenReceiptLookup}=require('../tools/iphone-scope-recovery-retry.cjs');
 const {inspectBatchDraft,inspectBatchReadback}=require('../tools/iphone-scope-recovery-plan.cjs');
 const C=require('../sentlog/record-collaboration.js');
 const D=require('../sentlog/delta-sync-core.js');
@@ -138,6 +138,59 @@ async function seedProtected(f,state){
     assert.equal(durable.exactReadbackObserved,true);
     assert.equal(durable.ackAuthorized,false);
   }
+  // Exercise the restart receipt-only path with native SQL results, not
+  // a fabricated ACK. The transaction has rolled back; this adapter serves
+  // only its captured snapshots, never a production endpoint or writer.
+  function receiptTransport(snapshot,reply,onLookup=()=>{}){
+    const calls={lookup:0,list:0,inspect:0};
+    const adapter={
+      getScope:()=>current,
+      inspect:async()=>{calls.inspect++;return {...current,enabled:true,headSeq:snapshot.headSeq,baseline};},
+      lookupRecoveryReceipt:async(candidate)=>{
+        calls.lookup++;assert.deepEqual(candidate,request);
+        onLookup();return structuredClone(reply);
+      },
+      list:async(pid,after,limit)=>{
+        calls.list++;assert.equal(pid,projectId);
+        assert(limit>=1);assert(after>=request.pinned_head);
+        // Force pagination across the solo event and complete group.
+        const rows=structuredClone(snapshot.events.filter(x=>x.seq>after).slice(0,1));
+        const end=rows.length?(rows[0].endSeq??rows[0].seq):after;
+        Object.defineProperties(rows,{headSeq:{value:snapshot.headSeq},hasMore:{value:end<snapshot.headSeq}});
+        return rows;
+      }
+    };
+    return {adapter,calls};
+  }
+  let generation=0;
+  const lookupOptions={indexedDB:f,scope:current,currentScope:()=>current,authGeneration:()=>generation};
+  const unknownAdapter=receiptTransport(before.page,observed.unknown);
+  const unknown=await inspectFrozenReceiptLookup({...lookupOptions,transport:unknownAdapter.adapter});
+  assert.equal(unknown.receiptState,'unknown');
+  assert.equal(unknown.exactReadbackObserved,false);
+  assert.equal(unknown.ackAuthorized,false);assert.equal(unknown.readyForReplay,false);
+  assert.deepEqual(unknownAdapter.calls,{lookup:1,list:0,inspect:2});
+  const exactAdapter=receiptTransport(observed.page,observed.lookup);
+  const exact=await inspectFrozenReceiptLookup({...lookupOptions,transport:exactAdapter.adapter});
+  assert.equal(exact.receiptState,'matched-exact');
+  assert.equal(exact.exactReadbackObserved,true);
+  assert.equal(exact.requestSha256,frozen.requestSha256);
+  assert.equal(exact.ackAuthorized,false);assert.equal(exact.readyForReplay,false);
+  assert.deepEqual(exactAdapter.calls,{lookup:1,list:2,inspect:2});
+  const changedAuth=receiptTransport(observed.page,observed.lookup,()=>{generation++;});
+  await assert.rejects(inspectFrozenReceiptLookup({...lookupOptions,transport:changedAuth.adapter}),
+    {code:'RETRY_READBACK_SCOPE_CHANGED'});
+  assert.equal(changedAuth.calls.list,0);
+  const drift=receiptTransport(observed.page,observed.lookup);
+  const pinnedInspect=drift.adapter.inspect;
+  drift.adapter.inspect=async()=>{
+    const mode=await pinnedInspect();
+    return drift.calls.inspect===1?mode:{...mode,headSeq:mode.headSeq+1};
+  };
+  await assert.rejects(inspectFrozenReceiptLookup({...lookupOptions,transport:drift.adapter}),
+    {code:'RETRY_READBACK_HEAD_CHANGED'});
+  assert.deepEqual(await readFrozenRequest(retryOptions),frozen);
+  console.log('PASS native SQL receipt snapshots -> frozen receipt-only lookup: unknown, exact paged match, auth and head drift; no ACK');
   const retained=await evidence(observed.page);
   assert.equal(retained.batchEvidence.draft.request,null);
   for(const [a,b] of [[retained.disk.oldReplicaSha256,scanned.disk.oldReplicaSha256],
