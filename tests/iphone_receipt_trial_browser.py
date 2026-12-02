@@ -1,5 +1,5 @@
 """Test the exact standalone artifact in native browser storage, not a physical iPhone."""
-import argparse, functools, json, tempfile, threading
+import argparse, functools, json, socket, tempfile, threading
 from pathlib import Path
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from playwright.sync_api import sync_playwright, expect
@@ -10,6 +10,7 @@ a=p.parse_args()
 server=ThreadingHTTPServer(('127.0.0.1',0),functools.partial(SimpleHTTPRequestHandler,directory=a.root))
 threading.Thread(target=server.serve_forever,daemon=True).start()
 url=f'http://127.0.0.1:{server.server_port}/index.html'
+server_stopped=False
 try:
     with tempfile.TemporaryDirectory() as profile, sync_playwright() as pw:
         engine=getattr(pw,a.engine)
@@ -22,18 +23,32 @@ try:
         expect(page.locator('#result')).to_contain_text('1: uncertain retained', timeout=20000)
         first=json.loads(page.locator('#result').inner_text())
         context.close()
+        # Make origin access impossible independently of browser emulation.
+        # A successful second navigation must use persistent offline assets.
+        server.shutdown()
+        server.server_close()
+        server_stopped=True
+        with socket.socket() as probe:
+            probe.settimeout(2)
+            assert probe.connect_ex(('127.0.0.1',server.server_port)) != 0, 'Trial origin still reachable'
         context=engine.launch_persistent_context(profile,headless=True)
-        context.set_offline(True)
         page=context.pages[0]
+        context.set_offline(True)
         page.goto(url,wait_until='domcontentloaded')
         page.locator('#resume:enabled').wait_for(timeout=20000)
+        # Reapply the offline transition to the live document: the restored
+        # service-worker navigation can retain a stale online indicator.
+        # The origin stays stopped even during this emulation transition.
+        context.set_offline(False)
+        context.set_offline(True)
         page.locator('#resume').click()
         expect(page.locator('#result')).to_contain_text('2: exact receipt verified', timeout=20000)
         result=json.loads(page.locator('#result').inner_text())
         assert result['requestSha256']==first['requestSha256'] and result['sends']==1
         assert result['events']==3 and result['matchedUnits']==2 and result['sourceAckAuthorized'] is False
-        assert result['online'] is False
+        assert result['online'] is False, f'Offline browser indicator not applied: {result}'
         context.close()
-        print(json.dumps({'engine':a.engine,'physical_iPhone':False,'offline_restart':result},ensure_ascii=False))
+        print(json.dumps({'engine':a.engine,'physical_iPhone':False,'origin_unreachable':True,'offline_restart':result},ensure_ascii=False))
 finally:
-    server.shutdown();server.server_close()
+    if not server_stopped:
+        server.shutdown();server.server_close()

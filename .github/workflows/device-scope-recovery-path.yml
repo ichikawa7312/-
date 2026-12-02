@@ -14,6 +14,9 @@ on:
       - 'tools/iphone-scope-recovery-*.cjs'
       - 'tools/blob-hash-runtime/**'
       - 'tests/delta_recovery_*'
+      - 'tests/iphone_receipt_trial_browser.py'
+      - 'tests/iphone-scope-trial/**'
+      - 'scripts/build_iphone_receipt_trial.py'
       - 'tests/delta_app_backend.cjs'
       - '.github/workflows/device-scope-recovery-path.yml'
   workflow_dispatch:
