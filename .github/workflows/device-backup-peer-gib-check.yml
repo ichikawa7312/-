@@ -1,0 +1,71 @@
+name: Device backup GB-scale peer and deployed asset verification
+on:
+  pull_request:
+    paths:
+      - 'tests/device_backup_peer_large_ui.py'
+      - '.github/workflows/device-backup-peer-gib-check.yml'
+      - 'sentlog/device-backup-peer.js'
+      - 'sentlog/device-backup-peer-ui.js'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  peer-gib:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            runner: ubuntu-24.04
+          - engine: webkit
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned browser adapter
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          if [ "${{ matrix.engine }}" = "webkit" ]; then
+            python -m playwright install chromium webkit
+          else
+            python -m playwright install --with-deps chromium
+          fi
+      - name: Check synthetic runner disk availability
+        run: df -h .
+      - name: Transfer one GiB of originals to a single ZIP and independently hash
+        run: python tests/device_backup_peer_large_ui.py --engine ${{ matrix.engine }}
+  deployed-peer-files:
+    # The PR containing this workflow changes tests only. Compare the two
+    # deployed scripts against the reviewed, already published PR #177 merge,
+    # not an unmerged future version. No production login or app writes.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 0dd62d076690d98f863d5190c35ca50c393bade7
+      - name: Independently compare both live peer scripts with deployed merge
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, time, urllib.request
+          base='https://ichikawa7312.github.io/-/'
+          for name in ['sentlog/device-backup-peer.js','sentlog/device-backup-peer-ui.js']:
+              expected=hashlib.sha256(Path(name).read_bytes()).hexdigest()
+              actual=None
+              for attempt in range(5):
+                  try:
+                      request=urllib.request.Request(base+name+'?verify='+str(time.time_ns()),headers={'Cache-Control':'no-cache'})
+                      with urllib.request.urlopen(request,timeout=15) as response:
+                          actual=hashlib.sha256(response.read(1024*1024)).hexdigest()
+                      if actual==expected: break
+                  except Exception as error:
+                      print(type(error).__name__,str(error),flush=True)
+                  time.sleep(2)
+              print(json.dumps({'path':name,'expected':expected,'actual':actual,'match':actual==expected}),flush=True)
+              assert actual==expected, 'Published peer resource differs or is unreachable'
+          PY
