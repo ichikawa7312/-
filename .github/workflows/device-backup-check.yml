@@ -7,6 +7,7 @@ on:
       - 'sentlog/device-backup.html'
       - 'tests/device-backup*.cjs'
       - 'tests/device_backup_ui.py'
+      - 'tests/device_backup_peer_cross_engine_ui.py'
       - 'tests/device_backup_stream_ui.py'
       - 'tests/device_backup_ios_fallback_ui.py'
       - 'sentlog/device-backup-download/sw.js'
@@ -105,3 +106,18 @@ jobs:
         run: df -h . "$RUNNER_TEMP"
       - name: Verify native WebKit OPFS single ZIP with ${{ matrix.fixture }} synthetic originals
         run: python tests/device_backup_ios_fallback_ui.py webkit --${{ matrix.fixture }}
+
+  cross-engine-peer:
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned native WebKit and Chromium
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          python -m playwright install chromium webkit
+      - name: Verify actual cross-engine ICE handshake and 1GiB single ZIP integrity
+        run: python tests/device_backup_peer_cross_engine_ui.py --engine webkit
