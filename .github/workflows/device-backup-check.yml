@@ -32,18 +32,21 @@ jobs:
         run: |
           node --check sentlog/device-backup-core.js
           node --check sentlog/device-backup-ui.js
+          node --check sentlog/device-backup-peer.js
+          node --check sentlog/device-backup-peer-ui.js
           node --check sentlog/device-backup-worker.js
           node --check sentlog/app-settings.js
           node --check sentlog/sw.js
           node --check tests/device-backup-core.test.cjs
       - name: Run backup codec tests
-        run: node --test tests/device-backup-core.test.cjs
+        run: node --test tests/device-backup-core.test.cjs tests/device-backup-worker-faults.test.cjs
       - name: Refuse destructive operations in standalone export
         run: |
           python3 - <<'PY'
           from pathlib import Path
           sources='\n'.join(Path('sentlog',x).read_text() for x in [
-            'device-backup-worker.js','device-backup-core.js','device-backup-ui.js'
+            'device-backup-worker.js','device-backup-core.js','device-backup-ui.js',
+            'device-backup-peer.js','device-backup-peer-ui.js'
           ])
           forbidden=[
             'indexedDB.deleteDatabase(', 'localStorage.clear(', 'localStorage.setItem(',
@@ -81,3 +84,24 @@ jobs:
         run: python3 scripts/build_inapp_device_backup_entry.py
       - name: Verify in-PWA backup navigation and offline source data
         run: python tests/device_backup_inapp_ui.py ${{ matrix.engine }}
+
+  native-webkit-opfs:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [native-large, native-zip64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native macOS WebKit adapter
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install webkit
+      - name: Report runner disk space (not device capacity)
+        run: df -h . "$RUNNER_TEMP"
+      - name: Verify native WebKit OPFS single ZIP with ${{ matrix.fixture }} synthetic originals
+        run: python tests/device_backup_ios_fallback_ui.py webkit --${{ matrix.fixture }}

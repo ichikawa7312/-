@@ -11,9 +11,11 @@ section{border:1px solid #cbd5e1;border-radius:12px;background:white;padding:16p
 .warning{border-left:5px solid #aa4b12;background:#fffaf1}button,.download{display:block;width:100%;padding:11px 16px;min-height:48px;border:1px solid #174a70;border-radius:9px;background:#174a70;color:white;font:inherit;font-weight:600;text-align:center;text-decoration:none;margin:10px 0;overflow-wrap:anywhere}
 button.secondary{background:white;color:#174a70}button:disabled{opacity:.5}.help{font-size:.9rem;color:#475569}p{margin:10px 0;overflow-wrap:anywhere}
 label{display:block;margin:10px 0}input{width:100%;font:inherit;min-height:46px;padding:8px;border:1px solid #8d9aa9;border-radius:8px}
-#status{white-space:pre-wrap;font-weight:600}#download[hidden],#confirm[hidden],#stop[hidden]{display:none}
+#peer-panel textarea{width:100%;min-height:84px;font:inherit;overflow-wrap:anywhere}#peer-panel[hidden]{display:none}#peer-status{white-space:pre-wrap}#status{white-space:pre-wrap;font-weight:600}#download[hidden],#confirm[hidden],#stop[hidden]{display:none}
 </style>
-<script src="./device-backup-core.js" defer></script>\n<script src="./device-backup-ui.js" defer></script>
+<script src="./device-backup-core.js" defer></script>\n<script src="./device-backup-peer.js" defer></script>
+<script src="./device-backup-peer-ui.js" defer></script>
+<script src="./device-backup-ui.js" defer></script>
 </head><body><main>
 <h1>端末データ一式の救出（開発中）</h1>
 <section class="warning">
@@ -32,10 +34,24 @@ label{display:block;margin:10px 0}input{width:100%;font:inherit;min-height:46px;
 <button id="confirm" class="secondary" hidden>別の場所への保存を確認した（作業用ZIPを整理）</button>
 <p id="details" class="help"></p>
 </section>
+<section id="peer-panel" hidden>
+<h2>PCへ直接、1つのZIPを保存（試験機能）</h2>
+<p>空き容量が少ない端末向け。自分で管理するPCと端末を同じネットワークに接続し、接続情報を両者間だけで交換します。接続後は送信端末の開始ボタン1回で転送します。端末内に作業用ZIPは作りません。</p>
+<p class="help">接続情報は相手の本人確認ができる方法で直接交換してください。第三者に共有しないでください。PC側は新規の空のZIPファイルを選択します。中断時は再接続して新しいZIPを作成してください。途中再開・実機の大容量保存は未検証です。</p>
+<button id="peer-send" class="secondary">この端末を送信側に設定</button>
+<button id="peer-receive" class="secondary">このPCを保存先に設定</button>
+<label for="peer-local">相手に渡す接続情報</label>
+<textarea id="peer-local" readonly autocomplete="off" spellcheck="false"></textarea>
+<label for="peer-remote">相手から受け取った接続情報</label>
+<textarea id="peer-remote" autocomplete="off" spellcheck="false"></textarea>
+<button id="peer-apply" class="secondary" disabled>相手の接続情報を適用</button>
+<button id="peer-reset" class="secondary" disabled>接続を解除・中止</button>
+<p id="peer-status" role="status" aria-live="polite">未接続</p>
+</section>
 <section>
 <h2>保全できるもの・できないもの</h2>
 <p>IndexedDBの記録・図面ファイル・元写真・同期履歴などを記録形式を含めてZIP化します。認証トークン、ブラウザーキャッシュ、未保存の画面上の編集、OPFSの一時ファイルは対象外です。</p>
-<p>PCでは対応ブラウザーなら直接保存できます。iPhone/iPadでは一度端末内にZIPを作るため、空き容量不足で失敗する場合があります。失敗した場合も元データを消しません。</p>
+<p>PCでは対応ブラウザーなら直接保存できます。iPhone/iPadの通常保存では一度端末内にZIPを作るため、空き容量不足で失敗する場合があります。PC直接保存は上記の試験機能を使う場合に限ります。失敗した場合も元データを消しません。</p>
 <p class="help">この機能は同期修正PR #169/#170と独立した開発用機能です。実機検証と復元プログラムが完成するまではバックアップを取得しても初期化しないでください。</p>
 </section>
 </main></body></html>

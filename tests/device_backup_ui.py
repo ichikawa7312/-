@@ -91,6 +91,204 @@ class Handler(SimpleHTTPRequestHandler):
         pass
 
 
+
+def real_peer_loopback(context, url):
+    """Real Chromium RTCDataChannel, actual archive Worker, synthetic data.
+    Receiver writes to a fresh OPFS file using the same handle adapter intended
+    for a PC-selected file, not to an array of memory chunks.
+    No external ICE servers, no real device/network or production storage.
+    """
+    page = context.new_page()
+    try:
+        page.goto(url)
+        await_result = page.evaluate(r"""async () => {
+            const db = await new Promise((resolve,reject)=>{
+                const req=indexedDB.open('surveyFieldNoteDB');
+                req.onsuccess=()=>resolve(req.result); req.onerror=()=>reject(req.error);
+            });
+            try {
+                await new Promise((resolve,reject)=>{
+                    const tx=db.transaction('files','readwrite');
+                    const payload=new Uint8Array(27*1024*1024);
+                    payload[0]=173; payload[payload.length-1]=91;
+                    tx.objectStore('files').put(new Blob([payload],{type:'image/jpeg'}),'photo:D1:PEER');
+                    tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+                });
+            } finally {db.close();}
+            return true;
+        }""")
+        assert await_result
+        before = page.evaluate(READONLY)
+        page.add_script_tag(url=url.replace('device-backup.html','device-backup-peer.js'))
+        result = page.evaluate(r"""async () => {
+            const a=new RTCPeerConnection({iceServers:[]});
+            const b=new RTCPeerConnection({iceServers:[]});
+            const worker=new Worker('./device-backup-worker.js');
+            const {port1,port2}=new MessageChannel();
+            const root=await navigator.storage.getDirectory();
+            const folder=await root.getDirectoryHandle('peer-test-'+crypto.randomUUID(),{create:true});
+            const handle=await folder.getFileHandle('rtc-one.zip',{create:true});
+            const existing=await folder.getFileHandle('existing.zip',{create:true});
+            const original=await existing.createWritable();
+            await original.write('preserve');await original.close();
+            let refused=false;
+            try{await SentlogBackupPeer.openEmptyZipDestination(existing);}
+            catch(e){refused=String(e).includes('nonempty');}
+            if(!refused||(await (await existing.getFile()).text())!=='preserve')
+                throw Error('Existing destination was not protected');
+            const destination=await SentlogBackupPeer.openEmptyZipDestination(handle);
+            let saved=0,commits=0,aborts=0,receiver=null;
+            let timeout;
+            const deadline=new Promise((_,reject)=>{
+                timeout=setTimeout(()=>reject(Error('RTC loopback timeout')),150000);
+            });
+            const gather=pc=>new Promise(resolve=>{
+                if(pc.iceGatheringState==='complete'){resolve();return;}
+                const listener=()=>{
+                    if(pc.iceGatheringState==='complete'){
+                        pc.removeEventListener('icegatheringstatechange',listener);resolve();
+                    }
+                };
+                pc.addEventListener('icegatheringstatechange',listener);
+            });
+            const run=async()=>{
+                const channel=a.createDataChannel('sentlog-test',{ordered:true});
+                const received=new Promise(resolve=>b.addEventListener('datachannel',e=>{
+                    receiver=SentlogBackupPeer.attachReceiver(e.channel,{
+                        async write(bytes){
+                            if(saved+bytes.length>32*1024*1024)throw Error('Fixture limit');
+                            await destination.write(bytes);saved+=bytes.length;
+                        },
+                        async close(){await destination.close();commits++;},
+                        async size(){return destination.size();},
+                        async abort(){aborts++;await destination.abort();}
+                    });
+                    resolve();
+                },{once:true}));
+                await a.setLocalDescription(await a.createOffer());await gather(a);
+                await b.setRemoteDescription(a.localDescription);
+                await b.setLocalDescription(await b.createAnswer());await gather(b);
+                await a.setRemoteDescription(b.localDescription);
+                await received;
+                SentlogBackupPeer.attachSender(channel,port1);
+                const done=new Promise((resolve,reject)=>{
+                    worker.onmessage=e=>{
+                        const m=e.data;
+                        if(m.type==='local-check')worker.postMessage({type:'local-check-result',stable:true});
+                        if(m.type==='ready')resolve(m);
+                        if(m.type==='failed')reject(Error(m.code+': '+m.message));
+                    };
+                    worker.onerror=e=>reject(Error(e.message));
+                });
+                worker.postMessage({type:'start',deviceLabel:'rtc-fixture',streamPort:port2,
+                    localStorage:[{key:'sentlogCloudDeviceV1',value:localStorage.getItem('sentlogCloudDeviceV1')}],
+                    excludedLocalCount:1},[port2]);
+                const report=await done;
+                const archive=await handle.getFile();
+                if(report.method!=='stream'||archive.size!==report.archiveBytes||
+                    commits!==1||aborts!==0||archive.size<=24*1024*1024)
+                    throw Error('RTC archive completion mismatch');
+                const link=document.createElement('a');link.id='rtc-test-save';
+                link.download='rtc-one.zip';link.href=URL.createObjectURL(archive);
+                link.textContent='Save synthetic RTC ZIP';document.body.append(link);
+                return {bytes:archive.size,records:report.records,fileBacked:true,existingDestinationProtected:true};
+            };
+            try{return await Promise.race([run(),deadline]);}
+            finally{clearTimeout(timeout);worker.terminate();port1.close();a.close();b.close();if(!commits)await destination.abort().catch(()=>{});}
+        }""")
+        with page.expect_download(timeout=30000) as info:
+            page.locator('#rtc-test-save').click()
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'rtc-one.zip'
+            info.value.save_as(path)
+            assert path.stat().st_size==result['bytes']
+            report=verify(path)
+            assert report['valid_internal_checksums']
+            expected=bytearray(27*1024*1024)
+            expected[0]=173;expected[-1]=91
+            expected_hash=hashlib.sha256(expected).hexdigest()
+            with zipfile.ZipFile(path) as z:
+                assert z.testzip() is None
+                large=[n for n in z.namelist() if z.getinfo(n).file_size==len(expected)]
+                assert len(large)==1
+                assert hashlib.sha256(z.read(large[0])).hexdigest()==expected_hash
+        assert page.evaluate(READONLY)==before
+        return result
+    finally:
+        page.close()
+
+
+def paired_ui_backup(browser, source_context, url):
+    """Actual two-browser-context pairing, source Worker and PC-side file adapter.
+    Picker is replaced by an isolated test OPFS handle; no real PC/USB claim.
+    """
+    receiver_context = browser.new_context(accept_downloads=True)
+    source = source_context.new_page()
+    target = receiver_context.new_page()
+    try:
+        target.add_init_script("""window.showSaveFilePicker=async()=>{
+            const root=await navigator.storage.getDirectory();
+            const folder=await root.getDirectoryHandle('peer-ui-test-'+crypto.randomUUID(),{create:true});
+            const handle=await folder.getFileHandle('received.zip',{create:true});
+            window.testReceivedHandle=handle;return handle;
+        };""")
+        source.goto(url)
+        target.goto(url)
+        before=source.evaluate(READONLY)
+        source.locator('#peer-send').click()
+        source.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
+        assert source.locator('#start').is_disabled()
+        target.locator('#peer-receive').click()
+        target.locator('#peer-remote').fill(source.locator('#peer-local').input_value())
+        target.locator('#peer-apply').click()
+        target.wait_for_function("() => document.querySelector('#peer-local').value.length > 0",timeout=25000)
+        assert target.locator('#start').is_disabled()
+        source.locator('#peer-remote').fill(target.locator('#peer-local').input_value())
+        source.locator('#peer-apply').click()
+        source.wait_for_function("() => !document.querySelector('#start').disabled",timeout=30000)
+        source.evaluate("""() => {
+            const Native=Worker;
+            window.Worker=new Proxy(Native,{construct(target,args){
+                const w=Reflect.construct(target,args),post=w.postMessage.bind(w);
+                w.postMessage=(m,t)=>{
+                    if(m.type==='start'&&(!m.streamPort||m.saveHandle))
+                        throw Error('Peer UI did not select the stream-only sink');
+                    return post(m,t);
+                };return w;
+            }});
+        }""")
+        source.locator('#start').click()
+        source.locator('#status').filter(has_text='PC側の単一ZIP書き込みと受信容量の照合が完了').wait_for(timeout=150000)
+        target.locator('#peer-status').filter(has_text='PC側の単一ZIP保存と容量照合を確認').wait_for(timeout=15000)
+        assert source.locator('#download').is_hidden()
+        assert source.evaluate(READONLY)==before
+        size=target.evaluate("""async()=>{
+            const file=await testReceivedHandle.getFile();
+            const a=document.createElement('a');a.id='pc-test-zip';
+            a.href=URL.createObjectURL(file);a.download='pc-test.zip';a.textContent='Test ZIP';
+            document.body.append(a);return file.size;
+        }""")
+        assert size>24*1024*1024
+        with target.expect_download(timeout=30000) as info:
+            target.locator('#pc-test-zip').click()
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'pc-test.zip'
+            info.value.save_as(path)
+            assert path.stat().st_size==size
+            assert verify(path)['valid_internal_checksums']
+            with zipfile.ZipFile(path) as z:
+                assert z.testzip() is None
+                expected=bytearray(27*1024*1024)
+                expected[0]=173;expected[-1]=91
+                large=[n for n in z.namelist() if z.getinfo(n).file_size==len(expected)]
+                assert len(large)==1
+                assert hashlib.sha256(z.read(large[0])).digest()==hashlib.sha256(expected).digest()
+        return {'bytes':size,'sourceUnchanged':True,'twoContexts':True,'simulatedPicker':True}
+    finally:
+        source.close()
+        receiver_context.close()
+
+
 def check_zip(path):
     with zipfile.ZipFile(path) as archive:
         assert archive.testzip() is None, 'ZIP CRC check failed'
@@ -104,6 +302,10 @@ def check_zip(path):
         assert databases['surveyFieldNoteDB']['present']
         assert databases['sentlog-original-photos-v1']['present']
         assert manifest['schemaCaptured'] is True
+        assert manifest['crossDatabaseAtomic'] is False
+        assert manifest['localStorage']['valuesStableOnSecondRead'] is True
+        assert all(s['valuesStableOnSecondRead'] is True and s['keysStable'] is True
+                   for db in manifest['databases'] for s in db.get('stores',[]))
         metadata = next(s for s in databases['sentlog-original-photos-v1']['stores'] if s['name']=='meta')['schema']
         assert metadata['keyPath']=='key' and metadata['autoIncrement'] is False
         assert {idx['name'] for idx in metadata['indexes']} == {'createdAt','exportedAt','projectId','drawingId'}
@@ -336,6 +538,24 @@ def run(engine):
             page.once('dialog', lambda dialog: dialog.accept())
             page.locator('#confirm').click()
             page.locator('#status').filter(has_text='作業用ZIPを整理').wait_for(timeout=15000)
+            # Inject an actual localStorage mutation immediately before the
+            # final re-read, without touching the worker or the source IDB.
+            page.evaluate("""() => {
+                const Native=window.Worker;
+                window.Worker=new Proxy(Native,{construct(target,args){
+                    const worker=Reflect.construct(target,args);
+                    worker.addEventListener('message',event=>{
+                        if(event.data?.type==='local-check')
+                            localStorage.setItem('sentlogCloudDeviceV1','PRIVATE_DEVICE_CHANGED');
+                    });
+                    return worker;
+                }});
+            }""")
+            page.locator('#start').click()
+            page.locator('#status').filter(has_text='ZIPは無効です').wait_for(timeout=45000)
+            assert page.locator('#download').is_hidden()
+            assert page.evaluate("localStorage.getItem('sentlogCloudDeviceV1')") == 'PRIVATE_DEVICE_CHANGED'
+            assert page.evaluate(READONLY)==before
             if engine == 'webkit':
                 # This engine lacks OPFS in Linux CI. Explicitly prove that the
                 # 24 MiB bounded fallback refuses large payloads without erasure.
@@ -362,6 +582,9 @@ def run(engine):
                 ).includes('24MiBを超えるZIPを安全に作成できません')""",timeout=60000)
                 assert page.evaluate(READONLY) == before_large
                 assert page.locator('#download').is_hidden()
+            if engine == 'chromium':
+                summary['realRtcLoopback']=real_peer_loopback(context,url)
+                summary['pairedUiBackup']=paired_ui_backup(browser,context,url)
             context.close()
             if browser:
                 browser.close()

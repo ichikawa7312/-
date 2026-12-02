@@ -67,11 +67,66 @@ function readValue(db,storeName,key){
   }catch(error){reject(error);}
  });
 }
+// Compare the serialized record without ZIP transport-only CRC fields. Binary
+// payloads are rehashed in bounded chunks, never copied into another archive.
+// A successful second read is not a cross-database atomic snapshot.
+async function recordFingerprint(job,key,value,stem){
+ let seq=0;
+ const pack=async blob=>{
+  check(job);
+  return {path:stem+'-binary-'+String(++seq).padStart(3,'0')+'.bin',size:blob.size,
+   sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>check(job)})};
+ };
+ const encoded={key:await codec.encode(key,pack),value:await codec.encode(value,pack)};
+ return encodedFingerprint(job,encoded);
+}
+function encodedFingerprint(job,encoded){
+ const json=JSON.stringify(encoded,(k,v)=>k==='crc32'?undefined:v);
+ return hash.digest(new Blob([json],{type:'application/json;charset=utf-8'}),
+  {signal:job.cancel.signal,validate:()=>check(job)});
+}
+async function verifyStoreValues(job,db,storeName,keys,base,fingerprints){
+ for(let n=0;n<keys.length;n++){
+  check(job);
+  const key=keys[n],value=await readValue(db,storeName,key);
+  const stem=base+'/item-'+String(n+1).padStart(7,'0');
+  if(await recordFingerprint(job,key,value,stem)!==fingerprints[n])
+   throw fault('書き出し中に同じキーの記録内容が変更されました。ZIPは無効です','SOURCE_CHANGED');
+ }
+}
+// Recheck all previously exported databases after the last store was read.
+// This narrows the mixed-generation window without retaining source Blobs or
+// blocking application writes. It still does NOT provide an atomic snapshot.
+async function verifyExportSources(job,discovered,plans){
+ const now=await listNames();
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const changed=()=>fault('書き出し中に保存領域の構成または記録が変更されました。ZIPは無効です','SOURCE_CHANGED');
+ if(now.complete!==discovered.complete||!same([...now.names].sort(),[...discovered.names].sort()))throw changed();
+ for(const plan of plans){
+  check(job);
+  const db=await existingDb(plan.info.name);
+  try{
+   if(!plan.info.present){if(db)throw changed();continue;}
+   if(!db||db.version!==plan.info.version||!same(Array.from(db.objectStoreNames),plan.info.stores.map(x=>x.name)))throw changed();
+   for(const {meta,keys,base,fingerprints} of plan.stores){
+    check(job);
+    if(!same(readSchema(db,meta.name),meta.schema))throw changed();
+    await verifyStoreValues(job,db,meta.name,keys,base,fingerprints);
+    meta.valuesStableOnSecondRead=true;
+    const after=await listKeys(db,meta.name);
+    // Compare semantic IDB keys without another complete encoded inventory.
+    meta.keysStable=keys.length===after.length&&keys.every((key,i)=>indexedDB.cmp(key,after[i])===0);
+    if(!meta.keysStable)throw changed();
+   }
+  }finally{db?.close();}
+ }
+ check(job);
+}
 async function makeSink(job,handle,streamPort){
  if(streamPort){
   // ZIP blocks are transferred one at a time only when the download stream
   // requests them. The archive is never accumulated in a giant Blob.
-  let credit=0,waiting=null,failed=null,closed=false,position=0;
+  let credit=0,waiting=null,failed=null,closed=false,position=0,ending=false,endAck=false;
   function notifyWaiter(){
    const pending=waiting;waiting=null;
    if(pending){if(failed)pending.reject(failed);else pending.resolve();}
@@ -79,9 +134,13 @@ async function makeSink(job,handle,streamPort){
   streamPort.onmessage=event=>{
    const message=event.data||{};
    if(message.type==='next'){
-    if(!closed&&credit<1){credit=1;notifyWaiter();}
+    if(!closed&&!ending&&credit<1){credit=1;notifyWaiter();}
    }else if(message.type==='abort'){
     failed=fault('ZIPのダウンロードが中断されました','BACKUP_STREAM_ABORTED');
+    notifyWaiter();
+   }else if(message.type==='end-ack'&&ending&&!closed){
+    if(message.bytes!==position)failed=fault('ZIP受信量の照合に失敗しました','BACKUP_STREAM_SIZE');
+    else endAck=true;
     notifyWaiter();
    }
   };
@@ -90,12 +149,14 @@ async function makeSink(job,handle,streamPort){
    check(job);if(failed)throw failed;
    if(credit)return;
    let timer;
+   const signal=job.cancel.signal;
+   const onCancel=()=>{failed=fault('バックアップを中止しました','BACKUP_CANCELLED');notifyWaiter();};
    try{
     await Promise.race([
-     new Promise((resolve,reject)=>{waiting={resolve,reject};}),
+     new Promise((resolve,reject)=>{waiting={resolve,reject};signal.addEventListener('abort',onCancel,{once:true});if(signal.aborted)onCancel();}),
      new Promise((_,reject)=>{timer=setTimeout(()=>reject(fault('ZIPの保存先が応答しません。元データは変更していません。','BACKUP_STREAM_TIMEOUT')),45000);})
     ]);
-   }finally{clearTimeout(timer);waiting=null;}
+   }finally{clearTimeout(timer);waiting=null;signal.removeEventListener('abort',onCancel);}
    check(job);if(failed)throw failed;
    if(!credit)throw fault('ZIP保存先との通信を確認できません','BACKUP_STREAM_ABORTED');
   }
@@ -106,16 +167,51 @@ async function makeSink(job,handle,streamPort){
     position+=bytes.length;
     return bytes.length;
    },
-   close:async()=>{closed=true;streamPort.postMessage({type:'end'});streamPort.close();},
+   close:async()=>{
+    // Require the bridge's byte-count ACK, not merely a successful postMessage.
+    // This still does NOT certify that the browser/OS persisted the file.
+    check(job);if(failed)throw failed;ending=true;
+    let timer;const signal=job.cancel.signal;
+    const onCancel=()=>{failed=fault('バックアップを中止しました','BACKUP_CANCELLED');notifyWaiter();};
+    try{
+     await new Promise((resolve,reject)=>{
+      waiting={resolve,reject};signal.addEventListener('abort',onCancel,{once:true});
+      timer=setTimeout(()=>reject(fault('ZIP受信完了を確認できません。保存済みと判定しません。','BACKUP_STREAM_TIMEOUT')),15000);
+      if(signal.aborted){onCancel();return;}
+      streamPort.postMessage({type:'end',bytes:position});
+     });
+     check(job);if(failed)throw failed;
+     if(!endAck)throw fault('ZIP受信完了を確認できません','BACKUP_STREAM_ABORTED');
+     closed=true;streamPort.close();
+    }finally{clearTimeout(timer);waiting=null;signal.removeEventListener('abort',onCancel);}
+   },
    abort:async()=>{closed=true;failed=fault('バックアップを中止しました');notifyWaiter();try{streamPort.postMessage({type:'abort'});}catch{}streamPort.close();},
    file:async()=>({size:position})
   };
  }
 
  if(handle){
-  const writer=await handle.createWritable();
-  return {kind:'direct',write:async bytes=>{check(job);await writer.write(bytes);return bytes.length;},
-   close:()=>writer.close(),abort:()=>writer.abort(),file:async()=>handle.getFile()};
+  // A desktop picker can return an existing file. Never replace a nonempty
+  // destination; request exclusive access where the browser implements it.
+  // The second check is not an atomic filesystem compare-and-swap.
+  const empty=async()=>{
+   if((await handle.getFile()).size!==0)throw fault('既存のZIPやファイルには上書きしません。新しい保存先を指定してください。','BACKUP_DESTINATION_EXISTS');
+   check(job);
+  };
+  await empty();
+  const writer=await handle.createWritable({keepExistingData:false,mode:'exclusive'});
+  let phase='open';
+  return {kind:'direct',write:async bytes=>{
+    check(job);if(phase!=='open')throw fault('ZIP保存先が閉じています');
+    await writer.write(bytes);return bytes.length;
+   },
+   close:async()=>{
+    await empty();if(phase!=='open')throw fault('ZIP保存先が閉じています');
+    phase='closing';try{await writer.close();phase='closed';}catch(error){phase='failed';throw error;}
+   },
+   abort:async()=>{if(phase==='closed'||phase==='aborted')return;phase='aborted';await writer.abort();},
+   file:async()=>{if(phase!=='closed')throw fault('ZIPの保存が完了していません');return handle.getFile();}
+  };
  }
  if(!navigator.storage?.getDirectory){
   // WebKit without OPFS: a tightly bounded, in-memory archive for small
@@ -138,29 +234,94 @@ async function makeSink(job,handle,streamPort){
    file:async()=>{if(!closed)throw fault('ZIPをまだ保存していません');return new Blob(parts,{type:'application/zip'});}
   };
  }
- const estimate=await navigator.storage?.estimate?.();
- if(Number.isFinite(estimate?.quota)&&Number.isFinite(estimate?.usage)&&estimate.quota-estimate.usage<64*1024*1024)
-  throw fault('ZIPの一時保存に十分な空き容量を確認できません。端末のデータを消さず、PCへ別途保全してください。','BACKUP_QUOTA');
+ // StorageManager estimates browser-origin quota, not physical free space.
+ // Reserve headroom throughout staging, not just at startup. Estimate updates
+ // may lag writes; account for our own bytes independently of reported usage.
+ // This guard applies ONLY to the temporary OPFS ZIP, never to direct sinks.
+ const RESERVE=64*1024*1024,RECHECK=8*1024*1024;
+ let position=0,lastEstimateAt=0,initialUsage=null,allowedEnd=Infinity;
+ const quotaError=()=>fault('ZIPの一時保存に十分な空き容量を確認できません。元データを変更せず停止しました。端末外への単一ZIP直接保存は未確認です。','BACKUP_QUOTA');
+ async function refreshQuota(){
+  const estimate=await navigator.storage?.estimate?.();
+  check(job);
+  lastEstimateAt=position;
+  if(!Number.isFinite(estimate?.quota)||!Number.isFinite(estimate?.usage))return;
+  if(initialUsage===null)initialUsage=Math.max(0,estimate.usage-position);
+  // Never increase the staging budget during this attempt: a stale estimate
+  // must not make an almost-full origin appear to have recovered free space.
+  const maxUsage=Math.max(estimate.usage,initialUsage+position);
+  allowedEnd=Math.min(allowedEnd,position+estimate.quota-maxUsage-RESERVE);
+  if(position>allowedEnd)throw quotaError();
+ }
+ await refreshQuota();
  const root=await navigator.storage.getDirectory();
  const dir=await root.getDirectoryHandle(NS,{create:true});
  const id='backup-'+crypto.randomUUID();
- const folder=await dir.getDirectoryHandle(id,{create:true});
- const out=await folder.getFileHandle('snapshot.zip',{create:true});
- const writer=await out.createSyncAccessHandle();
- let position=0;
- return {kind:'opfs',dir,id,out,
-  write:async bytes=>{check(job);let at=0;while(at<bytes.length){const n=writer.write(bytes.subarray(at),{at:position});if(!Number.isSafeInteger(n)||n<1)throw fault('ZIPを保存できません');position+=n;at+=n;}return bytes.length;},
-  close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
+ let folder,writer;
+ try{
+  folder=await dir.getDirectoryHandle(id,{create:true});
+  const out=await folder.getFileHandle('snapshot.zip',{create:true});
+  writer=await out.createSyncAccessHandle();
+  check(job);
+  return {kind:'opfs',dir,id,out,
+   write:async bytes=>{
+    check(job);
+    if(position+bytes.length-lastEstimateAt>=RECHECK)await refreshQuota();
+    if(position+bytes.length>allowedEnd)throw quotaError();
+    let at=0;
+    while(at<bytes.length){
+     const n=writer.write(bytes.subarray(at),{at:position});
+     if(!Number.isSafeInteger(n)||n<1||n>bytes.length-at)throw fault('ZIPを保存できません');
+     position+=n;at+=n;
+    }
+    return bytes.length;
+   },
+   close:async()=>{writer.flush();writer.close();},abort:async()=>{try{writer.close();}catch{}},file:async()=>out.getFile()};
+ }catch(error){
+  try{writer?.close();}catch{}
+  // Only this invocation's randomly named temporary ZIP directory is eligible.
+  // Never scan or remove existing archives, original files or other namespaces.
+  if(folder)await cleanupFailedAttempt({kind:'opfs',dir,id},error);
+  throw error;
+ }
 }
 async function removeStaging(sink){
  if(sink?.kind!=='opfs')return;
- try{await sink.dir.removeEntry(sink.id,{recursive:true});}catch{}
+ try{await sink.dir.removeEntry(sink.id,{recursive:true});}
+ catch(error){if(error?.name!=='NotFoundError')throw error;}
+}
+async function cleanupFailedAttempt(sink,error){
+ try{await removeStaging(sink);}
+ catch(cleanupError){
+  throw fault(String(error?.message||error)+'。今回の作業用ZIPを整理できませんでした。元データには触れていません。再実行すると空き容量をさらに消費する可能性があります。','BACKUP_STAGING_CLEANUP');
+ }
+}
+// localStorage is window-only. Ask the source UI to re-read its allowlisted
+// keys before finalizing; an absent/unresponsive UI must not certify the ZIP.
+async function verifyLocalSnapshot(job){
+ check(job);
+ const signal=job.cancel.signal;
+ let timer,abort;
+ try{
+  await new Promise((resolve,reject)=>{
+   abort=()=>reject(fault('バックアップを中止しました','BACKUP_CANCELLED'));
+   job.localCheck=stable=>stable===true?resolve():reject(fault(
+    '書き出し中に端末のローカル保存記録が変更されたか、再照合できませんでした。ZIPは無効です','SOURCE_CHANGED'));
+   signal.addEventListener('abort',abort,{once:true});
+   timer=setTimeout(()=>reject(fault('端末のローカル保存記録を再照合できません。ZIPは無効です','BACKUP_LOCAL_TIMEOUT')),15000);
+   if(signal.aborted){abort();return;}
+   self.postMessage({type:'local-check'});
+  });
+ }finally{
+  clearTimeout(timer);signal.removeEventListener('abort',abort);job.localCheck=null;
+ }
+ check(job);
 }
 async function makeArchive(job,options){
  const started=new Date().toISOString(),discovered=await listNames();
  // The fallback list is incomplete on older Safari. This limitation is explicit in manifest.
  const picked=options.saveHandle||null;
- let sink=null,dbs=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
+ let sink=null,plans=[],count=0,binaryCount=0,bytes=0,archiveBytes=0;
  try{
   sink=await makeSink(job,picked,options.streamPort);job.sink=sink;
   const writer=zip.createWriter({signal:job.cancel.signal,write:sink.write});
@@ -213,13 +374,14 @@ async function makeArchive(job,options){
   };
   for(let di=0;di<discovered.names.length;di++){
    check(job);const name=discovered.names[di],db=await existingDb(name);
-   if(!db){manifest.databases.push({name,present:false});continue;}
+   if(!db){const info={name,present:false};manifest.databases.push(info);plans.push({info,stores:[]});continue;}
    try{
     const info={name,present:true,version:db.version,stores:[]};manifest.databases.push(info);
+    const plan={info,stores:[]};plans.push(plan);
     const stores=Array.from(db.objectStoreNames);
     for(let si=0;si<stores.length;si++){
      check(job);const storeName=stores[si],base='databases/'+String(di).padStart(2,'0')+'/'+String(si).padStart(2,'0');
-     const keys=await listKeys(db,storeName),meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,recordSha256:[]};
+     const keys=await listKeys(db,storeName),fingerprints=[],meta={name:storeName,schema:readSchema(db,storeName),records:0,files:0,keysStable:null,valuesStableOnSecondRead:null,recordSha256:[]};
      info.stores.push(meta);
      for(let n=0;n<keys.length;n++){
       check(job);const key=keys[n],value=await readValue(db,storeName,key),stem=base+'/item-'+String(n+1).padStart(7,'0');
@@ -227,29 +389,22 @@ async function makeArchive(job,options){
       const toBinary=blob=>blobEntry(blob,stem+'-binary-'+String(++file).padStart(3,'0')+'.bin');
       readCommentSource(name,storeName,key,value);
       const encodedKey=await codec.encode(key,toBinary),encodedValue=await codec.encode(value,toBinary);
-      const json=JSON.stringify({key:encodedKey,value:encodedValue});
+      const encoded={key:encodedKey,value:encodedValue};
+       fingerprints.push(await encodedFingerprint(job,encoded));
+       const json=JSON.stringify(encoded);
       const digest=await hash.digest(textBlob(json),{signal:job.cancel.signal,validate:()=>{check(job);}});
       const item=await writer.add({path:stem+'.json',blob:textBlob(json)});
       meta.recordSha256.push({path:item.path,sha256:digest});
       meta.records++;meta.files+=file;count++;
       if(count%10===0)notify('保存中',{records:count,binaries:binaryCount,bytes});
      }
-     // Detect deleted/added keys; unchanged keys alone do not guarantee an atomic snapshot.
-     const after=await listKeys(db,storeName);
-     const keyHash=async items=>{
-      const encoded=[];
-      for(const k of items)encoded.push(await codec.encode(k,async blob=>({
-        path:'key-check.bin',size:blob.size,
-        sha256:await hash.digest(blob,{signal:job.cancel.signal,validate:()=>{check(job);}})
-      })));
-      return hash.digest(textBlob(JSON.stringify(encoded)),{signal:job.cancel.signal,validate:()=>{check(job);}});
-     };
-     const a=await keyHash(keys),b=await keyHash(after);
-     meta.keysStable=a===b;
-     if(!meta.keysStable)throw fault('書き出し中に保存先のキーが増減しました。ZIPは無効です','SOURCE_CHANGED');
+     plan.stores.push({meta,keys,base,fingerprints});
     }
    }finally{db.close();}
   }
+  notify('全保存領域の記録内容を再照合中',{records:count,binaries:binaryCount,bytes});
+  await verifyExportSources(job,discovered,plans);
+  plans=[];
   const local=Array.isArray(options.localStorage)?options.localStorage:[];
   if(local.length){
    for(const item of local){
@@ -292,9 +447,12 @@ async function makeArchive(job,options){
     note:'一覧の見やすさのための出力。元情報はdatabases/以下のJSONに保存。'};
   const readme='セントログ 端末記録の救出（試作）\n元データを削除していません。端末の初期化・再インストールは禁止。\n認証情報・ブラウザーキャッシュ・OPFS一時ファイル・未保存メモリは含まれません。\nZIPは端末ごとに別名で保存し、復元検証まで原本端末を保持してください。\n';
   await writer.add({path:'必ず読んでください.txt',blob:new Blob([readme],{type:'text/plain;charset=utf-8'})});
+  await verifyLocalSnapshot(job);
+  manifest.localStorage.valuesStableOnSecondRead=true;
   const manifestData=textBlob(JSON.stringify(manifest,null,2));
   const manifestSha256=await hash.digest(manifestData,{signal:job.cancel.signal,validate:()=>{check(job);}});
   await writer.add({path:'manifest.json',blob:manifestData});
+  check(job);
   const stats=await writer.close();archiveBytes=Number(stats.byteLength);
   await sink.close();const file=await sink.file();
   if(file.size!==archiveBytes)throw fault('出力されたZIPの容量照合に失敗しました','BACKUP_WRITTEN_SIZE');
@@ -304,18 +462,19 @@ async function makeArchive(job,options){
    records:count,binaries:binaryCount,binaryBytes:bytes,discoveryComplete:discovered.complete,manifestSha256});
  }catch(error){
   try{await sink?.abort();}catch{}
-  await removeStaging(sink);
+  await cleanupFailedAttempt(sink,error);
   throw error;
- }finally{
-  for(const db of dbs)try{db.close();}catch{}
  }
 }
 self.onmessage=async e=>{
  const data=e.data||{};
  if(data.type==='stop'){current?.cancel.abort();return;}
+ if(data.type==='local-check-result'){current?.localCheck?.(data.stable);return;}
  if(data.type==='remove'){
-  if(current)return;const previous=completed;completed=null;await removeStaging(previous);
-  self.postMessage({type:'removed'});return;
+  if(current)return;
+  try{await removeStaging(completed);completed=null;self.postMessage({type:'removed'});}
+  catch(error){self.postMessage({type:'cleanup-failed',message:'作業用ZIPの整理に失敗しました。元データは変更していません。保存済みZIPを確認し、整理を再試行できます。'});}
+  return;
  }
  if(data.type!=='start'||current)return;
  const job={cancel:new AbortController(),sink:null};current=job;

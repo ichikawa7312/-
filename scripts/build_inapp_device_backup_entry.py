@@ -16,6 +16,8 @@ ASSETS = (
     'device-backup.html',
     'device-backup-core.js',
     'device-backup-ui.js',
+    'device-backup-peer.js',
+    'device-backup-peer-ui.js',
     'device-backup-worker.js',
     'device-backup-download/sw.js',
     'original-photo-zip.js',
@@ -66,4 +68,4 @@ if shutil.which('node'):
 else:
     print('Node.js unavailable in browser-only test image; syntax checked in canonical Node-enabled build')
 assert 'id="sentlogDeviceOneZipLink"' in (APP/'app-settings.js').read_text(encoding='utf-8')
-print('PASS: backup entry attached only after verified canonical build, all 7 offline resources cached')
+print('PASS: backup entry attached only after verified canonical build, all read-only backup resources cached')
