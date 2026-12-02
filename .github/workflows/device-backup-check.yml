@@ -8,6 +8,7 @@ on:
       - 'tests/device-backup*.cjs'
       - 'tests/device_backup_ui.py'
       - 'tests/device_backup_peer_cross_engine_ui.py'
+      - 'tests/device_backup_peer_handshake_diagnostic.py'
       - 'tests/device_backup_stream_ui.py'
       - 'tests/device_backup_ios_fallback_ui.py'
       - 'sentlog/device-backup-download/sw.js'
@@ -119,5 +120,7 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check playwright==1.62.0
           python -m playwright install chromium webkit
+      - name: Diagnose browser-only host ICE interoperability before ZIP test
+        run: python tests/device_backup_peer_handshake_diagnostic.py
       - name: Verify actual cross-engine ICE handshake and 1GiB single ZIP integrity
         run: python tests/device_backup_peer_cross_engine_ui.py --engine webkit
