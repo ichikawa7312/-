@@ -16,7 +16,7 @@ jobs:
     # Private synthetic CI build only. No release, artifact upload, signing
     # credentials, deployment, user data or changes to the web application.
     runs-on: windows-2025
-    timeout-minutes: 40
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,3 +92,10 @@ jobs:
           python -m playwright install chromium
       - name: Verify 1GiB direct ZIP through frozen worker without Python path
         run: python tests/device_backup_gui_browser.py --receiver-exe dist/SentlogBackupCIWorker/SentlogBackupCIWorker.exe --gib 1
+
+      # ZIP64 boundary is a different test from the 1GiB frozen-worker smoke.
+      # Keep the existing 1GiB assertion, verify all record associations and
+      # original hashes again at >4GiB using the same frozen dependencies.
+      # Neither executable is signed or distributed by this workflow.
+      - name: Verify ZIP64 above 4GiB through frozen worker without Python path
+        run: python tests/device_backup_gui_browser.py --receiver-exe dist/SentlogBackupCIWorker/SentlogBackupCIWorker.exe --gib 4
