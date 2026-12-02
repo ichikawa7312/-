@@ -19,6 +19,12 @@ if (!queue.lifecycleInstalled) {
   queue.pageHidden = false;
   globalThis.addEventListener?.('pagehide', () => { queue.pageHidden = true; }, true);
   globalThis.addEventListener?.('pageshow', () => { queue.pageHidden = false; }, true);
+  // Fence callbacks even if no digest was active when navigation began.
+  globalThis.addEventListener?.('beforeunload', () => {
+    if (queue.navigationPending) return;
+    queue.navigationPending = true;
+    setTimeout(() => { queue.navigationPending = false; }, 0);
+  }, true);
 }
 const hex = bytes => Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
 const failure = (code, message, name = 'Error') => Object.assign(new Error(message), { code, name });
@@ -35,7 +41,7 @@ export function digest(blob, options = {}) {
   let pageEnded = false;
   let cancelRead;
   function check() {
-    if (queue.pageHidden || queue.navigationPending || pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
+    if (queue.pageHidden || queue.navigationPending || globalThis.document?.visibilityState === 'hidden' || pageEnded || signal?.aborted) throw failure('BLOB_HASH_ABORTED', 'ファイル内容の照合を中止しました', 'AbortError');
     const result = validate();
     if (result && typeof result.then === 'function') Promise.resolve(result).catch(() => {});
     if (result === false || result && typeof result.then === 'function') {
@@ -94,13 +100,13 @@ export function digest(blob, options = {}) {
     // Cancel active and queued reads at beforeunload as an earlier fence.
     // If navigation is cancelled, allow fresh jobs on the next task; the
     // interrupted jobs must never resume, and pagehide remains authoritative.
-    const onBeforeUnload = () => {
-      if (!queue.navigationPending) {
-        queue.navigationPending = true;
-        setTimeout(() => { queue.navigationPending = false; }, 0);
-      }
-      onPageHide();
+    const onBeforeUnload = onPageHide;
+    // Mobile WebKit can suspend the document before pagehide or beforeunload.
+    // Never accept a hash started in an earlier visibility interval.
+    const onVisibilityChange = () => {
+      if (globalThis.document?.visibilityState === 'hidden') onPageHide();
     };
+    globalThis.document?.addEventListener?.('visibilitychange', onVisibilityChange, true);
     globalThis.addEventListener?.('beforeunload', onBeforeUnload, { once: true, capture: true });
     globalThis.addEventListener?.('pagehide', onPageHide, { once: true });
     signal?.addEventListener('abort', abort, { once: true });
@@ -156,6 +162,7 @@ export function digest(blob, options = {}) {
       } finally {
         hasher?.destroy();
         signal?.removeEventListener('abort', abort);
+        globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange, true);
         globalThis.removeEventListener?.('beforeunload', onBeforeUnload, true);
         globalThis.removeEventListener?.('pagehide', onPageHide);
         release();
