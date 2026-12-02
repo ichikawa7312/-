@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -99,6 +100,7 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
             ch=sender.createDataChannel('sentlog-device-zip-v1',ordered=True)
             messages=asyncio.Queue();opened=asyncio.Event()
             ch.on('open',opened.set);ch.on('message',messages.put_nowait)
+            phase='pairing'
             try:
                 await sender.setLocalDescription(await sender.createOffer())
                 offer=decode_code(encode_code(sender.localDescription))
@@ -111,6 +113,8 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
                                       'receiver':transport_state(receiver.pc),
                                       'channel':ch.readyState}),flush=True)
                     raise
+                phase='channel-open'
+                print(json.dumps({'phase':phase,'sender':transport_state(sender),'receiver':transport_state(receiver.pc)}),flush=True)
                 task=asyncio.create_task(receiver.receive(connect_timeout=40,idle_timeout=15))
                 try:
                     ch.send(json.dumps({'type':'hello'}))
@@ -121,11 +125,27 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(json.loads(await asyncio.wait_for(messages.get(),10)),{'type':'end-ack','bytes':len(data)})
                     self.assertTrue((await asyncio.wait_for(task,15))['valid_internal_checksums'])
                     self.assertEqual(dest.path.read_bytes(),data)
+                    phase='verified'
+                    print(json.dumps({'phase':phase,'bytes':len(data),'zipVerified':True}),flush=True)
                 finally:
                     if not task.done():
                         task.cancel()
                         await asyncio.gather(task,return_exceptions=True)
             finally:
-                await sender.close();await receiver.close()
+                print(json.dumps({'phase':'cleanup-start','lastPhase':phase}),flush=True)
+                try:
+                    await asyncio.wait_for(sender.close(),10)
+                finally:
+                    try:
+                        await asyncio.wait_for(receiver.close(),10)
+                    finally:
+                        dest.close()
+                print(json.dumps({'phase':'cleanup-complete','lastPhase':phase}),flush=True)
 
-if __name__=='__main__':unittest.main()
+if __name__=='__main__':
+    # Diagnostic only. Playwright on Windows needs its default Proactor
+    # subprocess support; this control applies solely to the native tests.
+    if sys.platform=='win32' and os.environ.get('SENTLOG_TEST_SELECTOR_LOOP')=='1':
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    print(json.dumps({'phase':'runtime','eventLoopPolicy':type(asyncio.get_event_loop_policy()).__name__}),flush=True)
+    unittest.main()

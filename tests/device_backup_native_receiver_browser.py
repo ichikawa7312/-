@@ -145,8 +145,11 @@ async def run(engine,gib=False):
                     if task is not None:
                         if not task.done():task.cancel()
                         await asyncio.gather(task,return_exceptions=True)
-                    await receiver.close()
-                    await context.close()
+                    try:
+                        await asyncio.wait_for(receiver.close(),10)
+                    finally:
+                        dest.close()
+                        await context.close()
     finally:
         server.shutdown();server.server_close()
 
