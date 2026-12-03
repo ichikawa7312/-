@@ -96,7 +96,13 @@ async function decode(pack,loadBinary,options={}){
  }
  return inner(pack);
 }
-const allowedLocalKey=key=>key==='surveyFieldNoteWorkspaceV1'||key==='surveyFieldNoteV2'||key==='sentlogCloudDeviceV1'||
- key.startsWith('surveyFieldNoteDrawingV1:')||key.startsWith('sentlogCloudProjectSyncV2:');
+// Keep legacy record/history keys recognized by startup-backup-recovery.js.
+// Their IndexedDB copies are already exported; localStorage-only copies must
+// not disappear from the raw archive. Do not widen to all sentlog keys.
+const allowedLocalKey=key=>typeof key==='string'&&(
+ key==='surveyFieldNoteWorkspaceV1'||key==='surveyFieldNoteV2'||key==='sentlogCloudDeviceV1'||
+ key==='sentlogArchiveLocalV1'||
+ key.startsWith('surveyFieldNoteDrawingV1:')||key.startsWith('sentlogCloudProjectSyncV2:')||
+ key.startsWith('sentlogReplaceBackupV1:')||key.startsWith('sentlogSyncMergeCheckpointV1:'));
 return Object.freeze({version:1,encode,decode,allowedLocalKey});
 });

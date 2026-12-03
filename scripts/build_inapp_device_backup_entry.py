@@ -14,6 +14,10 @@ INDEX = APP / 'index.html'
 
 ASSETS = (
     'device-backup.html',
+    'device-cloud-rescue.html',
+    'device-cloud-rescue.js',
+    'device-cloud-rescue-ui.js',
+    'cloud-check-auth.js',
     'device-backup-core.js',
     'device-backup-ui.js',
     'device-backup-peer.js',
