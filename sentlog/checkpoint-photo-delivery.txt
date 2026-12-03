@@ -30,6 +30,7 @@ async function deliverCheckpointPhotos(cp,deviceId,context){
   page.next=Date.now()+60000;checkpointPhotoPages.set(ticket,page);
   validate();
   const rows=await rest('/rest/v1/rpc/sentlog_missing_shared_photos_v1',{method:'POST',
+    headers:{'x-client-info':'sentlog-sync/2.33 page-'+Math.trunc(globalThis.performance?.timeOrigin||0).toString(36)},
     body:JSON.stringify({p_project_id:cp.id,p_device_id:deviceId,p_after:page.after,p_limit:8})},validate);
   validate();if(!Array.isArray(rows)||rows.length>8)throw Error('未送信写真の一覧を確認できません。');
   if(!rows.length){if(page.after)advance('');return;}

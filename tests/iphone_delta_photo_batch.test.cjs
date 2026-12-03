@@ -76,8 +76,8 @@ async function scenario(userAgent,limit,finishPages=false){
   const cover=A.combinedStatus({scope,snapshotToken:token,level:'ok',pending:0,blocked:0,conflicts:0},
     status.photoStatus,{scope,recordSnapshotToken:token,references:status.references});
   assert.equal(cover.complete,true,'full proof must remain compatible with existing archive validation');
-  assert.equal(fullClones,rounds+1,
-    'only one owned full-history snapshot per photo round; collectPhotos must never clone it again');
+  assert.equal(fullClones,0,
+    'photo scans only capture their immutable descriptors, even when all pages run');
   if(finishPages)assert.equal(rounds,0);
   else if(Number.isFinite(limit))assert(rounds+1>=Math.ceil(photoCount/limit));
   console.log('PASS '+userAgent+': '+photoCount+' exact photo receipts in '+(rounds+1)+

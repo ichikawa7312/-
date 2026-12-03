@@ -33,6 +33,7 @@
     insist(records?.deltaJournal&&[session,ensureSession,authGeneration,subscribeAuth,deviceId,install,
       applyProjection,readFile,withFileLock,actor,canProject,onFileJournaled].every(x=>typeof x==='function')&&(recoverShared===null||typeof recoverShared==='function'),
       'DELTA_APP_CONFIG','編集・保存・同期の接続方法を確認できません');
+    let sharedProvider;
     const contexts=new Map();let closed=false,usage=0,trimTimer=null,background=Promise.resolve();
     const heavy=['controller','bridge','replica','assets','assetTransport','assetStore','store'];
     const J=()=>root.SentlogDeltaAppJournal||req('delta-sync-app-journal');
@@ -155,7 +156,7 @@
       c={scope,localProjectId:cp.client_key,cp:copy(cp),authGeneration:authGeneration(),closed:false,
         snapshotToken:null,mode:null,flight:null,assetsFlight:null,fileJournalDirty:false,photoGeneration:0,photoPauses:0,checkpoint:null,lastCheckpointAt:0,projectionTimer:null,
         users:0,io:0,lastUsed:++usage,parked:false,parkTimer:null,parkNotice:null,backgroundQueued:false,opening:null,starting:null,started:false,cursor:0};
-      const provider=make.provider({url,key,session,refreshSession:ensureSession,subscribeAuth,fetch:fetcher});
+      const provider=sharedProvider||(sharedProvider=make.provider({url,key,session,refreshSession:ensureSession,subscribeAuth,fetch:fetcher}));
       c.transport=tracked(c,make.transport({provider,scope,currentScope:()=>current(c),online:network}),['push','pushGroup','list']);
       contexts.set(cp.client_key,c);return c;
     }
