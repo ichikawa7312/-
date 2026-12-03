@@ -4,6 +4,7 @@ Only synthetic local data is seeded; no production site or remote API is used.
 The test inspects actual ZIP contents using Python's independent zipfile reader.
 """
 import argparse
+import csv
 import hashlib
 import json
 import sys
@@ -540,6 +541,18 @@ def run(engine):
                 'sentlogReplaceBackupV1:D1': json.dumps({'shapes': [{'id':'OLD','comment':'旧図面記録','crackWidth':0.35}]}, ensure_ascii=False),
                 'sentlogSyncMergeCheckpointV1:P1:hash': json.dumps({'local': {'comment':'未反映'}, 'remote': {'comment':'同期前'}}, ensure_ascii=False),
             }
+            # A local-only drawing must appear in the same ZIP's CSV, while
+            # a stale duplicate must never replace the durable IDB record.
+            local_shape = {'id':'LOCAL-S2','type':'line','x1':12.5,'y1':20,'x2':50,'y2':80,
+                           'comment':'旧領域のみ, "引用"\n改行','crackWidth':'0.45'}
+            legacy.update({
+                'surveyFieldNoteWorkspaceV1': json.dumps({'projects':[
+                    {'id':'P1','name':'旧案件名','drawings':[{'id':'D1','name':'旧図面名'}]},
+                    {'id':'P2','name':'旧領域のみの案件','drawings':[{'id':'D2','name':'旧領域のみの図面'}]}
+                ]}, ensure_ascii=False),
+                'surveyFieldNoteDrawingV1:D1': json.dumps({'shapes':[{'id':'STALE','comment':'旧重複記録'}]}, ensure_ascii=False),
+                'surveyFieldNoteDrawingV1:D2': json.dumps({'shapes':[local_shape]}, ensure_ascii=False),
+            })
             page.evaluate("(items) => { for (const [k,v] of Object.entries(items)) localStorage.setItem(k,v); }", legacy)
             page.locator('#device').fill(f'{engine}-fixture')
             print('OPFS probe:', page.evaluate("""() => ({
@@ -571,6 +584,20 @@ def run(engine):
                     assert all(actual.get(k)==v for k,v in legacy.items()), 'Legacy local-only record/history omitted'
                     assert set(legacy).issubset(manifest['localStorage']['includedKeys'])
                     assert manifest['localStorage']['valuesStableOnSecondRead'] is True
+                    import io
+                    rows = list(csv.DictReader(io.StringIO(archive.read('コメント・損傷一覧.csv').decode('utf-8-sig'), newline='')))
+                    indexed = {(r['図面ID'],r['記録ID']):r for r in rows}
+                    assert len(rows)==len(indexed)==2
+                    assert set(indexed)=={('D1','S1'),('D2','LOCAL-S2')}
+                    assert indexed[('D1','S1')]['案件名']=='PRIVATE_案件'
+                    assert indexed[('D1','S1')]['図面名']=='PRIVATE_図面'
+                    row=indexed[('D2','LOCAL-S2')]
+                    assert row['案件ID']=='P2' and row['案件名']=='旧領域のみの案件'
+                    assert row['図面名']=='旧領域のみの図面'
+                    assert row['ひび割れ幅候補（参考）']=='0.45'
+                    assert json.loads(row['記録全文JSON'])==local_shape
+                    assert manifest['commentsCSV']['legacyLocalDrawingCount']==1
+                    assert manifest['commentsCSV']['rows']==2
                 assert page.evaluate("(keys) => Object.fromEntries(keys.map(k => [k,localStorage.getItem(k)]))", list(legacy)) == legacy
                 independent = verify(path)
                 assert independent['valid_internal_checksums']
