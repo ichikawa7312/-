@@ -48,7 +48,8 @@ const sentlogDrawingReview=window.SentlogDeltaDrawingReview.create({
       job.local=await window.SentlogRecords.deltaJournal.prepareMissingDrawingRecovery({scope,
         localProjectId:entry.localProjectId,bindingId:entry.bindingId,key:selected.key,blob:selected.blob,
         size:selected.size,sha256:selected.sha256,proof:selected.proof,validate});validate();
-      const candidate=Object.freeze({blob:selected.blob,fileName:selected.fileName,drawingName:selected.drawingName});
+      const candidate=Object.freeze({blob:selected.blob,fileName:selected.fileName,drawingName:selected.drawingName,
+        sourceType:selected.source.sourceType});
       job.validate=validate;sentlogDrawingReviewJobs.set(candidate,job);return candidate;
     }catch(error){
       job.cancelled=true;if(job.remote)sentlogDeltaRecoverMissing.releaseReview(job.remote);

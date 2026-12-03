@@ -34,6 +34,7 @@
       try{const result=(pdfDocument||loadingTask)?.destroy?.();result?.catch?.(()=>{});}catch{}
       pdfDocument=loadingTask=null;
       if(url){root.URL.revokeObjectURL(url);url=null;}
+      body?.replaceChildren();
     }
     function release(candidate){if(candidate)try{cancel(candidate);}catch{}}
     function dismiss(){
@@ -51,6 +52,14 @@
       }
     }
     async function preview(candidate,token){
+      if(candidate.sourceType==='image'){
+        const picture=el('img');picture.alt=candidate.drawingName||candidate.fileName||'候補の図面';
+        picture.style.cssText='max-width:100%;height:auto';url=root.URL.createObjectURL(candidate.blob.slice(0,candidate.blob.size,'image/jpeg'));
+        picture.src=url;body.append(picture);
+        await picture.decode();
+        if(active?.token===token&&picture.naturalWidth>0&&picture.naturalHeight>0)checked.disabled=false;
+        return;
+      }
       const link=el('a','PDFを別画面で開く');url=root.URL.createObjectURL(candidate.blob);
       link.href=url;link.target='_blank';link.rel='noopener noreferrer';link.style.cssText='display:inline-block;padding:10px 0';body.append(link);
       const api=pdf();
@@ -88,17 +97,19 @@
         const candidate=await prepare(entry);
         if(!active||active.token!==token){release(candidate);return;}
         active.candidate=candidate;active.phase='review';
-        body.append(el('p',candidate.fileName||candidate.drawingName||'図面PDF'));
-        body.append(el('p','以前の図面と同じ内容か、自動では確認できません。下のPDFを使ってよいか確認してください。図面上の記録と写真の参照は保持します。'));
+        const format=candidate.sourceType==='image'?'JPEG図面':'PDF';
+        body.append(el('p',candidate.fileName||candidate.drawingName||'図面'));
+        body.append(el('p','以前の図面と同じ内容か、自動では確認できません。下の'+format+'を使ってよいか確認してください。図面上の記録と写真の参照は保持します。'));
         body.append(el('p','ファイル容量：'+(candidate.blob.size/1024/1024).toFixed(2)+' MB'));
         const label=el('label');label.style.cssText='display:block;padding:12px 0;font-size:16px;line-height:1.6;font-weight:600;color:#111827';checked=el('input');checked.type='checkbox';checked.id='sentlogDrawingRecoveryChecked';
         checked.style.cssText='width:20px;height:20px;margin-right:8px;vertical-align:middle';checked.onchange=()=>{accept.disabled=active?.phase!=='review'||!checked.checked;};
-        label.append(checked,doc.createTextNode('PDFの内容を確認し、この図面を使用します'));body.append(label);
+        checked.disabled=candidate.sourceType==='image';
+        label.append(checked,doc.createTextNode(format+'の内容を確認し、この図面を使用します'));body.append(label);
         message.textContent='確認するだけでは、保存内容は変わりません。';await preview(candidate,token);
       }catch(error){if(active?.token===token){active.phase='error';message.textContent=error?.message||'図面を取得できませんでした。通信を確認して、もう一度お試しください。';accept.disabled=true;}}
     }
     async function commit(){
-      if(active?.phase!=='review'||!checked?.checked)return;const selected=active;selected.phase='committing';accept.disabled=true;back.disabled=true;checked.disabled=true;
+      if(active?.phase!=='review'||!checked?.checked||checked.disabled)return;const selected=active;selected.phase='committing';accept.disabled=true;back.disabled=true;checked.disabled=true;
       message.textContent='図面が変更されていないことを再確認し、端末に保存しています…';
       try{
         await confirm(selected.candidate);
