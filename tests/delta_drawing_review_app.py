@@ -228,8 +228,8 @@ def run(engine, cloud):
             page.locator('#sentlogCloudSyncNow').click()
             notice = page.locator('#sentlogDrawingRecoveryNotice')
             notice.locator('button').wait_for(state='attached', timeout=45000)
-            # The existing Sync Now action closes its modal while it runs.
-            page.locator('#sentlogCloudStatus').click()
+            # Sync Now keeps the status and drawing review actions visible.
+            assert page.locator('#sentlogCloudModal').is_visible()
             notice.get_by_role('button', name='図面を確認して復旧').wait_for(timeout=10000)
             assert '合成PDF復旧検証' in notice.inner_text()
             assert not [r for r in cloud.photo_requests if '/storage/' in r['path']], cloud.photo_requests
