@@ -158,6 +158,13 @@ class FakeCloud:
             self.respond(route, {'id': OWNER})
         elif url.path.endswith('/rpc/sentlog_delta_inspect_v1'):
             self.respond(route, {'code': 'PGRST202', 'message': 'Legacy fixture has no delta RPC'}, 404)
+        elif url.path.endswith('/rpc/sentlog_missing_shared_photos_v1'):
+            assert entry['method'] == 'POST' and body['p_device_id'] == device, entry
+            assert body['p_project_id'] in {p['id'] for p in self.projects}, entry
+            assert 0 < body['p_limit'] <= 24 and isinstance(body['p_after'], str), entry
+            # These collaborative-edit fixtures exercise the ordinary upload
+            # path. Checkpoint gaps are seeded in the delivery-specific tests.
+            self.respond(route, [])
         elif url.path.endswith('/rpc/sentlog_archive_v1') and body.get('p_action') == 'list':
             self.respond(route, self.projects)
         elif url.path.endswith('/sentlog_devices'):

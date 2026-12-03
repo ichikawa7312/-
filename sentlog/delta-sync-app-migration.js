@@ -80,12 +80,19 @@
             const required=missing.filter(item=>!L.canDeferSharedPhoto?.(item));
             const toRestore=required.length?required:missing;
             progress({status:'recovering-missing-files',total:missing.length});
-            const recovery=await recoverMissingFiles({scope,localProjectId,bindingId:staged.bindingId,serverRevision:staged.serverRevision,
-              missing:toRestore,validate,restore:async file=>{
+            const recover=items=>recoverMissingFiles({scope,localProjectId,bindingId:staged.bindingId,serverRevision:staged.serverRevision,
+              missing:items,validate,restore:async file=>{
                 validate();const restored=await records.deltaJournal.restoreMissingCutoffFile({...file,scope,localProjectId,
                   bindingId:staged.bindingId,validate});validate();return restored;
-              }});validate();
-            const remaining=await records.deltaJournal.missingCutoffFiles({scope,localProjectId,bindingId:staged.bindingId});validate();
+              }});
+            const recovery=await recover(toRestore);validate();
+            let remaining=await records.deltaJournal.missingCutoffFiles({scope,localProjectId,bindingId:staged.bindingId});validate();
+            if(required.length&&remaining.length&&remaining.every(item=>L.canDeferSharedPhoto?.(item))){
+              // Once the blockers really are on disk, finish the usual bounded
+              // photo recovery. Never infer a receipt from a helper's count.
+              await recover(remaining);
+              validate();remaining=await records.deltaJournal.missingCutoffFiles({scope,localProjectId,bindingId:staged.bindingId});validate();
+            }
             // Server reconciliation still has to prove every deferred photo
             // reference. A candidate is neither a received file nor a receipt.
             const blocking=remaining.filter(item=>typeof L.canDeferSharedPhoto!=='function'||!L.canDeferSharedPhoto(item));
