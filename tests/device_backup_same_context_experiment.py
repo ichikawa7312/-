@@ -1,11 +1,11 @@
 """Isolated same-document download experiment: no production code is changed.
 
 Use the existing 27 MiB synthetic IndexedDB test, ZIP verifier and source checks.
-The local fixture HTTP handler replaces ONLY the new-window navigation with
-a same-document iframe. Desktop WebKit is not physical iOS or installed PWA.
+The local fixture HTTP handler replaces the new-window navigation with a
+same-document iframe and permits only its exact loopback receiver path in the
+fixture CSP. Desktop WebKit is not physical iOS or installed PWA.
 """
 from urllib.parse import urlsplit
-from pathlib import Path
 import sys
 import json
 import device_backup_stream_ui as fixture
@@ -22,14 +22,29 @@ REPLACEMENT_END = """  link.style.display='none';
 
 class SameDocumentHandler(fixture.Handler):
     def do_GET(self):
-        if urlsplit(self.path).path != '/sentlog/device-backup-ui.js':
+        path = urlsplit(self.path).path
+        if path == '/sentlog/device-backup.html':
+            # The original iframe experiment retained frame-src 'none',
+            # which blocks its navigation before the ZIP bridge can run.
+            # Permit exactly the loopback receive path in the test response.
+            # No production CSP or application file is modified.
+            code = (fixture.ROOT / 'sentlog/device-backup.html').read_text(encoding='utf-8')
+            blocked = "frame-src 'none';"
+            assert code.count(blocked) == 1, 'Fixture CSP changed'
+            allowed = f"frame-src http://127.0.0.1:{self.server.server_port}/sentlog/device-backup-download/receive.html;"
+            code = code.replace(blocked, allowed)
+            content_type = 'text/html; charset=utf-8'
+            print('Fixture only: allow exact local receive.html frame in CSP', flush=True)
+        elif path == '/sentlog/device-backup-ui.js':
+            code = (fixture.ROOT / 'sentlog/device-backup-ui.js').read_text(encoding='utf-8')
+            assert code.count(ORIGINAL) == 1 and code.count(ORIGINAL_END) == 1, 'Fixture source changed'
+            code = code.replace(ORIGINAL, REPLACEMENT).replace(ORIGINAL_END, REPLACEMENT_END)
+            content_type = 'application/javascript; charset=utf-8'
+        else:
             return super().do_GET()
-        code = (fixture.ROOT / 'sentlog/device-backup-ui.js').read_text(encoding='utf-8')
-        assert code.count(ORIGINAL) == 1 and code.count(ORIGINAL_END) == 1, 'Fixture source changed'
-        code = code.replace(ORIGINAL, REPLACEMENT).replace(ORIGINAL_END, REPLACEMENT_END)
         data = code.encode('utf-8')
         self.send_response(200)
-        self.send_header('Content-Type', 'application/javascript; charset=utf-8')
+        self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
