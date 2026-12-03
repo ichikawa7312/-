@@ -40,7 +40,7 @@ change(cloud, "      stage='記録の受信';const read=await collaborationPullP
           const initial=await collaborationPullProject(cp,context);context.assertCurrent();
           if(initial.deferred){defer(id,cp);continue;}
         }
-        stage='変更履歴の保存・受信';const delta=await collaborationDeltaRound(cp,context);context.assertCurrent();
+        stage='変更履歴の保存・受信';const delta=await collaborationDeltaRound(cp,context,deltaMode);context.assertCurrent();
         collaborationMetadataFailures.delete(id);revisions[id]=delta.revision;
         if(delta.deferred){defer(id,cp);continue;}
         ready.add(id);needsFiles.add(id);changed+=delta.applied?1:0;continue;

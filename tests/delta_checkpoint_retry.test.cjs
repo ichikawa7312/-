@@ -75,7 +75,7 @@ fixtureSource=fixtureSource.replace(runtimeAnchor,'const runtime=__productionRun
 const makeFixture=new Function('require','__productionRuntime','__configure',fixtureSource+'\nreturn {fixture,microtasks};');
 const integratedRuntime=productionRuntime();
 
-function fixture({races=1,error=STALE,httpStatus=409}={}){
+function fixture({races=1,error=STALE,httpStatus=409,publishedHead}={}){
   let h;
   const helper=makeFixture(createRequire(fixturePath),integratedRuntime,(context,state)=>{
     h=state;context.session={user:{id:OWNER},access_token:'fixture-access-token'};
@@ -111,7 +111,7 @@ function fixture({races=1,error=STALE,httpStatus=409}={}){
       const name=url.split('/').at(-1),args=JSON.parse(options.body);h.rpc.push({name,args,at:h.time.now()});
       assert.equal(args.p_project_id,PROJECT);assert.equal(args.p_device_id,DEVICE);
       if(name==='sentlog_delta_inspect_v1')return response({schema:1,...scope,enabled:true,canActivate:true,
-        headSeq:events.length,snapshotRevision:7,checking:false,baseline:receipt()});
+        headSeq:events.length,snapshotRevision:7,publishedHead,checking:false,baseline:receipt()});
       if(name==='sentlog_delta_capabilities_v1')return response({schema:2,...scope,atomicGroups:true,
         groupMaxEvents:500,groupMaxBytes:4194304,pageTargetBytes:900000,sharedMetadata:true,certifiedArchive:true,writerJournal:2});
       if(name==='sentlog_delta_list_groups_v1')return response({schema:2,...scope,after:args.p_after,
@@ -157,6 +157,17 @@ function fixture({races=1,error=STALE,httpStatus=409}={}){
 }
 
 const cases=[];function test(name,fn){cases.push({name,fn});}
+test('a published current head lets photo sync proceed without fetching the full PC document',async()=>{
+  for(const publishedHead of [1,0,null,undefined]){
+    const h=fixture({races:0,publishedHead});
+    try{
+      h.api.files.request(['p1']);await h.time.tick(0);
+      assert.equal(h.checkpoints.length,publishedHead===1?0:1);
+      assert.equal(h.photos.length,1);assert.equal(h.photos[0].cursor,1);
+      assert.equal(h.failures.metadata.size,0);
+    }finally{h.stop();}
+  }
+});
 async function begin(h){h.api.files.request(['p1']);await h.time.tick(0);assert.equal(h.checkpoints.length,1);}
 function assertPending(h){
   const failure=h.failures.metadata.get('p1');assert(failure,'checkpoint failure must remain visible');
