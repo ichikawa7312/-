@@ -1,0 +1,26 @@
+name: Direct mobile backup 16 GiB synthetic check
+on:
+  pull_request:
+    paths:
+      - 'tests/backup_direct_16gib_check.py'
+      - '.github/workflows/backup-direct-16gib-check.yml'
+permissions:
+  contents: read
+jobs:
+  native-webkit-16gib:
+    runs-on: macos-15-intel
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install webkit
+      - name: Check runner disk
+        run: df -h . "$RUNNER_TEMP"
+      - name: Exercise one ZIP beyond 16 GiB with independent source and archive hashes
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: python tests/backup_direct_16gib_check.py
