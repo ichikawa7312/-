@@ -31,7 +31,10 @@ ADDLARGE = """async () => {
  }finally{db.close();}
 }"""
 
-def run(engine, ios_direct=False):
+def run(engine, ios_direct=False, large_count=0):
+ assert not large_count or (ios_direct and engine=='webkit')
+ if large_count:
+  from device_backup_ios_fallback_ui import NATIVE_LARGE, check_native_large
  server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
  threading.Thread(target=server.serve_forever,daemon=True).start()
  origin=f'http://127.0.0.1:{server.server_port}'
@@ -63,7 +66,10 @@ def run(engine, ios_direct=False):
        opfs:typeof navigator.storage?.getDirectory})""")
    print('Browser streaming features',engine,features,flush=True)
    page.evaluate(SEED)
-   page.evaluate(ADDLARGE)
+   if large_count:
+    page.evaluate(NATIVE_LARGE,large_count)
+   else:
+    page.evaluate(ADDLARGE)
    before=page.evaluate(READONLY)
    page.locator('#device').fill(engine+'-stream')
    if ios_direct:
@@ -76,7 +82,11 @@ def run(engine, ios_direct=False):
    with tempfile.TemporaryDirectory() as temp:
     path=Path(temp)/'one-big-backup.zip'
     try:
-     download.save_as(path)
+     if large_count:
+      # Read the actual downloaded file, avoiding an extra multi-GiB copy.
+      path=download.path()
+     else:
+      download.save_as(path)
     except Exception as error:
      print('DOWNLOAD FAILURE:',download.failure(),flush=True)
      print('PAGE STATUS:',page.locator('#status').inner_text(),flush=True)
@@ -89,7 +99,12 @@ def run(engine, ios_direct=False):
     assert summary['binaryFiles']>=4
     assert summary['valid_internal_checksums']
     assert not summary['safe_to_reset_device']
-    check_zip(path)
+    if large_count:
+     assert archive_bytes>large_count*8*1024*1024
+     assert summary['binaryFiles']>=large_count+4
+     check_native_large(path,large_count)
+    else:
+     check_zip(path)
    page.wait_for_function("""() => document.querySelector('#status')?.textContent
           .includes('ブラウザーへ送信しました')""",timeout=20000)
    after=page.evaluate(READONLY)
@@ -109,4 +124,5 @@ def run(engine, ios_direct=False):
 if __name__=='__main__':
  engine=sys.argv[1] if len(sys.argv)>1 else 'chromium'
  assert engine in ('chromium','webkit')
- print(json.dumps(run(engine,ios_direct='--ios-direct' in sys.argv),ensure_ascii=False))
+ count=513 if '--zip64' in sys.argv else (128 if '--gib' in sys.argv else 0)
+ print(json.dumps(run(engine,ios_direct='--ios-direct' in sys.argv,large_count=count),ensure_ascii=False))
