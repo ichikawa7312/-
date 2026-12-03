@@ -43,16 +43,28 @@ class Cloud(base.FakeCloud):
         self.hold_head, self.held_heads = None, []
         self.webkit_sources = {}
         if engine == 'webkit':
-            for filename, marker in [('cloud-sync.js', 'async function dbGet(key){'),
-                                     ('photo-recovery.js', 'async function localPhoto(key){')]:
+            # Adapt only Blob acquisition when the raw WebKit probe has
+            # demonstrated a transport failure. The final photo receiver now
+            # owns the connection, scope checks, digest and structured result.
+            # Do not return a raw Blob from localPhoto or bypass that lifecycle.
+            cloud_marker = 'async function dbGet(key){'
+            photo_marker = (
+                'const blob=await new Promise((resolve,reject)=>{\n'
+                "    const q=connection.transaction('files','readonly').objectStore('files').get(key);"
+            )
+            boundaries = [
+                ('cloud-sync.js', cloud_marker, cloud_marker + "\n"
+                 "  const fixture=window.__sentlogWebKitBlobTransport;\n"
+                 "  if(fixture?.files.has(key))return fixture.files.get(key);"),
+                ('photo-recovery.js', photo_marker,
+                 "const fixture=window.__sentlogWebKitBlobTransport;\n"
+                 "   const blob=fixture?.files.has(key)?fixture.files.get(key):await new Promise((resolve,reject)=>{\n"
+                 "    const q=connection.transaction('files','readonly').objectStore('files').get(key);"),
+            ]
+            for filename, marker, adapted in boundaries:
                 source = (built_root / 'sentlog' / filename).read_text(encoding='utf-8')
                 assert source.count(marker) == 1, f'Production {filename} file-read boundary changed'
-                # Both readers are module-local. Share precisely the photo Blob
-                # transport used by getDBFile and SentlogRecords.writeFile;
-                # before a failed raw probe, the real reader remains unchanged.
-                self.webkit_sources['/sentlog/' + filename] = source.replace(marker, marker + "\n"
-                    "  const fixture=window.__sentlogWebKitBlobTransport;\n"
-                    "  if(fixture?.files.has(key))return fixture.files.get(key);", 1)
+                self.webkit_sources['/sentlog/' + filename] = source.replace(marker, adapted, 1)
 
     def accept(self, route, entry):
         body = self.snapshot_candidate(route, entry)

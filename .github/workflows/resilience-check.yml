@@ -1,5 +1,7 @@
 name: Sentlog safety checks (production-equivalent build)
 on:
+  push:
+    branches: ['fix/iphone-mixed-bound-project-scopes-20261130']
   pull_request:
     branches: [main]
 permissions:
@@ -43,3 +45,42 @@ jobs:
                   raise RuntimeError('Required safety check missing: '+item)
           subprocess.run(['bash','-e','-o','pipefail','-c',commands],check=True)
           PY
+      - name: Record the exact generated recovery candidate (no deployment)
+        if: github.ref == 'refs/heads/fix/iphone-mixed-bound-project-scopes-20261130'
+        run: |
+          python3 tests/pages_artifact_readiness_test.py
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+          head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+          assert head == os.environ['GITHUB_SHA'], 'Wrong candidate checkout'
+          required = ['sentlog/index.html','sentlog/sw.js','sw.js',
+                      'sentlog/record-store.js','sentlog/cloud-sync.js',
+                      'sentlog/delta-sync-app-runtime.js','sentlog/delta-sync-transport.js',
+                      'sentlog/scope-recovery-evidence.js','sentlog/delta-sync-recovery-session.js',
+                      'sentlog/delta-sync-recovery-shadow.js','sentlog/delta-sync-recovery-cutover.js',
+                      'sentlog/delta-sync-recovery-ui.js','sentlog/device-scope-recovery.html',
+                      'sentlog/original-photo-store.js','sentlog/blob-sha256.js']
+          for name in required:
+              assert Path(name).is_file() and Path(name).stat().st_size > 0, name
+          names = sorted({Path('sw.js'), *[p for root in ('sentlog','sentlog-pc') for p in Path(root).rglob('*') if p.is_file() and not p.is_symlink()]})
+          rows = []
+          for p in names:
+              h = hashlib.sha256()
+              with p.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      h.update(chunk)
+              rows.append({'path': p.as_posix(), 'bytes': p.stat().st_size, 'sha256': h.hexdigest()})
+          out = Path(os.environ['RUNNER_TEMP']) / 'scope-recovery-build-manifest.json'
+          out.write_text(json.dumps({'head':head,'run_id':os.environ['GITHUB_RUN_ID'],
+                        'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],
+                        'production_deployed':False,'physical_device_verified':False,'files':rows}, indent=2)+'\n')
+          print('Generated candidate fingerprints:',len(rows),head)
+          PY
+      - name: Upload candidate fingerprints (not an installable trial)
+        if: github.ref == 'refs/heads/fix/iphone-mixed-bound-project-scopes-20261130'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope-recovery-build-manifest-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scope-recovery-build-manifest.json
+          if-no-files-found: error

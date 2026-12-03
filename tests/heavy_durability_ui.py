@@ -460,14 +460,21 @@ def main():
     errors = []
     save_report()
 
-    def browser_event(kind):
+    def browser_event(kind, message=None):
         detail = {'event': kind, 'atUnix': round(time.time(), 3), 'stage': report.get('stage'),
                   'drawingPhase': report.get('activeDrawingPhase'),
                   'faultBoundary': report.get('activeFaultBoundary'),
                   'closeRequested': report.get('contextCloseRequested')}
+        if message is not None:
+            detail['message'] = message
         report.setdefault('browserEvents', []).append(detail)
         save_report()
         print('HEAVY_DURABILITY browser '+json.dumps(detail), flush=True)
+
+    def browser_error(error):
+        message = str(error)
+        errors.append(message)
+        browser_event('page-error', message)
 
     try:
         with tempfile.TemporaryDirectory(prefix='sentlog-heavy-durability-') as profile, sync_playwright() as playwright:
@@ -496,7 +503,7 @@ def main():
 
             def new_page(browser_context):
                 current = browser_context.pages[0] if browser_context.pages else browser_context.new_page()
-                current.on('pageerror', lambda error: errors.append(str(error)))
+                current.on('pageerror', browser_error)
                 current.on('crash', lambda *_args: browser_event('page-crash'))
                 current.on('close', lambda *_args: browser_event('page-close'))
                 current.goto(origin+'/sentlog/', wait_until='domcontentloaded')

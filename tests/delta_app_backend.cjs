@@ -20,6 +20,8 @@ const rpcArguments={
  sentlog_delta_activate_baseline_v1:[...shared,['p_baseline_id','uuid'],['p_proof','jsonb']],
  sentlog_delta_append_v1:[...shared,['p_event_id','text'],['p_drawing_id','text'],['p_record_id','text'],['p_envelope','jsonb']],
  sentlog_delta_append_group_v1:[...shared,['p_group','jsonb']],
+ sentlog_delta_recover_batch_v1:[...shared,['p_old_device_id','uuid'],['p_baseline_id','uuid'],['p_pinned_head','bigint'],['p_batch_key','text'],['p_plan_units','jsonb']],
+ sentlog_delta_recover_receipt_v1:[...shared,['p_old_device_id','uuid'],['p_baseline_id','uuid'],['p_pinned_head','bigint'],['p_batch_key','text'],['p_plan_units','jsonb']],
  sentlog_delta_list_v1:page,sentlog_delta_list_groups_v1:page,
  sentlog_delta_publish_checkpoint_v1:[...shared,['p_expected_head','bigint'],['p_request_id','text']],
  sentlog_archive_v1:[['p_action','text'],...shared,['p_data','jsonb']],
@@ -53,7 +55,8 @@ async function createBackend(){
   GRANT SELECT,INSERT,UPDATE,DELETE ON public.sentlog_project_snapshots,public.sentlog_projects,public.sentlog_devices TO authenticated;
   GRANT SELECT ON public.sentlog_assets,public.sentlog_pc_receipts TO authenticated;`);
  for(const file of ['db/collaboration_v1.sql','docs/sentlog-delta-checkpoint-prototype.sql','docs/sentlog-delta-app-lifecycle.sql',
-  'docs/sentlog-delta-activation-performance.sql','docs/sentlog-delta-activation-scalability.sql'])await db.exec(read(file));
+  'docs/sentlog-delta-activation-performance.sql','docs/sentlog-delta-activation-scalability.sql',
+  'db/device_scope_recovery_v1.sql'])await db.exec(read(file));
  const columns={};for(const table of tableNames){columns[table]=new Map((await db.query("SELECT column_name,udt_name FROM information_schema.columns WHERE table_schema='public' AND table_name=$1",[table])).rows.map(r=>[r.column_name,r.udt_name]));}
  function column(table,key){if(!columns[table]?.has(key))throw error('PGRST204','Unsupported test column: '+key);return '"'+key+'"';}
  function selection(table,query){const select=query.get('select')||'*';if(select==='*')return '*';return select.split(',').map(k=>column(table,k)).join(',');}

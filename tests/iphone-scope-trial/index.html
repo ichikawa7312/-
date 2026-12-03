@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>セントログ 復旧試験（合成データ専用）</title><link rel="stylesheet" href="trial.css"></head>
+<body><main><h1>復旧試験 1：未確定の受領と再起動</h1>
+<p>本番アプリではありません。実際の写真・図面・案件・ログイン情報にはアクセスしません。通信先も合成データです。</p>
+<p>試験版 <code id="build">__BUILD_SHA__</code> ／ 通信状態：<span id="network">確認中</span></p>
+<button id="start" disabled>1. 合成要求を保存し通信断を発生させる</button>
+<button id="resume" disabled>2. 再起動後に受領を照合する</button>
+<p>手順1の結果が出たら、画面を閉じ、再度同じ試験ページを開いてください。機内モードで再度開き、手順2で未確定の要求が残り、通信が停止することを確認してください。その後、機内モードを解除し、通信状態が online になってからもう一度手順2を押して合成受領を照合してください。各結果はスクリーンショットで保存してください。</p>
+<pre id="result" role="status" aria-live="polite">準備中</pre>
+<p>この試験で確認できるのは、物理端末の永続要求・合成受領の再照合のみです。実際の旧11案件の復旧ではありません。</p></main>
+<script src="record-collaboration.js"></script><script src="delta-sync-core.js"></script><script src="delta-sync-transport.js"></script><script src="delta-sync-recovery-session.js"></script><script src="trial.js"></script></body></html>

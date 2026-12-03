@@ -84,5 +84,111 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     assert.equal(await context.window.SentlogBlobSha256.digest(new Blob(['browser 🌧️'])),native('browser 🌧️'));
     const blob=fake(CHUNK+3);assert.equal(await context.window.SentlogBlobSha256.digest(blob),expected(blob.size));
   });
+  await test('browser native reads abort on pagehide without accepting stale bytes; fresh offline hash remains valid',async()=>{
+    const reads=[],listeners=new Set(),shows=new Set();
+    class Reader{
+      readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
+      abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
+      async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
+    }
+    const context=vm.createContext({window:{},console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
+      navigator:{onLine:false},addEventListener(name,fn){if(name==='pagehide')listeners.add(fn);if(name==='pageshow')shows.add(fn);},
+      removeEventListener(name,fn){if(name==='pagehide')listeners.delete(fn);if(name==='pageshow')shows.delete(fn);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256;
+    const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
+    const first=hash.digest(new Blob([pattern(0,CHUNK+1)])),queued=hash.digest(new Blob(['queued']));
+    const rejected=Promise.all([assert.rejects(first,e=>e.name==='AbortError'),assert.rejects(queued,e=>e.name==='AbortError')]);
+    const active=await waitRead(1),stale=active.onload;
+    for(const fn of [...listeners])fn();
+    assert.equal(active.aborted,true);
+    stale?.();await rejected;
+    // A teardown callback may call digest after pagehide has already fired.
+    // It must not start a native Blob read or accept any hash in that document.
+    await assert.rejects(hash.digest(new Blob(['late teardown'])),e=>e.name==='AbortError');
+    assert.equal(reads.length,1);
+    assert.equal(listeners.size,1,'only the shared document fence remains');
+    assert.equal(shows.size,1);
+    for(const fn of [...shows])fn();
+    const fresh=hash.digest(new Blob(['offline after reload']));
+    await (await waitRead(2)).complete();
+    assert.equal(await fresh,native('offline after reload'));
+    assert.equal(reads.length,2,'no cancelled queued or second-chunk read');
+    assert.equal(listeners.size,1);
+    const large=hash.digest(new Blob([pattern(0,CHUNK+1)]));
+    await (await waitRead(3)).complete();await (await waitRead(4)).complete();
+    assert.equal(await large,expected(CHUNK+1));assert.equal(listeners.size,1);assert.equal(shows.size,1);
+  });
+  await test('beforeunload cancels native reads before pagehide, including a cancelled navigation',async()=>{
+    const reads=[],events=new Map();
+    class Reader {
+      readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
+      abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
+      async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
+    }
+    const context=vm.createContext({window:{},console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
+      addEventListener(name,fn){if(!events.has(name))events.set(name,new Set());events.get(name).add(fn);},
+      removeEventListener(name,fn){events.get(name)?.delete(fn);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256,fire=name=>{for(const fn of [...(events.get(name)||[])])fn();};
+    const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
+    const first=hash.digest(new Blob([pattern(0,CHUNK+1)])),queued=hash.digest(new Blob(['queued']));
+    const rejected=Promise.all([assert.rejects(first,e=>e.name==='AbortError'),assert.rejects(queued,e=>e.name==='AbortError')]);
+    const active=await waitRead(1),stale=active.onload;
+    fire('beforeunload');
+    assert.equal(active.aborted,true);
+    await assert.rejects(hash.digest(new Blob(['late navigation callback'])),e=>e.name==='AbortError');
+    stale?.();await rejected;
+    assert.equal(reads.length,1);
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(events.get('beforeunload').size,1,'only the shared navigation fence remains');
+    const fresh=hash.digest(new Blob(['still here']));
+    await (await waitRead(2)).complete();
+    assert.equal(await fresh,native('still here'));
+    const next=hash.digest(new Blob([pattern(0,CHUNK+1)]));
+    const nextRejected=assert.rejects(next,e=>e.name==='AbortError');
+    const nextRead=await waitRead(3);
+    fire('beforeunload');fire('pagehide');
+    assert.equal(nextRead.aborted,true);await nextRejected;
+    await new Promise(r=>setTimeout(r,10));
+    await assert.rejects(hash.digest(new Blob(['hidden'])),e=>e.name==='AbortError');
+    fire('pageshow');
+    const restored=hash.digest(new Blob(['restored']));
+    await (await waitRead(4)).complete();
+    assert.equal(await restored,native('restored'));
+    assert.equal(events.get('beforeunload').size,1,'only the shared navigation fence remains');
+  });
+  await test('hidden document cancels active and queued native reads; visible recovery requires a fresh digest',async()=>{
+    const reads=[],events=new Map(),docEvents=new Map();
+    class Reader {
+      readAsArrayBuffer(blob){this.readyState=1;this.blob=blob;reads.push(this);}
+      abort(){this.aborted=true;this.readyState=2;this.onabort?.();}
+      async complete(){this.result=await this.blob.arrayBuffer();this.readyState=2;this.onload?.();}
+    }
+    const listen=(map,name,fn)=>{if(!map.has(name))map.set(name,new Set());map.get(name).add(fn);};
+    const document={visibilityState:'visible',addEventListener(name,fn){listen(docEvents,name,fn);},
+      removeEventListener(name,fn){docEvents.get(name)?.delete(fn);}};
+    const context=vm.createContext({window:{},document,console,Blob,FileReader:Reader,crypto:webcrypto,setTimeout,clearTimeout,
+      addEventListener(name,fn){listen(events,name,fn);},removeEventListener(name,fn){events.get(name)?.delete(fn);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256;
+    const fire=(map,name)=>{for(const fn of [...(map.get(name)||[])])fn();};
+    const waitRead=async n=>{const deadline=Date.now()+3000;while(reads.length<n&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));assert.equal(reads.length,n);return reads[n-1];};
+    // Even with an idle queue, a late navigation callback must not start a read.
+    fire(events,'beforeunload');
+    await assert.rejects(hash.digest(new Blob(['late callback'])),e=>e.name==='AbortError');
+    assert.equal(reads.length,0);await new Promise(r=>setTimeout(r,10));
+    const first=hash.digest(new Blob([pattern(0,CHUNK+1)])),queued=hash.digest(new Blob(['queued']));
+    const rejected=Promise.all([assert.rejects(first,e=>e.name==='AbortError'),assert.rejects(queued,e=>e.name==='AbortError')]);
+    const active=await waitRead(1),stale=active.onload;
+    document.visibilityState='hidden';fire(docEvents,'visibilitychange');
+    assert.equal(active.aborted,true);stale?.();await rejected;
+    await assert.rejects(hash.digest(new Blob(['hidden callback'])),e=>e.name==='AbortError');
+    assert.equal(reads.length,1);
+    document.visibilityState='visible';fire(docEvents,'visibilitychange');
+    const fresh=hash.digest(new Blob(['fresh bytes']));
+    await (await waitRead(2)).complete();assert.equal(await fresh,native('fresh bytes'));
+    assert.equal(docEvents.get('visibilitychange').size,0);
+  });
   console.log('PASS bounded Blob SHA-256:',passed,'groups; known vectors, boundaries, 100 MiB, serial reads, cancellation, offline browser');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});

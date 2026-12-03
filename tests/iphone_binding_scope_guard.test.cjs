@@ -11,7 +11,7 @@ assert(start>=0&&end>start,'test the actual registration function');
 const registration=source.slice(start,end);
 const marker='const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);';
 const pos=source.indexOf(marker);
-const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos)].filter(i=>i>pos);
+const stopCandidates=[source.indexOf('\n      if(!cp&&lp){stage=',pos),source.indexOf('\n      if(lp){collaborationNormalizeStored(',pos),source.indexOf('\n      // Fence protected scopes',pos)].filter(i=>i>pos);
 const stop=Math.min(...stopCandidates);
 assert(pos>0&&stop>pos,'test the actual project scope fence');
 const scopeGuard=source.slice(pos,stop)+'\n'; // terminate a trailing line comment before fixture code
@@ -60,14 +60,16 @@ async function deviceFixture({localId=null,bindings=[],registered=false,hasJourn
   return {run,stats:()=>({writes,posts,gets,value:local.value})};
 }
 
-function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURRENT}={}){
+async function scopeFixture({binding=saved(),cp={id:PROJECT},owner=OWNER,deviceId=CURRENT}={}){
   const env={
     Error,Object,
     window:{SentlogRecords:{deltaJournal:{bindingStateFor:()=>binding}}},
     id:'local-project-id',cp,context:{owner},deviceId
   };
-  vm.runInNewContext('let stage=\'端末の記録確認\';'+scopeGuard,env,{timeout:1000});
+  const task=vm.runInNewContext('(async()=>{let stage=\'端末の記録確認\';'+scopeGuard+'return stage;})',env,{timeout:1000});
+  return task();
 }
+
 
 async function verifyMixedRoundBeforeNormalization(){
   const start=source.indexOf('async function collaborationMetadataRound(ids,context){');
@@ -120,14 +122,15 @@ async function verifyMixedRoundBeforeNormalization(){
   }
   console.log('PASS: old, detached and mixed protected records never create a new registration');
 
-  const unknown=await deviceFixture({hasJournal:false,localId:null});
-  await assert.rejects(unknown.run(),e=>e?.code==='COLLAB_DEVICE_BINDING_UNKNOWN');
-  assert.equal(unknown.stats().posts,0);
   const pendingStartup=await deviceFixture({localId:null,bindings:[],ready:false});
   await assert.rejects(pendingStartup.run(),e=>e?.code==='COLLAB_DEVICE_BINDING_UNKNOWN');
   assert.equal(pendingStartup.stats().writes,0);
   assert.equal(pendingStartup.stats().posts,0);
   console.log('PASS: incomplete journal startup never creates a replacement iPhone ID');
+
+  const unknown=await deviceFixture({hasJournal:false,localId:null});
+  await assert.rejects(unknown.run(),e=>e?.code==='COLLAB_DEVICE_BINDING_UNKNOWN');
+  assert.equal(unknown.stats().posts,0);
   console.log('PASS: unavailable journal inspection fails closed');
 
   const fresh=await deviceFixture({localId:null,bindings:[]});
@@ -146,10 +149,10 @@ async function verifyMixedRoundBeforeNormalization(){
     {binding:saved(CURRENT),cp:{id:PROJECT},owner:'other',deviceId:CURRENT},
     {binding:saved(CURRENT),cp:null,owner:OWNER,deviceId:CURRENT}
   ]){
-    assert.throws(()=>scopeFixture(options),e=>e?.code==='COLLAB_PROJECT_BINDING_PROTECTED');
+    await assert.rejects(scopeFixture(options),e=>e?.code==='COLLAB_PROJECT_BINDING_PROTECTED');
   }
-  scopeFixture({binding:saved(CURRENT)});
-  scopeFixture({binding:null});
+  await scopeFixture({binding:saved(CURRENT)});
+  await scopeFixture({binding:null});
   console.log('PASS: mismatched owner/project/device is blocked before remote sync; current records proceed');
   await verifyMixedRoundBeforeNormalization();
   console.log('PASS: all identity guards are read-only and leave WAL, original photos and device IDs unchanged');

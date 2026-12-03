@@ -4,7 +4,7 @@
  */
 (function(root){
  'use strict';
- async function run(engine='node'){
+ async function run(engine='node',onCase=()=>{}){
   const B=root.SentlogDeltaBootstrap,M=root.SentlogDeltaMigration,S=root.SentlogDeltaLegacySource;
   const I=root.SentlogDeltaIndexedDB,D=root.SentlogDeltaSyncCore,C=root.SentlogRecordCollaboration;
   const results=[],scope={ownerId:'bootstrap-owner',projectId:'bootstrap-cloud-project',deviceId:'bootstrap-device'};
@@ -105,7 +105,7 @@
    }
    return {names,shared,original,originalMeta,sourceEntries,receipt,controls,progress,handles,changeRecord};
   }
-  async function test(name,fn){try{await fn();results.push(name);}catch(cause){
+  async function test(name,fn){onCase('start',name);try{await fn();results.push(name);onCase('pass',name);}catch(cause){
    const error=new Error(name+': '+(cause?.message||String(cause)));error.cause=cause;throw error;
   }}
   const offline={online:()=>false,push:async()=>{throw Error('offline push');},list:async()=>{throw Error('offline list');}};
