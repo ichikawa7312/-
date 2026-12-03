@@ -54,7 +54,7 @@ print(json.dumps(changes))
     assert.equal(result.split(before).length-1,1,'production delta worker integration anchor: '+before);
     result=result.replace(before,after);applied++;
   }
-  assert.equal(applied,8,'all production worker integration substitutions must be exercised');
+  assert.equal(applied,9,'all production worker integration substitutions must be exercised');
   assert.equal(outsideWorker.size,0,'external integration exclusions must match real builder entries');
   return result;
 }
@@ -237,6 +237,51 @@ test('other conflicts, near-matching codes and authorization denials remain stop
       assert.equal(h.photos.length,0);assert.equal(h.read().cursor,1);
     }finally{h.stop();}
   }
+});
+
+
+test('repeated HTTP 500 during checkpoint preserves photos and uses bounded exponential cooldown',async()=>{
+  const h=fixture({races:3,error:{code:'57014',message:'canceling statement due to statement timeout'},httpStatus:500});
+  try{
+    await begin(h);
+    const first=h.failures.metadata.get('p1');
+    assert.equal(first.stage,'PC保管用記録の確定');
+    assert.equal(first.status,500);
+    assert.equal(first.checkpointOverloadCount,1);
+    assert.equal(first.retryAt,h.time.now()+30000);
+    assert.equal(h.photos.length,0,'no photo delivery while checkpoint is unverified');
+    await h.time.tick(29999);assert.equal(h.checkpoints.length,1);
+    await h.time.tick(1);assert.equal(h.checkpoints.length,2);
+    const second=h.failures.metadata.get('p1');
+    assert.equal(second.checkpointOverloadCount,2);
+    assert.equal(second.retryAt,h.time.now()+60000);
+    assert.equal(h.photos.length,0);
+    await h.time.tick(59999);assert.equal(h.checkpoints.length,2);
+    await h.time.tick(1);assert.equal(h.checkpoints.length,3);
+    const third=h.failures.metadata.get('p1');
+    assert.equal(third.checkpointOverloadCount,3);
+    assert.equal(third.retryAt,h.time.now()+120000);
+    await h.time.tick(119999);assert.equal(h.checkpoints.length,3);
+    await h.time.tick(1);
+    assert.equal(h.checkpoints.length,4);
+    assertRecovered(h,4);
+    assert.equal(h.failures.metadata.size,0,'a confirmed checkpoint removes cooldown state');
+    assert.equal(h.photos.length,1,'no duplicate delivery from repeated overload');
+  }finally{h.stop();}
+});
+
+
+test('only an actual checkpoint RPC failure qualifies for the overload cooldown',async()=>{
+  const h=fixture({races:0});
+  try{
+    const plain=vm.runInContext("collaborationProjectFailure('p1','現場','記録の送受信',{status:500,code:'DELTA_NETWORK',retryable:true,message:'temporary'})",h.context);
+    assert.equal(plain.stage,'記録の送受信');
+    assert.equal(plain.checkpointOverloadCount,0);
+    assert.equal(plain.retryAt,h.time.now()+30000);
+    const classified=vm.runInContext("collaborationProjectFailure('p1','現場','記録の送受信',{status:500,code:'DELTA_NETWORK',retryable:true,message:'temporary',pcCheckpointFailure:true})",h.context);
+    assert.equal(classified.stage,'PC保管用記録の確定');
+    assert.equal(classified.checkpointOverloadCount,1);
+  }finally{h.stop();}
 });
 
 (async()=>{let failures=0;for(const {name,fn} of cases){try{await fn();assert.deepEqual(unexpectedNetwork,[],'no real network adapter may be used');console.log('ok - '+name);}catch(error){failures++;console.error('not ok - '+name);console.error(error);}}
