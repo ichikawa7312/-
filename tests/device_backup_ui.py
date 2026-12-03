@@ -532,6 +532,15 @@ def run(engine):
                 assert saved['missingDrawings']==[]
             assert page.evaluate(READONLY)==before
             page.goto(url)
+            # Legacy localStorage-only record history recognized by the startup
+            # recovery guard. Do not seed matching IDB records: the purpose is
+            # to catch silent omission by the backup allowlist.
+            legacy = {
+                'sentlogArchiveLocalV1': json.dumps({'P1': {'archived': True}}, ensure_ascii=False),
+                'sentlogReplaceBackupV1:D1': json.dumps({'shapes': [{'id':'OLD','comment':'旧図面記録','crackWidth':0.35}]}, ensure_ascii=False),
+                'sentlogSyncMergeCheckpointV1:P1:hash': json.dumps({'local': {'comment':'未反映'}, 'remote': {'comment':'同期前'}}, ensure_ascii=False),
+            }
+            page.evaluate("(items) => { for (const [k,v] of Object.entries(items)) localStorage.setItem(k,v); }", legacy)
             page.locator('#device').fill(f'{engine}-fixture')
             print('OPFS probe:', page.evaluate("""() => ({
                 secure: isSecureContext,
@@ -556,6 +565,13 @@ def run(engine):
                 path = Path(folder) / 'device.zip'
                 dl.save_as(path)
                 summary = check_zip(path)
+                with zipfile.ZipFile(path) as archive:
+                    actual = {row['key']:row['value'] for row in json.loads(archive.read('local-storage.json'))}
+                    manifest = json.loads(archive.read('manifest.json'))
+                    assert all(actual.get(k)==v for k,v in legacy.items()), 'Legacy local-only record/history omitted'
+                    assert set(legacy).issubset(manifest['localStorage']['includedKeys'])
+                    assert manifest['localStorage']['valuesStableOnSecondRead'] is True
+                assert page.evaluate("(keys) => Object.fromEntries(keys.map(k => [k,localStorage.getItem(k)]))", list(legacy)) == legacy
                 independent = verify(path)
                 assert independent['valid_internal_checksums']
                 assert independent['source_snapshot_complete'] is False
