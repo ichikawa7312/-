@@ -15,11 +15,14 @@ change("onclick=()=>{closeModal();syncNow({force:true})}", "onclick=()=>{void sy
 change("updateCloudUI();closeModal();syncNow();", "updateCloudUI();syncNow();")
 change('async function collaborationMetadataRound(ids,context){',
        (root / 'checkpoint-photo-delivery.txt').read_text()+'\nasync function collaborationMetadataRound(ids,context){')
-change('    const previous=collaborationMetadataFailures.get(id);', """    if(cp&&lp){
-      try{await deliverCheckpointPhotos(cp,deviceId,context);}
-      catch(error){context.assertCurrent();console.warn('未送信写真の確認を保留',error?.code||error?.name);}
-    }
-    const previous=collaborationMetadataFailures.get(id);""")
+# Never run the independent checkpoint uploader before the protected binding
+# guard. Its own scope validation also checks the current device on each I/O.
+change("      restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:deviceId,project:id,phase:'metadata'});",
+       """      restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:deviceId,project:id,phase:'metadata'});
+      if(cp&&lp){
+        try{await deliverCheckpointPhotos(cp,deviceId,context);}
+        catch(error){context.assertCurrent();console.warn('未送信写真の確認を保留',error?.code||error?.name);}
+      }""")
 change('  sentlogDrawingReview.clear();sentlogDeltaApp.reset();','  checkpointPhotoPages.clear();sentlogDrawingReview.clear();sentlogDeltaApp.reset();')
 # A WebKit process killed during one project must not start with that same
 # candidate indefinitely on reload. The saved ID is only a scheduling hint.
@@ -49,9 +52,14 @@ change("if(!photos.complete)throw Object.assign(", """if(!photos.complete&&!phot
           }else if(!photos.complete)throw Object.assign(""",2)
 # Metadata notifications can arrive while the file worker holds a lazy project.
 change('const iphoneAuditRemainder=new Set();','const iphoneAuditRemainder=new Set();\nconst readingProjectFiles=new Set();')
-change("      let stage='図面・写真の受信';context.report(stage,id);","      readingProjectFiles.add(id);\n      let stage='図面・写真の受信';context.report(stage,id);")
-change('\n    }finally{window.SentlogRecords?.evictProject?.(id);}', '\n    }finally{if(!readingProjectFiles.has(id))window.SentlogRecords?.evictProject?.(id);}')
-change('\n      }finally{window.SentlogRecords?.evictProject?.(id);}', '\n      }finally{readingProjectFiles.delete(id);window.SentlogRecords?.evictProject?.(id);}')
+# The recovery branch adds a restart ticket to both workers. Preserve
+# ticket completion and suppress only metadata eviction while files are read.
+change("      let stage='図面・写真の受信',restartTicket=null;\n      try{",
+       "      let stage='図面・写真の受信',restartTicket=null;\n      readingProjectFiles.add(id);\n      try{")
+change('\n    }finally{window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}',
+       '\n    }finally{if(!readingProjectFiles.has(id))window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}')
+change('\n      }finally{window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}',
+       '\n      }finally{readingProjectFiles.delete(id);window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}')
 (root / 'cloud-sync.js').write_text(cloud)
 # Complete a multi-page photo run on one replica before idle eviction.
 app=root/'delta-sync-app-runtime.js'
@@ -81,5 +89,7 @@ for name in ('cloud-sync','record-store','delta-sync-migration-recovery','delta-
     index=index.replace(found[0],name+'.js?v='+version)
 (root/'index.html').write_text(index)
 worker=(root/'sw.js').read_text()
-assert worker.count("sentlog-pwa-v273")==1
-(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v277"))
+# The guarded legacy lifecycle build already advances v275 to v277.
+# The integrated candidate must not reuse either parent's cache identity.
+assert worker.count("sentlog-pwa-v277")==1
+(root/'sw.js').write_text(worker.replace("sentlog-pwa-v277","sentlog-pwa-v279"))
