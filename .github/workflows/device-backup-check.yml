@@ -110,7 +110,11 @@ jobs:
 
   native-webkit-direct:
     runs-on: macos-15-intel
-    timeout-minutes: 12
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ['', '--gib', '--zip64']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -120,4 +124,4 @@ jobs:
           python -m pip install playwright==1.57.0
           python -m playwright install webkit
       - name: Verify native WebKit mobile-style same-document direct single ZIP
-        run: python tests/device_backup_stream_ui.py webkit --ios-direct
+        run: python tests/device_backup_stream_ui.py webkit --ios-direct ${{ matrix.size }}
