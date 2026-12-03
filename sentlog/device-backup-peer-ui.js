@@ -12,7 +12,7 @@ function init({available,enableStart}){
   local=$('peer-local'),remote=$('peer-remote'),status=$('peer-status');
  if(!panel||!root.SentlogBackupPeer||typeof root.RTCPeerConnection!=='function')return null;
  let role=null,phase='idle',pc=null,ch=null,dest=null,receiver=null,sender=null,busy=false,serial=0;
- let received=0;
+ let received=0,connectionTimer=null;
  const peer=root.SentlogBackupPeer;
  const canReceive=typeof root.showSaveFilePicker==='function';
  panel.hidden=false;
@@ -68,7 +68,18 @@ function init({available,enableStart}){
   copy.disabled=!configurable||!local.value;
   if(available())enableStart(role===null||(role==='sender'&&phase==='connected'));
  }
+ function clearConnectionTimer(){
+  if(connectionTimer!==null){clearTimeout(connectionTimer);connectionTimer=null;}
+ }
+ function armConnectionTimer(c){
+  clearConnectionTimer();
+  connectionTimer=setTimeout(()=>{
+   if(pc===c&&phase==='connecting')
+    stopWith('接続コードは受理されましたが、PCとの直接通信が45秒以内に成立しませんでした。同じネットワークか、PC側の受信画面が開いているか確認してください');
+  },45000);
+ }
  function release(){
+  clearConnectionTimer();
   const s=sender,r=receiver,d=dest,c=pc;
   sender=receiver=dest=pc=ch=null;
   try{s?.abort();}catch{}
@@ -84,11 +95,16 @@ function init({available,enableStart}){
  function createConnection(){
   const c=new root.RTCPeerConnection({iceServers:[]});
   pc=c;
-  c.addEventListener('connectionstatechange',()=>{
+  const checkConnection=()=>{
    if(pc!==c||phase==='complete'||phase==='failed')return;
-   if(c.connectionState==='failed'||c.connectionState==='closed'||c.connectionState==='disconnected')
+   if(c.connectionState==='failed'||c.connectionState==='closed'||
+      c.iceConnectionState==='failed'||c.iceConnectionState==='closed'||
+      ((phase==='sending'||phase==='receiving'||phase==='connected')&&
+       (c.connectionState==='disconnected'||c.iceConnectionState==='disconnected')))
     stopWith('PCとの通信が中断されました。保存済みとは判定しません');
-  });
+  };
+  c.addEventListener('connectionstatechange',checkConnection);
+  c.addEventListener('iceconnectionstatechange',checkConnection);
   return c;
  }
  function gather(c){
@@ -136,12 +152,29 @@ function init({available,enableStart}){
   }catch{throw Error('接続コードを読み取れません。相手側の接続コードを全文コピーして貼り付け直してください');}
   if(data?.type!==type)throw Error(type==='answer'?'PC側で生成された応答コードを貼り付けてください。この端末自身のコードでは接続できません':'送信端末側で生成された接続コードを貼り付けてください');
   if(typeof data.sdp!=='string'||!data.sdp.startsWith('v=0')||
-    !/^m=application /m.test(data.sdp)||/^m=(audio|video) /m.test(data.sdp)||
+    !/^m=application /m.test(data.sdp)||(data.sdp.match(/^m=/gm)||[]).length!==1||
     !/^a=fingerprint:sha-256 /im.test(data.sdp)||
     !/^a=candidate:/m.test(data.sdp)||
     data.sdp.split(/\r?\n/).some(line=>line.startsWith('a=candidate:')&&!/ typ host(?: |$)/.test(line)))
    throw Error('信頼できる相手の直接接続情報を指定してください');
   return {type:data.type,sdp:data.sdp};
+ }
+ // Explicitly deliver the gathered host ICE candidates to the remote ICE
+ // agent rather than relying only on the non-trickle SDP parser. Keep the
+ // DTLS fingerprint, ICE credentials and all other SDP parameters unchanged.
+ // No STUN/TURN, candidate address rewriting, camera/mic or cloud signaling.
+ async function applyRemoteDescription(c,incoming,ticket){
+  const lines=incoming.sdp.split(/\r?\n/);
+  const candidates=lines.filter(line=>line.startsWith('a=candidate:'));
+  const sdp=lines.filter(line=>!line.startsWith('a=candidate:')&&line!=='a=end-of-candidates').join('\r\n');
+  await c.setRemoteDescription({type:incoming.type,sdp});
+  if(ticket!==serial||pc!==c)return;
+  for(const line of candidates){
+   await c.addIceCandidate({candidate:line.slice(2),sdpMLineIndex:0});
+   if(ticket!==serial||pc!==c)return;
+  }
+  // The exchanged code is produced only after ICE gathering completes.
+  await c.addIceCandidate({candidate:'',sdpMLineIndex:0});
  }
  function watchChannel(c,channel){
   ch=channel;
@@ -149,7 +182,8 @@ function init({available,enableStart}){
    throw Error('未対応の接続');
   const opened=()=>{
    if(pc!==c||phase==='failed'||phase==='complete')return;
-   phase='connected';
+   clearConnectionTimer();
+   phase='connected';remote.value='';
    status.textContent=role==='sender'?'PCとの接続ができました。上のZIP作成ボタンを1回押してください。':'送信端末からのZIPを待っています。';
    refresh();
   };
@@ -217,9 +251,15 @@ function init({available,enableStart}){
    status.textContent=(error?.message||String(error))+'。接続設定は保持しています。元データは変更していません。';
    refresh();remote.focus();return;
   }
-  const ticket=serial,c=pc;busy=true;phase='connecting';refresh();
+  const ticket=serial,c=pc;busy=true;phase='connecting';
+  status.textContent=role==='sender'?'PCの応答コードを受理しました。直接通信の接続を確認しています。':'送信端末のコードを受理しました。PCの応答コードを準備しています。';
+  // The sender has the final answer, so a real connection deadline can
+  // start now. Do not time out the PC while the user is exchanging codes.
+  if(role==='sender')armConnectionTimer(c);
+  refresh();
   try{
-   await c.setRemoteDescription(incoming);
+   await applyRemoteDescription(c,incoming,ticket);
+   if(ticket!==serial||pc!==c)return;
    if(role==='receiver'){
     await c.setLocalDescription(await c.createAnswer());await gather(c);
     if(ticket!==serial)return;
@@ -227,7 +267,8 @@ function init({available,enableStart}){
     if(phase!=='connected')status.textContent='PCの接続情報を送信端末に渡してください。';
    }
    if(ticket!==serial)return;
-   remote.value='';
+   // Keep the accepted code visible until the channel opens or fails.
+   // A blank input and unchanged status formerly looked like a dead button.
   }catch(error){if(ticket===serial)stopWith(error?.message||String(error));}
   finally{if(ticket===serial){busy=false;refresh();}}
  }
