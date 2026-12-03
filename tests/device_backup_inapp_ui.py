@@ -77,6 +77,8 @@ def run(engine):
    page.add_script_tag(url=origin+'/sentlog/app-settings.js')
    page.locator('#sentlogSettingsBtn').click()
    page.locator('#sentlogBackupSection summary').click()
+   relay=page.locator('#sentlogDeviceCloudRescueLink')
+   assert relay.is_visible() and relay.get_attribute('href')=='./device-cloud-rescue.html'
    link=page.locator('#sentlogDeviceOneZipLink')
    assert link.is_visible()
    assert link.get_attribute('target')=='_self'
