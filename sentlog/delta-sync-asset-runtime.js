@@ -18,8 +18,8 @@
  function insist(ok,code,message){if(!ok)throw error(code,message);}
  function collectPhotos(input){
   insist(D&&object(input)&&object(input.scope),'ASSET_SNAPSHOT','共有写真の記録を確認できません');
-  // The caller already takes an immutable snapshot at the async boundary.
-  // This second full-history copy doubled transient iOS memory on photo scans.
+  // Validate while the caller still owns the snapshot. Only fresh scalar
+  // descriptors escape this synchronous traversal.
   const snapshot=input;D.validateState(snapshot,snapshot.scope,true);
   const photos=new Map(),keys=new Map();
   function observe(drawingId,record,value){
@@ -328,9 +328,9 @@
     }
     // Keep only immutable photo descriptors between pages. The coordinator
     // owns the record snapshot and fences any edit or account change.
-    const captured=copy(snapshot);pumpToken=snapshotToken;
+    pumpToken=snapshotToken;
     pump=(async()=>{
-     const descriptors=collectPhotos(captured);
+     const descriptors=collectPhotos(snapshot);
      const pages=finishPages&&mobile?Math.max(1,Math.ceil(descriptors.length/photoBatchLimit)):1;
      let result;
      for(let index=0;index<pages;index++){
