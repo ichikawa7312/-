@@ -31,6 +31,17 @@ ADDLARGE = """async () => {
  }finally{db.close();}
 }"""
 
+# Linux WebKit has no OPFS API in this runner. Preserve the actual native
+# OPFS directory comparison on macOS, and test direct mode even without OPFS.
+def opfs_entries(page):
+ return page.evaluate("""async () => {
+  if(typeof navigator.storage?.getDirectory !== 'function')return null;
+  const root=await navigator.storage.getDirectory();
+  const entries=[];
+  for await(const [name] of root.entries())entries.push(name);
+  return entries.sort();
+ }""")
+
 def run(engine, ios_direct=False, large_count=0):
  assert not large_count or (ios_direct and engine=='webkit')
  if large_count:
@@ -76,7 +87,10 @@ def run(engine, ios_direct=False, large_count=0):
     assert page.locator('#direct-save').is_visible()
     page_count=len(context.pages)
     # Forbid any app-created OPFS staging directory; read only before/after.
-    opfs_before=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")
+    opfs_before=opfs_entries(page)
+    if sys.platform=='darwin' and engine=='webkit':
+     assert opfs_before is not None, 'Native WebKit must expose OPFS for the staging check'
+    if opfs_before is None:print('OPFS API unavailable; testing no-OPFS direct route',flush=True)
    with page.expect_download(timeout=110000) as download_info:
     page.locator('#direct-save' if ios_direct else '#start').click()
    download=download_info.value
@@ -113,7 +127,7 @@ def run(engine, ios_direct=False, large_count=0):
    assert page.locator('#download').is_hidden()
    if ios_direct:
     assert len(context.pages)==page_count, 'Direct mobile path opened another top-level page'
-    opfs_after=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")
+    opfs_after=opfs_entries(page)
     assert opfs_before==opfs_after,(opfs_before,opfs_after)
     if not large_count:
      # Reopen only a disposable test page with SW registration unavailable.
@@ -125,7 +139,7 @@ def run(engine, ios_direct=False, large_count=0):
      fault_page.locator('#status').filter(has_text='作業用ZIPは作成していません').wait_for(timeout=30000)
      assert fault_page.locator('#download').is_hidden()
      assert fault_page.evaluate(READONLY)==before
-     assert fault_page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")==opfs_before
+     assert opfs_entries(fault_page)==opfs_before
      fault_page.close()
    context.close()
    if browser:browser.close()
