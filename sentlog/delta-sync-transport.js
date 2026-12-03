@@ -183,6 +183,43 @@
     }
     const makeChannel=channelFactory||root.SentlogCollaborationChannel?.create||
       (typeof module==='object'&&module.exports?require('./collaboration-channel.js').create:null);
+    // Every project in this private broadcast uses the same owner topic.
+    // Keep one socket per authenticated session and route by project locally.
+    const groups=new Map();
+    function subscribeProject(options){
+      const account=session();
+      const ownerId=options.ownerId??account?.user?.id,accessToken=options.accessToken??account?.access_token;
+      if(!ownerId||!accessToken||ownerId!==account?.user?.id||accessToken!==account?.access_token)return ()=>{};
+      for(const [owner,old] of groups)if(owner!==ownerId){groups.delete(owner);old.channel.stop();}
+      let group=groups.get(ownerId);
+      if(group&&group.token!==accessToken){group.channel.stop();groups.delete(ownerId);group=null;}
+      if(!group){
+        const listeners=new Set();
+        group={token:accessToken,listeners,channel:null};
+        const current=()=>groups.get(ownerId)===group&&session()?.user?.id===ownerId&&session()?.access_token===accessToken;
+        function broadcast(method,notice){
+          if(!current())return;
+          for(const sub of [...listeners]){
+            if(!listeners.has(sub)||!sub.active()||(method==='onNotice'&&sub.projectId!==notice.projectId))continue;
+            sub[method](notice);
+          }
+        }
+        group.channel=makeChannel({url:origin,key,session,Socket,topicPrefix:'sentlog-delta',
+          enabled:()=>current()&&[...listeners].some(sub=>sub.active()),
+          onReady:()=>broadcast('onReady'),onState:state=>broadcast('onState',state),
+          onChange:notice=>{if(notice?.kind==='delta')broadcast('onNotice',notice);}});
+        groups.set(ownerId,group);
+      }
+      group.listeners.add(options);
+      if(group.channel.connected)Promise.resolve().then(()=>{
+        if(groups.get(ownerId)===group&&group.listeners.has(options)&&options.active()&&group.channel.connected)options.onReady();
+      });
+      group.channel.wake();
+      return ()=>{
+        group.listeners.delete(options);
+        if(!group.listeners.size&&groups.get(ownerId)===group){groups.delete(ownerId);group.channel.stop();}
+      };
+    }
     return {
       getSession:current,peekSession:session,
       async getUser(token,{signal}={}){const r=await json('/auth/v1/user',{token,signal});if(r.error)throw normalize(r.error,r.status);return r.data;},
@@ -191,12 +228,7 @@
         insist(/^sentlog_delta_[a-z_]+_v1$/.test(name),'DELTA_TRANSPORT_CONFIG','同期APIが不正です');
         return json('/rest/v1/rpc/'+name,{method:'POST',token:accessToken,signal,body:args});
       },
-      ...(typeof makeChannel==='function'&&Socket?{subscribe(options){
-        const c=makeChannel({url:origin,key,session,enabled:options.active,Socket,topicPrefix:'sentlog-delta',
-          onReady:options.onReady,onState:options.onState,
-          onChange:notice=>{if(notice?.kind==='delta'&&notice.projectId===options.projectId)options.onNotice(notice);}});
-        c.wake();return ()=>c.stop();
-      }}:{})
+      ...(typeof makeChannel==='function'&&Socket?{subscribe:subscribeProject}:{})
     };
   }
 

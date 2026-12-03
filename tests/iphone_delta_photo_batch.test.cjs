@@ -26,17 +26,20 @@ const record=C.upgrade({id:'record',type:'point',photos:rows.map(r=>({
 }))});
 const snapshot={version:2,scope:structuredClone(scope),cursor:0,records:{
  [D.keyOf('drawing','record')]:record},outbox:[]};
-async function scenario(userAgent,limit){
+async function scenario(userAgent,limit,finishPages=false){
  const databaseName='sentlog-delta-assets-test-memory-'+userAgent.replace(/\W/g,'').slice(0,18);
  const store=A.createIndexedDBStore({...scope,indexedDB:new fake.IDBFactory(),databaseName});
  const files=new Map(),local=new Map();const photoChecks=[],received=[];
  let sessionEpoch=1,token=Object.freeze({}),fullClones=0;
- const root={navigator:{userAgent},Blob,crypto:webcrypto,console,Map,Set,Date,AbortController,
+ const root={navigator:{userAgent},Blob,crypto:webcrypto,console,Map,Set,Date,AbortController,setTimeout,
   structuredClone(input){if(input?.version===2&&input?.records)fullClones++;return structuredClone(input);},
   localStorage:{getItem:key=>local.get(key)||null,setItem:(key,value)=>local.set(key,String(value))},
   SentlogDeltaAssets:A,SentlogDeltaAssetTransport:T,SentlogDeltaSyncCore:D};
  root.window=root;vm.createContext(root);vm.runInContext(source,root);
- const transport={getScope:()=>scope,online:()=>true,listPhotos:async()=>structuredClone(rows),
+ const transport={getScope:()=>scope,online:()=>true,listPhotos:async({clientKeys}={})=>{
+   if(clientKeys){assert(clientKeys.length<=limit);return structuredClone(rows.filter(r=>clientKeys.includes(r.client_key)));}
+   return structuredClone(rows);
+  },
   download:async(ref)=>bytes,uploadPhoto:async()=>{throw Error('unexpected upload')},
   acknowledge:async ref=>({...structuredClone(ref),deviceId:scope.deviceId,durable:true})
  };
@@ -54,9 +57,9 @@ async function scenario(userAgent,limit){
  try{
   for(;rounds<10;rounds++){
    const before=photoChecks.length;
-   status=await runtime.sync({snapshot,snapshotToken:token});
+   status=await runtime.sync({snapshot,snapshotToken:token,finishPages});
    const checked=new Set(photoChecks.slice(before));
-   if(Number.isFinite(limit))assert(checked.size<=limit,
+   if(!finishPages&&Number.isFinite(limit))assert(checked.size<=limit,
     'iPhone photo file IO must be bounded by '+limit+', got '+checked.size);
    assert.equal(status.total,photoCount,'must not hide unvisited references');
    if(status.complete){everComplete=true;break;}
@@ -73,9 +76,10 @@ async function scenario(userAgent,limit){
   const cover=A.combinedStatus({scope,snapshotToken:token,level:'ok',pending:0,blocked:0,conflicts:0},
     status.photoStatus,{scope,recordSnapshotToken:token,references:status.references});
   assert.equal(cover.complete,true,'full proof must remain compatible with existing archive validation');
-  assert.equal(fullClones,rounds+1,
-    'only one owned full-history snapshot per photo round; collectPhotos must never clone it again');
-  if(Number.isFinite(limit))assert(rounds+1>=Math.ceil(photoCount/limit));
+  assert.equal(fullClones,0,
+    'photo scans only capture their immutable descriptors, even when all pages run');
+  if(finishPages)assert.equal(rounds,0);
+  else if(Number.isFinite(limit))assert(rounds+1>=Math.ceil(photoCount/limit));
   console.log('PASS '+userAgent+': '+photoCount+' exact photo receipts in '+(rounds+1)+
    ' bounded rounds, original bytes intact, archive proof safe, '+fullClones+' snapshots');
  }finally{runtime.close();store.close();}
@@ -84,4 +88,5 @@ async function scenario(userAgent,limit){
  await scenario('Mozilla/5.0 (iPhone; CPU iPhone OS 26_6 like Mac OS X)',12);
  await scenario('Mozilla/5.0 (iPad; CPU OS 26_6 like Mac OS X)',24);
  await scenario('Mozilla/5.0 (Windows NT 10.0; Win64; x64)',Infinity);
+ await scenario('Mozilla/5.0 (iPhone; bounded full delivery)',12,true);
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});

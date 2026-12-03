@@ -14,6 +14,10 @@ INDEX = APP / 'index.html'
 
 ASSETS = (
     'device-backup.html',
+    'device-cloud-rescue.html',
+    'device-cloud-rescue.js',
+    'device-cloud-rescue-ui.js',
+    'cloud-check-auth.js',
     'device-backup-core.js',
     'device-backup-ui.js',
     'device-backup-peer.js',
@@ -67,5 +71,21 @@ if shutil.which('node'):
     subprocess.run(['node', '--check', str(SW)], cwd=ROOT, check=True)
 else:
     print('Node.js unavailable in browser-only test image; syntax checked in canonical Node-enabled build')
-assert 'id="sentlogDeviceOneZipLink"' in (APP/'app-settings.js').read_text(encoding='utf-8')
+settings_path = APP / 'app-settings.js'
+settings = settings_path.read_text(encoding='utf-8')
+link = '<a id="sentlogDeviceOneZipLink"'
+if settings.count(link) != 1:
+    raise RuntimeError('Unexpected settings backup entry')
+rescue_link = ('<a id="sentlogDeviceCloudRescueLink" href="./device-cloud-rescue.html" target="_self">'
+               '全データをクラウド経由でPCに退避</a>')
+settings = settings.replace('#sentlogDeviceOneZipLink{', '#sentlogDeviceCloudRescueLink,#sentlogDeviceOneZipLink{', 1)
+settings_path.write_text(settings.replace(link, rescue_link + '\n        ' + link), encoding='utf-8')
+
+pc_path = ROOT / 'sentlog-pc' / 'index.html'
+pc = pc_path.read_text(encoding='utf-8')
+marker = '<h2>2. 会社PCの保存先を選ぶ</h2>'
+if pc.count(marker) != 1:
+    raise RuntimeError('Unexpected PC backup entry')
+pc_path.write_text(pc.replace(marker, marker + '\n    <a href="../sentlog/device-cloud-rescue.html"'
+                              ' target="_blank" rel="noopener">端末の退避ZIPを受け取る</a>'), encoding='utf-8')
 print('PASS: backup entry attached only after verified canonical build, all read-only backup resources cached')

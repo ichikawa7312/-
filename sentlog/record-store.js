@@ -922,7 +922,9 @@
       tx.sentlogArchiveRelease.status='committed';tx.sentlogArchiveRelease.result={
       releasedCopies:tx.sentlogArchiveRelease.releasedCopies,releasedBytes:tx.sentlogArchiveRelease.releasedBytes,
       avoidedPreimageCopies:tx.sentlogArchiveRelease.current.size};}}
-  function collectJournal(tx,callback){
+  function collectJournal(tx,callback,localProjectId){
+    if(localProjectId)return collectCutoffRecords(tx,localProjectId,callback);
+    // The frozen pre-scope claim/pending readers still use the full snapshot.
     const data={raw:new Map(),rows:[],controls:[],meta:null,files:[]},s=tx.objectStore(STORE);
     let keys=[],values=[],waiting=5;
     const range=IDBKeyRange.bound(PREFIX,PREFIX+'\uffff');
@@ -934,6 +936,36 @@
     s.get(META).onsuccess=e=>{data.meta=e.target.result;done();};
     journalRows(tx.objectStore(JOURNAL)).onsuccess=e=>{data.rows=e.target.result.filter(x=>x.kind==='sentlog-app-intent');done();};
     journalControls(tx.objectStore(CONTROL)).onsuccess=e=>{data.controls=e.target.result;done();};
+  }
+  function collectCutoffRecords(tx,localProjectId,callback){
+    const store=tx.objectStore(STORE);
+    const fail=error=>{tx.sentlogJournalError=error;tx.abort();};
+    store.get(PREFIX+WS).onsuccess=event=>{
+      try{
+        const projects=workspaceOf(event.target.result).projects.filter(p=>p.id===localProjectId);
+        if(projects.length!==1)throw journalError('JOURNAL_PROJECT','対象案件を一意に確認できません');
+        const project=projects[0],ids=new Set((project.drawings||[]).map(d=>d.id));
+        for(const d of project.deltaMetadata?.retainedDrawings||[])if(d?.meta?.id)ids.add(d.meta.id);
+        const keys=[WS,SYNC+localProjectId,'sentlogArchiveLocalV1'];
+        for(const id of ids)keys.push(DRAW+id,'sentlogReplaceBackupV1:'+id);
+        const prefix=PREFIX+'sentlogSyncMergeCheckpointV1:'+localProjectId+':';
+        store.getAllKeys(IDBKeyRange.bound(prefix,prefix+'\uffff')).onsuccess=e=>{
+          try{
+            for(const key of e.target.result)keys.push(key.slice(PREFIX.length));
+            collectProjectRecords(tx,localProjectId,keys,data=>{
+              // Only the high-water sequence is needed at a new cutoff. The
+              // clock and last key are read in this same write transaction.
+              const last=tx.objectStore(JOURNAL).openKeyCursor(null,'prev');
+              last.onsuccess=()=>{try{
+                const seq=last.result?.primaryKey??0;
+                if(!Number.isSafeInteger(seq)||seq<0)throw journalError('JOURNAL_SEQUENCE','保存順序を確認できません');
+                data.lastSequence=seq;callback(data);
+              }catch(error){fail(error);}};
+            });
+          }catch(error){fail(error);}
+        };
+      }catch(error){fail(error);}
+    };
   }
   function collectProjectRecords(tx,localProjectId,recordKeys,callback){
     const store=tx.objectStore(STORE),control=tx.objectStore(CONTROL),keys=[...new Set(recordKeys||[WS])];
@@ -1882,14 +1914,14 @@
         if(existing){if(!sameScope(existing.scope,scope))throw journalError('JOURNAL_SCOPE','この端末の案件は別の共有先に接続済みです');
           result=copy(existing.cutoff);return;}
         if(Number(data.meta?.revision)!==revision)throw journalError('JOURNAL_STALE','保存内容が変更されました。もう一度移行を確認してください');
-        const snapshot=projectSnapshot(data.raw,localProjectId),seq=Math.max(0,...data.rows.map(x=>x.seq));
+        const snapshot=projectSnapshot(data.raw,localProjectId),seq=data.lastSequence;
         // The numeric clock may be newer than the last retained row before the
         // first project is bound. Read it in this same transaction.
         const drawingIds=new Set(snapshot.project.drawings.map(d=>d.id));
         for(const drawing of snapshot.project.deltaMetadata?.retainedDrawings||[])if(drawing?.meta?.id)drawingIds.add(drawing.meta.id);
         collectProjectFiles(tx,drawingIds,files=>{tx.objectStore(CONTROL).get('clock').onsuccess=e=>{try{
           const cutoffSeq=Math.max(seq,Number(e.target.result)||0),bindingId='binding:'+crypto.randomUUID();
-          const rawEntries=[...data.raw].filter(([key])=>key===WS||key===SYNC+localProjectId||key==='sentlogArchiveLocalV1'||
+          const rawEntries=[...data.raw].sort(([a],[b])=>a<b?-1:a>b?1:0).filter(([key])=>key===WS||key===SYNC+localProjectId||key==='sentlogArchiveLocalV1'||
             (key.startsWith(DRAW)&&drawingIds.has(key.slice(DRAW.length)))||
             [...drawingIds].some(id=>key==='sentlogReplaceBackupV1:'+id)||key.startsWith('sentlogSyncMergeCheckpointV1:'+localProjectId+':'));
           result={version:1,kind:'sentlog-journal-cutoff',bindingId,scope:copy(scope),localProjectId,cutoffSeq,
@@ -1903,7 +1935,7 @@
             cutoffSeq,ackedSeq:cutoffSeq,metadataRecords:{},createdAt:Date.now(),cutoff:storedCutoff};
           tx.objectStore(CONTROL).put(binding,'binding:'+localProjectId);
         }catch(error){tx.sentlogJournalError=error;tx.abort();}};});
-      });
+      },localProjectId);
       // Most retries already have a protected cutoff. Read that small binding
       // before collecting journal history or touching any live photo Blob.
       tx.objectStore(CONTROL).get('binding:'+localProjectId).onsuccess=e=>{try{

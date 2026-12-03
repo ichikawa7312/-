@@ -1,0 +1,70 @@
+// Scoped upload-only repair. A checkpoint supplies the expected identity and
+// digest. No replica activation, local writes or device receipt is needed.
+const checkpointPhotoPages=new Map();
+async function deliverCheckpointPhotos(cp,deviceId,context){
+  if(!cp||cp.status!=='active'||!deviceId||!archive.includeLocal(cp.client_key,null))return;
+  const scope={ownerId:context.owner,projectId:cp.id,deviceId},generation=sessionGuard.generation();
+  const ticket=JSON.stringify([scope.ownerId,scope.projectId,deviceId]);
+  const cursorKey='sentlogMissingPhotoPosition:'+ticket;
+  const page=checkpointPhotoPages.get(ticket)||{after:'',next:0};
+  if(!checkpointPhotoPages.has(ticket))try{page.after=localStorage.getItem(cursorKey)||'';}catch{}
+  function advance(key){page.after=key;try{
+    if(key)localStorage.setItem(cursorKey,key);else localStorage.removeItem(cursorKey);
+  }catch{}}
+  if(Date.now()<page.next&&!context.force)return;
+  function validate(){
+    context.assertCurrent();
+    if(!collaborationAvailable()||generation!==sessionGuard.generation()||
+       localStorage.getItem(DEVICE_KEY)!==deviceId||window.SentlogCapacity?.isCleared(cp.id)||
+       !archive.canSync(cp,null)||!archive.includeLocal(cp.client_key,null))throw Error('写真の送信対象が変わりました。');
+    const binding=window.SentlogRecords.deltaJournal.bindingStateFor(cp.client_key);
+    if(binding&&(binding.phase==='detached'||binding.scope.ownerId!==scope.ownerId||
+       binding.scope.projectId!==cp.id))throw Error('写真の案件・利用者を照合できません。');
+    window.SentlogRecords.assertSafe();return true;
+  }
+  const validateDrawing=id=>{
+    validate();
+    const owners=workspace().projects.filter(p=>p.drawings?.some(d=>d.id===id));
+    return owners.length===1&&owners[0].id===cp.client_key;
+  };
+  page.next=Date.now()+60000;checkpointPhotoPages.set(ticket,page);
+  validate();
+  const rows=await rest('/rest/v1/rpc/sentlog_missing_shared_photos_v1',{method:'POST',
+    headers:{'x-client-info':'sentlog-sync/2.33 page-'+Math.trunc(globalThis.performance?.timeOrigin||0).toString(36)},
+    body:JSON.stringify({p_project_id:cp.id,p_device_id:deviceId,p_after:page.after,p_limit:8})},validate);
+  validate();if(!Array.isArray(rows)||rows.length>8)throw Error('未送信写真の一覧を確認できません。');
+  if(!rows.length){if(page.after)advance('');return;}
+  const transport=window.SentlogDeltaAssetTransport.createTransport({url:SUPABASE_URL,key:SUPABASE_KEY,
+    scope,localProjectId:cp.client_key,session:()=>session,ensureSession,authGeneration:()=>sessionGuard.generation(),
+    subscribeAuth:fn=>sessionGuard.subscribe(fn),currentScope:()=>{validate();return scope;}});
+  try{
+    for(const row of rows){
+      validate();
+      if(!row||typeof row.drawing_id!=='string'||typeof row.photo_id!=='string'||
+         row.client_key!=='photo:'+row.drawing_id+':'+row.photo_id||typeof row.sha256!=='string'||
+         !/^[a-f0-9]{64}$/.test(row.sha256)||!Number.isSafeInteger(row.byte_size)||row.byte_size<=0)
+        throw Error('写真の識別情報を確認できません。');
+      if(validateDrawing(row.drawing_id)){
+        const item={drawingId:row.drawing_id,drawingName:row.drawing_name,photoId:row.photo_id,
+          capturedAt:row.captured_ms,recordId:row.record_id,recordLabel:row.record_label,name:row.file_name,mimeType:row.mime_type,
+          sha256:row.sha256,size:row.byte_size,variant:'shared'};
+        const stable=()=>{if(!validateDrawing(item.drawingId))throw Error('写真の図面が変更されました。');};
+        await window.SentlogSyncTraffic.withFileLock(row.client_key,async()=>{
+          stable();
+          const state=window.SentlogRecords.writerState(row.client_key);
+          if(!state.exclusive||state.pending||state.failed)return;
+          let blob=await dbGet(row.client_key);stable();
+          if(blob===undefined||blob===null)blob=await sentlogDeltaRecoverSharedOriginal(cp,item,{scope,validate});
+          if(!(blob instanceof Blob)||blob.size!==item.size)return;
+          stable();
+          // uploadPhoto hashes the bytes before its first write and uses a
+          // deterministic no-overwrite object path, including after retries.
+          await transport.uploadPhoto(item,blob,{validate});stable();
+        }).catch(error=>{validate();console.warn('共有写真の個別送信を保留',error?.code||error?.name);});
+      }
+      advance(row.client_key);
+    }
+    if(rows.length<8)advance('');
+    page.next=Date.now()+(rows.length===8?3000:60000);
+  }finally{transport.close();}
+}

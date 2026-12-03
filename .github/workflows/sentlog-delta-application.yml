@@ -118,6 +118,8 @@ jobs:
         run: python tests/delta_drawing_review_ui.py --engine ${{ matrix.engine }}
       - name: Verify actual drawing review through SQL and native storage
         run: NODE_PATH="$RUNNER_TEMP/sentlog-app-test-deps/node_modules" python tests/delta_drawing_review_app.py --engine ${{ matrix.engine }} --built-root .
+      - name: Preview and explicitly recover a shared JPEG drawing
+        run: NODE_PATH="$RUNNER_TEMP/sentlog-app-test-deps/node_modules" python tests/delta_drawing_review_app.py --engine ${{ matrix.engine }} --built-root . --drawing-format jpeg
       - name: Verify scoped migration progress and isolated UI observers
         run: NODE_PATH="$RUNNER_TEMP/sentlog-app-test-deps/node_modules" node tests/delta_migration_progress.test.cjs
       - name: Verify native record storage at the observed scale without quota injection

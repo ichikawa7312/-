@@ -8,8 +8,8 @@ const DB='surveyFieldNoteDB', WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldN
 const factory=new IDBFactory(),storage=new Map();
 const localStorage={get length(){return storage.size;},key:i=>[...storage.keys()][i]||null,
  getItem:k=>storage.has(k)?storage.get(k):null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
-async function app(userAgent){
- const ctx={window:null,indexedDB:factory,IDBKeyRange,localStorage,navigator:{userAgent,maxTouchPoints:userAgent.includes('iPhone')?5:0},
+async function app(userAgent,maxTouchPoints=userAgent.includes('iPhone')?5:0){
+ const ctx={window:null,indexedDB:factory,IDBKeyRange,localStorage,navigator:{userAgent,maxTouchPoints},
  console,Blob,queueMicrotask,structuredClone,crypto:webcrypto,setTimeout,clearTimeout};
  ctx.window=ctx;vm.createContext(ctx);vm.runInContext(code,ctx);
  await ctx.SentlogRecords.init();return ctx.SentlogRecords;
@@ -53,6 +53,26 @@ async function main(){
  const actual=await disk('background:a-1');
  const hash=async b=>createHash('sha256').update(Buffer.from(await b.arrayBuffer())).digest('hex');
  assert.equal(await hash(actual),await hash(original),'PDF bytes unchanged');
+ // The real renderer passes Map, not an array. Test both iPhone and desktop-UA iPad.
+ const localProjectId='project-a',scope={ownerId:'owner',projectId:'cloud-a',deviceId:'mobile'};
+ const cutoff=await mobile.deltaJournal.begin({scope,localProjectId,serverRevision:1,actor:{deviceId:'mobile',deviceName:'端末'}});
+ await mobile.deltaJournal.activate({scope,localProjectId,baselineId:'fixture',baselineSnapshot:cutoff.snapshot});
+ for(const open of [()=>mobile,()=>app('Mozilla/5.0 (Macintosh; Intel Mac OS X) AppleWebKit/605.1.15',5)]){
+  const client=await open();
+  assert(client.lazyStartup);await client.ensureProjectLoaded(localProjectId);
+  assert(client.evictProject(localProjectId));
+  const key=DRAW+'a-1';
+  const project=writes=>client.deltaJournal.applyProjection({scope,localProjectId,writes,
+    expectedRecords:[[key,writes.get(key)]],validate:()=>true});
+  await assert.rejects(project(new Map([[key,'unread']])),error=>error.code==='RECORD_NOT_LOADED');
+  await client.ensureProjectLoaded(localProjectId);const before=client.getItem(key);
+  const updated=JSON.parse(before);updated.shapes[0].memo+=' / 受信';
+  const next=JSON.stringify(updated);
+  const result=await client.deltaJournal.applyProjection({scope,localProjectId,writes:new Map([[key,next]]),
+    expectedRecords:[[key,before]],validate:()=>true});
+  assert.equal(result.applied,true);assert.equal(await disk('__sentlog_record__:'+key),next);
+  assert.equal(await disk('__sentlog_record__:'+DRAW+'b-11'),expected);
+ }
  console.log('PASS iPhone: cold records and keys, guarded write, targeted hydrate, pin, evict, reopened edit, full-backup and original bytes');
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

@@ -288,6 +288,25 @@ test('REST session refresh is coalesced and its channel uses the existing privat
   channelOptions.onChange({kind:'delta',projectId:PROJECT2,seq:1});assert.equal(notices.length,0);
   channelOptions.onChange({kind:'delta',projectId:PROJECT,seq:2});assert.equal(notices.length,1);channelOptions.onState('DISCONNECTED');assert.deepEqual(states,['DISCONNECTED']);off();assert.equal(stops,1);
 });
+test('one REST socket carries distinct project notices and retires outdated login subscriptions',async()=>{
+  const channels=[],seen=[],ready=[];
+  let session={user:{id:OWNER},access_token:'a'};
+  const provider=createRestProvider({url:'https://example.supabase.co',key:'public',session:()=>session,
+    Socket:function(){},fetch:async()=>{},channelFactory(options){
+      const c={options,connected:false,wake(){},stop(){this.stopped=true;}};channels.push(c);return c;
+    }});
+  const subscribe=(projectId,tag,token=session.access_token)=>provider.subscribe({projectId,ownerId:OWNER,accessToken:token,
+    active:()=>true,onReady:()=>ready.push(tag),onState:()=>{},onNotice:n=>seen.push([tag,n.seq])});
+  const offA=subscribe(PROJECT,'one'),c=channels[0];c.connected=true;c.options.onReady();
+  const offB=subscribe(PROJECT2,'two');await settle();assert.equal(channels.length,1);
+  assert.deepEqual(ready,['one','two']);c.options.onChange({kind:'delta',projectId:PROJECT2,seq:1});
+  offA();assert(!c.stopped);c.options.onChange({kind:'delta',projectId:PROJECT,seq:2});assert.deepEqual(seen,[['two',1]]);
+  session={...session,access_token:'b'};const offNew=subscribe(PROJECT,'new');
+  assert(c.stopped);assert.equal(channels.length,2);subscribe(PROJECT2,'stale','a')();
+  assert(!channels[1].stopped);c.options.onChange({kind:'delta',projectId:PROJECT2,seq:3});offB();
+  channels[1].options.onChange({kind:'delta',projectId:PROJECT,seq:4});offNew();assert(channels[1].stopped);
+  assert.deepEqual(seen,[['two',1],['new',4]]);
+});
 test('REST provider rejects secret keys and non-origin or insecure endpoints',async()=>{
   const options={url:'https://example.supabase.co',key:'public',session:()=>null,fetch:async()=>{},Socket:null};
   const legacy='e30.'+Buffer.from(JSON.stringify({role:'service_role'})).toString('base64url')+'.signature';

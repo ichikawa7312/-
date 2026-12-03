@@ -361,6 +361,9 @@ jobs:
           node tests/iphone_bound_project_scope_resume.test.cjs
           python3 scripts/build_inapp_device_backup_entry.py
           node --check sentlog/app-settings.js
+          python3 scripts/build_checkpoint_photo_delivery.py
+          node --check sentlog/cloud-sync.js
+          node tests/checkpoint_photo_delivery.test.cjs
           node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5

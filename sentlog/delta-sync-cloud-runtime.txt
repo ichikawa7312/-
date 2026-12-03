@@ -48,7 +48,8 @@ const sentlogDrawingReview=window.SentlogDeltaDrawingReview.create({
       job.local=await window.SentlogRecords.deltaJournal.prepareMissingDrawingRecovery({scope,
         localProjectId:entry.localProjectId,bindingId:entry.bindingId,key:selected.key,blob:selected.blob,
         size:selected.size,sha256:selected.sha256,proof:selected.proof,validate});validate();
-      const candidate=Object.freeze({blob:selected.blob,fileName:selected.fileName,drawingName:selected.drawingName});
+      const candidate=Object.freeze({blob:selected.blob,fileName:selected.fileName,drawingName:selected.drawingName,
+        sourceType:selected.source.sourceType});
       job.validate=validate;sentlogDrawingReviewJobs.set(candidate,job);return candidate;
     }catch(error){
       job.cancelled=true;if(job.remote)sentlogDeltaRecoverMissing.releaseReview(job.remote);
@@ -210,7 +211,7 @@ window.sentlogDeltaCheckpoint=async cp=>{
 };
 window.sentlogDeltaArchiveProof=(cp,job,options)=>job?.delta_checkpoint?sentlogDeltaApp.archiveProof(cp,job,options):null;
 window.sentlogDeltaSuspendPhotos=cp=>sentlogDeltaApp.suspendPhotos(cp);
-async function collaborationDeltaRound(cp,context){
+async function collaborationDeltaRound(cp,context,inspected){
   context.assertCurrent();const result=await sentlogDeltaApp.sync(cp);context.assertCurrent();
   sentlogDrawingReview.clear(cp.client_key);
   if(!result.deferred){
@@ -223,8 +224,16 @@ async function collaborationDeltaRound(cp,context){
     // Interactive edits travel as deltas. The compatibility document is for
     // periodic PC pickup and explicit archive/manual confirmation only.
     if(cp.status!=='archived'&&(context.force||Date.now()-(sentlogDeltaCheckpointTimes.get(cp.id)||0)>=60000)){
-      const checkpoint=await sentlogDeltaApp.checkpoint(cp);context.assertCurrent();
-      if(checkpoint){result.revision=checkpoint.revision;sentlogDeltaCheckpointTimes.set(cp.id,Date.now());}
+      const alreadyPublished=inspected?.enabled===true&&inspected.projectId===cp.id&&
+        Number.isSafeInteger(inspected.publishedHead)&&inspected.publishedHead>=0&&
+        inspected.publishedHead===inspected.headSeq&&inspected.headSeq===result.cursor&&
+        Number.isSafeInteger(inspected.snapshotRevision)&&inspected.snapshotRevision>0&&
+        inspected.snapshotRevision===result.revision&&result.pending===0;
+      if(alreadyPublished)sentlogDeltaCheckpointTimes.set(cp.id,Date.now());
+      else{
+        const checkpoint=await sentlogDeltaApp.checkpoint(cp);context.assertCurrent();
+        if(checkpoint){result.revision=checkpoint.revision;sentlogDeltaCheckpointTimes.set(cp.id,Date.now());}
+      }
     }
   }
   return result;

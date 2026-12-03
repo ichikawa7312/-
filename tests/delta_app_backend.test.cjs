@@ -33,6 +33,15 @@ const meta={id:'drawing',name:'Drawing'},payload={project:{id:'edit-project',nam
  assert.equal((await ok(patch))[0].revision,2);assert.deepEqual(await ok(patch),[]);
  console.log('PASS snapshot REST adapter executes actual legacy revision CAS and triggers');
  assert.equal((await rpc('sentlog_delta_inspect_v1',args)).snapshotRevision,2);
+ const inspectAs=(ownerId,deviceId)=>send({op:'request',method:'POST',ownerId,
+   path:'/rest/v1/rpc/sentlog_delta_inspect_v1',body:{...args,p_device_id:deviceId}});
+ assert.equal((await inspectAs('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',device)).error.message,'DELTA_PROJECT_FORBIDDEN');
+ assert.equal((await inspectAs(owner,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).error.message,'DELTA_DEVICE_FORBIDDEN');
+ await ok({op:'admin',action:'device_active',ownerId:owner,deviceId:peer,active:false});
+ assert.equal((await inspectAs(owner,peer)).error.message,'DELTA_DEVICE_FORBIDDEN');
+ await ok({op:'admin',action:'device_active',ownerId:owner,deviceId:peer,active:true});
+ assert.equal((await inspectAs(owner,peer)).data.snapshotRevision,2);
+ assert.equal((await inspectAs(owner,peer)).data.publishedHead,null);
  const baseline=await rpc('sentlog_delta_prepare_baseline_v1',{...args,p_expected_revision:2});
  await rpc('sentlog_delta_import_baseline_batch_v1',{...args,p_baseline_id:baseline.baselineId,p_limit:100});
  const blocked=await send({op:'request',ownerId:owner,method:'POST',path:'/rest/v1/rpc/sentlog_delta_activate_baseline_v1',body:{...args,p_baseline_id:baseline.baselineId,p_proof:proof}});
@@ -40,12 +49,15 @@ const meta={id:'drawing',name:'Drawing'},payload={project:{id:'edit-project',nam
  await ok({op:'admin',action:'rollout',ownerId:owner,enabled:true});
  const activated=await rpc('sentlog_delta_activate_baseline_v1',{...args,p_baseline_id:baseline.baselineId,p_proof:proof});assert.equal(activated.state,'active');
  assert.equal((await get())[0].revision,3);
+ assert.equal((await inspectAs(owner,peer)).data.publishedHead,0);
  console.log('PASS backend invokes actual staged import, rollout and atomic activation RPCs');
  const edited=C.appendComment(initial,'from browser',{actor:{deviceId:device,deviceName:'A'},at:1,revisionId:'new-comment',commentId:'new-comment'});
  const envelope=D.diffRecord(initial,edited,{eventId:'backend-event',projectId:pid,deviceId:device,drawingId:'drawing'});
  await rpc('sentlog_delta_append_v1',{...args,p_event_id:envelope.eventId,p_drawing_id:'drawing',p_record_id:initial.id,p_envelope:envelope});
+ assert.equal((await inspectAs(owner,peer)).data.publishedHead,null);
  const page=await rpc('sentlog_delta_list_groups_v1',{...args,p_after:0,p_limit:100});assert.equal(page.headSeq,1);
  const cp=await rpc('sentlog_delta_publish_checkpoint_v1',{...args,p_expected_head:1,p_request_id:'backend-checkpoint'});assert.equal(cp.revision,4);assert.equal(cp.payload.drawings[0].state.shapes[0].memo,edited.memo);
+ assert.equal((await inspectAs(owner,peer)).data.publishedHead,1);
  console.log('PASS backend append/list/publish uses accepted revision state and server projection');
  const forbidden=await send({...patch,query:{project_id:'eq.'+pid},body:{revision:5,payload:cp.payload,updated_by_device:device}});assert.equal(forbidden.status,409);assert.match(forbidden.error.message,/DELTA_SNAPSHOT_CHECKPOINT_REQUIRED/);
  const unsupported=await send({op:'request',ownerId:owner,method:'POST',path:'/rest/v1/rpc/set_config',body:{setting:'anything'}});assert.equal(unsupported.status,404);

@@ -30,8 +30,12 @@
     const value=item.state?.pageReplacements;
     return value!=null&&(typeof value!=='object'||Array.isArray(value)||Object.keys(value).length>0);
   };
-  const reviewableSource=item=>item.kind==='background'&&item.recoverable!==false&&
-    !hasReplacements(item)&&sourceFor(item).sourceType==='pdf';
+  function reviewableSource(item,asset){
+    if(item.kind!=='background'||item.recoverable===false||hasReplacements(item))return false;
+    const source=sourceFor(item);
+    return source.sourceType==='pdf'||(source.sourceType==='image'&&/\.jpe?g$/i.test(source.fileName)&&
+      (!asset||asset.mime_type==='image/jpeg'));
+  }
   const snapshotSignature=snapshot=>canonical({revision:Number(snapshot.revision),payload:snapshot.payload});
   function check(validate){
     assert(typeof validate==='function','DELTA_RECOVERY_GUARD','復旧する利用者・案件の確認が必要です');
@@ -106,7 +110,17 @@
         issue(item,'PROTECTED_FILE_UNREADABLE','保存済みのファイルを自動で置き換えず保持しています'));
       const eligible=(missing||[]).filter(x=>x.recoverable!==false),cursorKey=JSON.stringify([scope,localProjectId]);
       const start=eligible.length?(cursors.get(cursorKey)||0)%eligible.length:0;
-      const wanted=[...eligible.slice(start),...eligible.slice(0,start)].slice(0,maxFiles);
+      const ordered=[...eligible.slice(start),...eligible.slice(0,start)];
+      // Keep one file and byte budget. A blocked drawing must not cause
+      // historical photos to be downloaded into both protected and live stores.
+      const drawingsPending=new Set((missing||[]).filter(item=>item.kind==='background').map(item=>item.key));
+      const wanted=(drawingsPending.size?
+        [...ordered.filter(item=>item.kind==='background'),...ordered.filter(item=>item.kind!=='background')]:ordered).slice(0,maxFiles);
+      if(wanted.length<eligible.length){
+        const selected=new Set(wanted.map(item=>item.key));
+        for(const item of eligible)if(!selected.has(item.key))
+          issues.push(issue(item,'RECOVERY_BATCH_LIMIT','次回以降の同期でファイルを照合します'));
+      }
       cursors.set(cursorKey,start+wanted.length);
       if(!wanted.length)return {restored:0,bytes:0,remaining:(missing||[]).length,issues};
       const assets=await listAssets(scope,wanted.map(cloudKey));check(validate);
@@ -114,6 +128,7 @@
       let snapshot=null,snapshotRead=false,restored=0,bytes=0;
       for(const item of wanted){
         check(validate);
+        if(item.kind==='photo'&&drawingsPending.size)continue;
         const expectedKey=item.kind==='photo'?'photo:'+item.drawingId+':'+item.photoId:'background:'+item.drawingId;
         assert(item.key===expectedKey&&['photo','background'].includes(item.kind),
           'DELTA_RECOVERY_KEY','復旧対象と保存先が一致しません');
@@ -144,9 +159,10 @@
             const problem=sourceProblem(item,a,snapshot,localProjectId);
             if(problem){issues.push(problem);continue;}
             if(Number(snapshot.revision)!==Number(serverRevision)){
-              const reviewable=Number(snapshot.revision)>Number(serverRevision)&&reviewableSource(item);
+              const reviewable=Number(snapshot.revision)>Number(serverRevision)&&reviewableSource(item,a);
+              const format=sourceFor(item).sourceType==='image'?'JPEG図面':'PDF';
               issues.push(issue(item,'SNAPSHOT_REVISION_MISMATCH',reviewable?
-                '図面「'+(sourceFor(item).fileName||item.drawingId)+'」：以前の図面とクラウドのPDFが同じ内容か自動では確認できません。候補PDFを確認して復旧できます':
+                '図面「'+(sourceFor(item).fileName||item.drawingId)+'」：以前の図面とクラウドの'+format+'が同じ内容か自動では確認できません。候補'+format+'を確認して復旧できます':
                 '案件の更新後、以前の図面との照合を完了できていません',reviewable));continue;
             }
           }
@@ -169,7 +185,7 @@
           if(problem){issues.push(problem);continue;}
         }
         await restore({key:item.key,blob,size,sha256,proof:proofFor(item,a,scope,serverRevision)});
-        check(validate);restored++;
+        check(validate);drawingsPending.delete(item.key);restored++;
         if(bytes>=maxBytes)break;
       }
       return {restored,bytes,remaining:Math.max(0,(missing||[]).length-restored),issues};
@@ -179,32 +195,38 @@
       const scope=copy(inputScope);
       assert(scope&&['ownerId','projectId','deviceId'].every(name=>typeof scope[name]==='string'&&scope[name])&&
         typeof localProjectId==='string'&&localProjectId&&Number.isSafeInteger(Number(serverRevision))&&Number(serverRevision)>0,
-        'DELTA_RECOVERY_REVIEW_SCOPE','候補PDFの利用者・案件・保存版を確認できません');
+        'DELTA_RECOVERY_REVIEW_SCOPE','候補図面の利用者・案件・保存版を確認できません');
       const matches=Array.isArray(missing)?missing.filter(item=>item?.key===key):[];
       assert(matches.length===1,'DELTA_RECOVERY_REVIEW_KEY','確認する不足図面を一意に特定できません');
       const item=copy(matches[0]);
       assert(item.key==='background:'+item.drawingId&&typeof item.drawingId==='string'&&item.drawingId&&reviewableSource(item),
-        'DELTA_RECOVERY_REVIEW_UNAVAILABLE','このファイルは候補PDFの確認による復旧に対応していません');
+        'DELTA_RECOVERY_REVIEW_UNAVAILABLE','このファイルは候補図面の確認による復旧に対応していません');
       const assets=await listAssets(scope,[cloudKey(item)]);check(validate);
-      assert(Array.isArray(assets),'DELTA_RECOVERY_ASSETS','候補PDFの一覧を確認できません');
+      assert(Array.isArray(assets),'DELTA_RECOVERY_ASSETS','候補図面の一覧を確認できません');
       const candidates=assets.filter(asset=>asset?.client_key===cloudKey(item));
-      assert(candidates.length===1,'DELTA_RECOVERY_REVIEW_ASSET','候補PDFを一意に特定できません');
+      assert(candidates.length===1,'DELTA_RECOVERY_REVIEW_ASSET','候補図面を一意に特定できません');
       const asset=copy(candidates[0]),problem=assetProblem(item,asset,scope,localProjectId);
       assert(!problem,'DELTA_RECOVERY_REVIEW_ASSET',problem?.message);
+      assert(reviewableSource(item,asset),'DELTA_RECOVERY_REVIEW_ASSET','図面のファイル形式を確認できません');
       const snapshot=copy(await readSnapshot(scope));check(validate);
       const sourceIssue=sourceProblem(item,asset,snapshot,localProjectId);
       assert(!sourceIssue,'DELTA_RECOVERY_REVIEW_SOURCE',sourceIssue?.message);
       assert(Number(snapshot.revision)>=Number(serverRevision),'DELTA_RECOVERY_REVIEW_SOURCE',
-        '共有先の保存版が保護した控えより古いため、候補PDFとして使用できません');
+        '共有先の保存版が保護した控えより古いため、候補図面として使用できません');
       const before=signature(asset),snapshotBefore=snapshotSignature(snapshot),size=Number(asset.byte_size),sha256=hash(asset.sha256);
       const blob=await downloadBounded(asset);check(validate);
       assert(blob&&typeof blob.arrayBuffer==='function'&&blob.size===size,
-        'DELTA_RECOVERY_BYTES','候補PDFのサイズが共有ファイルの情報と一致しません');
+        'DELTA_RECOVERY_BYTES','候補図面のサイズが共有ファイルの情報と一致しません');
+      if(sourceFor(item).sourceType==='image'){
+        const prefix=new Uint8Array(await blob.slice(0,3).arrayBuffer());check(validate);
+        assert(prefix[0]===0xff&&prefix[1]===0xd8&&prefix[2]===0xff,
+          'DELTA_RECOVERY_REVIEW_BYTES','候補ファイルの内容をJPEG図面として確認できません');
+      }
       const current=await readAsset(scope,asset.id);check(validate);
-      assert(current&&signature(current)===before,'DELTA_RECOVERY_REVIEW_CHANGED','候補PDFの取得中に共有ファイルが変わりました');
+      assert(current&&signature(current)===before,'DELTA_RECOVERY_REVIEW_CHANGED','候補図面の取得中に共有ファイルが変わりました');
       const latest=await readSnapshot(scope);check(validate);
       assert(latest&&snapshotSignature(latest)===snapshotBefore,
-        'DELTA_RECOVERY_REVIEW_CHANGED','候補PDFの取得中に案件の保存版または内容が変わりました');
+        'DELTA_RECOVERY_REVIEW_CHANGED','候補図面の取得中に案件の保存版または内容が変わりました');
       const source=copy(sourceFor(item)),selectedSnapshotRevision=Number(snapshot.revision);
       const payload={key:item.key,blob,size,sha256,fileName:source.fileName,
         drawingName:typeof item.drawing?.name==='string'?item.drawing.name:source.fileName,source,
@@ -216,9 +238,9 @@
     };
     recover.validateReview=async function(ticket){
       const entry=reviews.get(ticket);
-      assert(entry,'DELTA_RECOVERY_REVIEW_TICKET','候補PDFの確認が終了しています。候補をもう一度開いてください');
+      assert(entry,'DELTA_RECOVERY_REVIEW_TICKET','候補図面の確認が終了しています。候補をもう一度開いてください');
       const current=()=>{
-        assert(reviews.get(ticket)===entry,'DELTA_RECOVERY_REVIEW_TICKET','候補PDFの確認が取り消されました');
+        assert(reviews.get(ticket)===entry,'DELTA_RECOVERY_REVIEW_TICKET','候補図面の確認が取り消されました');
         check(entry.validate);
       };
       try{

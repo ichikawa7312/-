@@ -42,12 +42,21 @@ REVOKE ALL ON FUNCTION sentlog_delta_private.capabilities(uuid,uuid) FROM PUBLIC
 GRANT EXECUTE ON FUNCTION sentlog_delta_private.capabilities(uuid,uuid) TO authenticated;
 
 CREATE OR REPLACE FUNCTION sentlog_delta_private.inspect_project(p_project_id uuid,p_device_id uuid)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=''
 AS $fn$
 DECLARE u uuid; h sentlog_delta_private.heads%ROWTYPE; b sentlog_delta_private.baselines%ROWTYPE;
-  checking boolean; can_activate boolean; receipt jsonb:=NULL;current_revision bigint;
+  checking boolean; can_activate boolean; receipt jsonb:=NULL;current_revision bigint; published_head bigint;
 BEGIN
-  u:=sentlog_delta_private.read_authorize(p_project_id,p_device_id);
+  -- Inspection only reports committed state. All reads, including permission
+  -- checks, share the calling statement's snapshot. A checkpoint writer may
+  -- therefore hold the project row without blocking this device's polling.
+  u:=auth.uid();
+  IF u IS NULL THEN RAISE EXCEPTION 'DELTA_LOGIN_REQUIRED' USING ERRCODE='28000'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.sentlog_projects
+    WHERE id=p_project_id AND owner_id=u AND status IN ('active','archived')) THEN
+    RAISE EXCEPTION 'DELTA_PROJECT_FORBIDDEN' USING ERRCODE='42501'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.sentlog_devices WHERE id=p_device_id AND owner_id=u AND active) THEN
+    RAISE EXCEPTION 'DELTA_DEVICE_FORBIDDEN' USING ERRCODE='42501'; END IF;
   SELECT revision INTO current_revision FROM public.sentlog_project_snapshots WHERE project_id=p_project_id AND owner_id=u;
   SELECT * INTO h FROM sentlog_delta_private.heads WHERE project_id=p_project_id AND owner_id=u;
   SELECT EXISTS(SELECT 1 FROM sentlog_archive_private.jobs WHERE project_id=p_project_id AND state='checking' AND expires_at>pg_catalog.now()) INTO checking;
@@ -55,13 +64,21 @@ BEGIN
     SELECT * INTO b FROM sentlog_delta_private.baselines WHERE project_id=p_project_id AND owner_id=u AND state='active';
     IF NOT FOUND THEN RAISE EXCEPTION 'DELTA_BASELINE_MISSING' USING ERRCODE='55000'; END IF;
     receipt:=sentlog_delta_private.baseline_receipt(b);
+    -- The publisher installs the guarded snapshot and inserts its immutable
+    -- certificate in the same transaction. An uncertain match stays NULL.
+    -- Polling only needs the version; explicit PC exports still read and
+    -- verify the full document.
+    SELECT c.head_seq INTO published_head FROM sentlog_delta_private.checkpoints c
+    JOIN public.sentlog_project_snapshots s ON s.project_id=c.project_id AND s.owner_id=c.owner_id
+      AND s.revision=c.revision AND s.updated_by_device=c.created_by AND s.xmin=c.xmin
+    WHERE c.project_id=p_project_id AND c.owner_id=u AND c.head_seq=h.last_seq AND c.revision=current_revision;
   END IF;
   SELECT coalesce((SELECT enabled FROM sentlog_delta_private.rollouts WHERE owner_id=u),false)
     AND EXISTS(SELECT 1 FROM public.sentlog_projects WHERE id=p_project_id AND owner_id=u AND status='active')
     AND NOT checking INTO can_activate;
   RETURN pg_catalog.jsonb_build_object('schema',1,'ownerId',u,'projectId',p_project_id,'deviceId',p_device_id,
     'enabled',coalesce(h.enabled,false),'canActivate',can_activate,'headSeq',coalesce(h.last_seq,0),
-    'checking',checking,'baseline',receipt,'snapshotRevision',current_revision);
+    'checking',checking,'baseline',receipt,'snapshotRevision',current_revision,'publishedHead',published_head);
 END $fn$;
 
 CREATE OR REPLACE FUNCTION sentlog_delta_private.activate_app_baseline(

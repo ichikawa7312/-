@@ -5,6 +5,7 @@ The production HTML/controller/recovery/journal/installer are served unchanged.
 All identities, notes, PDF bytes and photo references are synthetic.
 """
 import argparse
+import base64
 import functools
 import hashlib
 import json
@@ -166,17 +167,17 @@ def durable_diff(before, after):
     return changed
 
 
-def seed_server(cloud, pack, pdf):
-    sha = hashlib.sha256(pdf).hexdigest()
+def seed_server(cloud, pack, source, filename, mime_type):
+    sha = hashlib.sha256(source).hexdigest()
     asset_id = '88888888-8888-4888-8888-888888888888'
-    path = f'{OWNER}/{PID}/drawings/synthetic-review.pdf'
+    path = f'{OWNER}/{PID}/drawings/{filename}'
     asset = dict(id=asset_id, owner_id=OWNER, project_id=PID,
                  client_key='drawing:' + DRAWING, kind='drawing',
-                 file_name='synthetic-review.pdf', mime_type='application/pdf',
-                 byte_size=len(pdf), sha256=sha, storage_path=path, status='pc_verified',
+                 file_name=filename, mime_type=mime_type,
+                 byte_size=len(source), sha256=sha, storage_path=path, status='pc_verified',
                  source_device_id=PEER,
-                 metadata=dict(local_project_key=LOCAL, drawing_id=DRAWING, source_type='pdf'))
-    cloud.assets[asset_id], cloud.blobs[path] = asset, pdf
+                 metadata=dict(local_project_key=LOCAL, drawing_id=DRAWING, source_type=pack['drawings'][0]['meta']['sourceType']))
+    cloud.assets[asset_id], cloud.blobs[path] = asset, source
     # The protected local cutoff remains revision 1. Importing and activating a
     # revision-7 server baseline through the real SQL produces current revision 8.
     cloud.backend.admin(op='seed', ownerId=OWNER,
@@ -197,23 +198,32 @@ def seed_server(cloud, pack, pdf):
     return asset
 
 
-def run(engine, cloud):
+def run(engine, cloud, drawing_format):
     with tempfile.TemporaryDirectory(prefix='delta-drawing-review-app-') as profile:
         context, page, errors = app.make_page(engine, profile, cloud, DEVICE)
         before = None
         try:
             pack = app.base.payload(LOCAL, DRAWING)
-            pack['project']['name'] = '合成PDF復旧検証'
+            jpeg = drawing_format == 'jpeg'
+            filename = 'synthetic-review.jpg' if jpeg else 'synthetic-review.pdf'
+            if jpeg:
+                encoded = page.evaluate('''()=>{const canvas=document.createElement('canvas');
+                  canvas.width=164;canvas.height=96;const ctx=canvas.getContext('2d');
+                  ctx.fillRect(2,2,88,32);return canvas.toDataURL('image/jpeg').split(',')[1];}''')
+                source = base64.b64decode(encoded)
+            else:
+                source = one_page_pdf()
+            pack['project']['name'] = '合成図面復旧検証'
             drawing = pack['drawings'][0]
             drawing['state']['shapes'] = drawing['state']['shapes'][:1]
             photo = drawing['state']['shapes'][0]['photos'][0]
             photo['sha256'] = hashlib.sha256(app.base.photo_png()).hexdigest()
             for meta in (pack['project']['drawings'][0], drawing['meta'], drawing['state']):
-                meta.update(sourceType='pdf', fileName='synthetic-review.pdf', pageCount=1)
+                meta.update(sourceType='image' if jpeg else 'pdf', fileName=filename, pageCount=1)
             for meta in (pack['project']['drawings'][0], drawing['meta']):
                 meta.update(shapeCount=1, photoCount=1)
             setup = page.evaluate(SETUP, dict(pack=pack, scope=SCOPE))
-            asset = seed_server(cloud, setup['pack'], one_page_pdf())
+            asset = seed_server(cloud, setup['pack'], source, filename, 'image/jpeg' if jpeg else 'application/pdf')
             before_cutoff = page.evaluate(CUTOFF, dict(scope=SCOPE, localProjectId=LOCAL))
             assert before_cutoff['serverRevision'] == 1 and not before_cutoff['files'], before_cutoff
             page.reload(wait_until='domcontentloaded')
@@ -228,27 +238,32 @@ def run(engine, cloud):
             page.locator('#sentlogCloudSyncNow').click()
             notice = page.locator('#sentlogDrawingRecoveryNotice')
             notice.locator('button').wait_for(state='attached', timeout=45000)
-            # The existing Sync Now action closes its modal while it runs.
-            page.locator('#sentlogCloudStatus').click()
+            # Sync Now keeps the status and drawing review actions visible.
+            assert page.locator('#sentlogCloudModal').is_visible()
             notice.get_by_role('button', name='図面を確認して復旧').wait_for(timeout=10000)
-            assert '合成PDF復旧検証' in notice.inner_text()
+            assert '合成図面復旧検証' in notice.inner_text()
             assert not [r for r in cloud.photo_requests if '/storage/' in r['path']], cloud.photo_requests
             before = page.evaluate(DURABLE)
-            print('PASS actual sync UI identifies the old-cutoff/new-snapshot PDF without downloading or changing native files', flush=True)
+            print('PASS actual sync UI identifies the old-cutoff/new-snapshot candidate without downloading or changing native files', flush=True)
 
             def preview():
                 notice.get_by_role('button', name='図面を確認して復旧').click()
                 checked = page.locator('#sentlogDrawingRecoveryChecked')
                 checked.wait_for(timeout=45000)
-                page.wait_for_function("""()=>{
-                  const canvas=document.querySelector('#sentlogDrawingRecoveryDialog canvas');
-                  if(!canvas?.width||canvas.width<100)return false;
-                  const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
-                  let dark=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+3]>0&&pixels[i]<100&&pixels[i+1]<100&&pixels[i+2]<100)dark++;
-                  return dark>50;
-                }""", timeout=45000)
+                if jpeg:
+                    page.wait_for_function("""()=>{const img=document.querySelector('#sentlogDrawingRecoveryDialog img');
+                      return img?.naturalWidth===164&&img.naturalHeight===96&&
+                        !document.querySelector('#sentlogDrawingRecoveryChecked').disabled;}""", timeout=45000)
+                else:
+                    page.wait_for_function("""()=>{
+                      const canvas=document.querySelector('#sentlogDrawingRecoveryDialog canvas');
+                      if(!canvas?.width||canvas.width<100)return false;
+                      const pixels=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+                      let dark=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+3]>0&&pixels[i]<100&&pixels[i+1]<100&&pixels[i+2]<100)dark++;
+                      return dark>50;
+                    }""", timeout=45000)
+                    assert '1 / 1 ページ' in page.locator('#sentlogDrawingRecoveryDialog').inner_text()
                 assert page.locator('#sentlogDrawingRecoveryConfirm').is_disabled()
-                assert '1 / 1 ページ' in page.locator('#sentlogDrawingRecoveryDialog').inner_text()
                 return checked
 
             preview()
@@ -263,7 +278,7 @@ def run(engine, cloud):
             page.locator('#sentlogDrawingRecoveryDialog').wait_for(state='hidden')
             assert page.evaluate(DURABLE) == before, 'Cancel changed native application data'
             assert all(f.get('missing') for f in page.evaluate(app.READ_NATIVE_FILES, [KEY, PHOTO_KEY]))
-            print('PASS real PDF.js renders the candidate; preview and Cancel leave all native files, cutoff and journal unchanged', flush=True)
+            print('PASS the browser renders the candidate; preview and Cancel leave all native files, cutoff and journal unchanged', flush=True)
 
             preview().check()
             assert page.locator('#sentlogDrawingRecoveryConfirm').is_enabled()
@@ -285,7 +300,7 @@ def run(engine, cloud):
             assert not [r for r in cloud.photo_requests if r['path'].endswith('/rpc/sentlog_ack_photo')], cloud.photo_requests
             assert not [r for r in cloud.photo_requests if '/storage/' in r['path'] and r['method'] != 'GET'], cloud.photo_requests
             app.assert_native_writes(page)
-            print('PASS checked confirmation saves verified PDF bytes add-only, resumes real SQL migration, preserves the pending photo and sends no ACK/upload', flush=True)
+            print('PASS checked confirmation saves verified drawing bytes add-only, resumes real SQL migration, preserves the pending photo and sends no ACK/upload', flush=True)
 
             page.reload(wait_until='domcontentloaded')
             page.wait_for_function('window.sentlogDeltaRuntime&&window.SentlogRecords', timeout=45000)
@@ -294,7 +309,8 @@ def run(engine, cloud):
             accepted = page.evaluate("SentlogRecords.deltaJournal.confirmedDrawingSource('edit-project','edit-plan')")
             assert accepted['sha256'] == asset['sha256'] and accepted['assetId'] == asset['id'], accepted
             assert page.evaluate("SentlogRecords.deltaJournal.bindingStateFor('edit-project').phase") == 'active'
-            assert 'pdf.min.js' in cloud.pdf_requests and 'pdf.worker.min.js' in cloud.pdf_requests, cloud.pdf_requests
+            if not jpeg:
+                assert 'pdf.min.js' in cloud.pdf_requests and 'pdf.worker.min.js' in cloud.pdf_requests, cloud.pdf_requests
             assert not cloud.unexpected, cloud.unexpected
             assert not errors, errors
             print('PASS adopted bytes, honest receipt, pending photo reference and active binding survive a real browser reload', flush=True)
@@ -318,6 +334,7 @@ def run(engine, cloud):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--engine', choices=('chromium', 'webkit'), required=True)
+    parser.add_argument('--drawing-format', choices=('pdf', 'jpeg'), default='pdf')
     parser.add_argument('--built-root', type=Path, default=ROOT)
     parser.add_argument('--executable-path', type=Path)
     args = parser.parse_args()
@@ -333,7 +350,7 @@ def main():
     cloud.executable_path = str(args.executable_path.resolve()) if args.executable_path else None
     try:
         with sync_playwright() as playwright:
-            run(getattr(playwright, args.engine), cloud)
+            run(getattr(playwright, args.engine), cloud, args.drawing_format)
     finally:
         backend.close()
         server.shutdown()

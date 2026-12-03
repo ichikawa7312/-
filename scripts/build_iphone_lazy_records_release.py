@@ -122,8 +122,9 @@ lazy=r'''  // iOS WebKit keeps every IndexedDB cursor value in this JS process. 
 '''
 change('sentlog/record-store.js','  async function readAll(){',lazy+'  async function readAll(){\n    if(lazyRecordStartup)return readColdStartup();')
 change('sentlog/record-store.js',"    rejectOldRemote(entries,options);", "    for(const [key]of entries)if(coldRecordKeys.has(key))throw recordNotLoaded(key);\n    rejectOldRemote(entries,options);")
-change('sentlog/record-store.js',"    async applyProjection({scope:inputScope,localProjectId,writes,expectedRecords,metadataRecords={},validate}={}){\n      assertReady();",
-       "    async applyProjection({scope:inputScope,localProjectId,writes,expectedRecords,metadataRecords={},validate}={}){\n      assertReady();\n      if(lazyRecordStartup&&writes?.some(([key])=>coldRecordKeys.has(key)))throw recordNotLoaded('同期対象の図面');")
+projection_entries='      const scope=checkedScope(inputScope),updates=[...new Map(writes)],expected=[...expectedRecords];'
+change('sentlog/record-store.js',projection_entries,projection_entries+
+       "\n      if(lazyRecordStartup&&updates.some(([key])=>coldRecordKeys.has(key)))throw recordNotLoaded('同期対象の図面');")
 change('sentlog/record-store.js',"    getItem:k=>{assertReady();return memory.get(k)??null;},",
        "    getItem:k=>{assertReady();if(coldRecordKeys.has(k))throw recordNotLoaded(k);return memory.get(k)??null;},")
 change('sentlog/record-store.js',"    setItem:(k,v,options)=>batch([[k,String(v)]],options),removeItem:(k,options)=>batch([[k,null]],options),keys:()=>[...memory.keys()],",
