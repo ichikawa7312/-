@@ -42,12 +42,21 @@ REVOKE ALL ON FUNCTION sentlog_delta_private.capabilities(uuid,uuid) FROM PUBLIC
 GRANT EXECUTE ON FUNCTION sentlog_delta_private.capabilities(uuid,uuid) TO authenticated;
 
 CREATE OR REPLACE FUNCTION sentlog_delta_private.inspect_project(p_project_id uuid,p_device_id uuid)
-RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=''
 AS $fn$
 DECLARE u uuid; h sentlog_delta_private.heads%ROWTYPE; b sentlog_delta_private.baselines%ROWTYPE;
   checking boolean; can_activate boolean; receipt jsonb:=NULL;current_revision bigint;
 BEGIN
-  u:=sentlog_delta_private.read_authorize(p_project_id,p_device_id);
+  -- Inspection only reports committed state. All reads, including permission
+  -- checks, share the calling statement's snapshot. A checkpoint writer may
+  -- therefore hold the project row without blocking this device's polling.
+  u:=auth.uid();
+  IF u IS NULL THEN RAISE EXCEPTION 'DELTA_LOGIN_REQUIRED' USING ERRCODE='28000'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.sentlog_projects
+    WHERE id=p_project_id AND owner_id=u AND status IN ('active','archived')) THEN
+    RAISE EXCEPTION 'DELTA_PROJECT_FORBIDDEN' USING ERRCODE='42501'; END IF;
+  IF NOT EXISTS(SELECT 1 FROM public.sentlog_devices WHERE id=p_device_id AND owner_id=u AND active) THEN
+    RAISE EXCEPTION 'DELTA_DEVICE_FORBIDDEN' USING ERRCODE='42501'; END IF;
   SELECT revision INTO current_revision FROM public.sentlog_project_snapshots WHERE project_id=p_project_id AND owner_id=u;
   SELECT * INTO h FROM sentlog_delta_private.heads WHERE project_id=p_project_id AND owner_id=u;
   SELECT EXISTS(SELECT 1 FROM sentlog_archive_private.jobs WHERE project_id=p_project_id AND state='checking' AND expires_at>pg_catalog.now()) INTO checking;
