@@ -3,12 +3,11 @@
  */
 (function(root){
   'use strict';
-  const req=n=>typeof module==='object'&&module.exports?require('./'+n+'.js'):null;
-  const L=root.SentlogDeltaLegacySource||req('delta-sync-legacy-source');
-  const M=root.SentlogDeltaMigration||req('delta-sync-migration');
-  const B=root.SentlogDeltaBootstrap||req('delta-sync-bootstrap');
-  const D=root.SentlogDeltaSyncCore||req('delta-sync-core');
-  const META=root.SentlogDeltaMetadata||req('delta-sync-metadata');
+  const L=root.SentlogDeltaLegacySource||(typeof module==='object'&&module.exports?require('./delta-sync-legacy-source.js'):null);
+  const M=root.SentlogDeltaMigration||(typeof module==='object'&&module.exports?require('./delta-sync-migration.js'):null);
+  const B=root.SentlogDeltaBootstrap||(typeof module==='object'&&module.exports?require('./delta-sync-bootstrap.js'):null);
+  const D=root.SentlogDeltaSyncCore||(typeof module==='object'&&module.exports?require('./delta-sync-core.js'):null);
+  const META=root.SentlogDeltaMetadata||(typeof module==='object'&&module.exports?require('./delta-sync-metadata.js'):null);
   const SCOPE=['ownerId','projectId','deviceId'];
   const same=(a,b)=>a&&b&&SCOPE.every(k=>a[k]===b[k]);
   const fail=(code,message)=>Object.assign(Error(message),{code});

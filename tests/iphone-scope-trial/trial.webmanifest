@@ -1,0 +1,10 @@
+{
+  "id": "/index.html",
+  "name": "セントログ 復旧試験（合成データ専用）",
+  "short_name": "復旧試験",
+  "start_url": "/index.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#17324d"
+}

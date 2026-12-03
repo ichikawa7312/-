@@ -160,9 +160,15 @@ change('sentlog/delta-sync-app-journal.js',
        "        const template=observedSnapshot();")
 
 cloud='sentlog/cloud-sync.js'
-change(cloud,"    try{\n      if(lp&&", "    try{\n      if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n      if(lp&&")
-change(cloud,"      try{\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);",
-       "      try{\n        if(window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);")
+# Keep legacy/delta project hydration lazy, after the existing early journal
+# scope guard in collaborationMetadataRound. The delta normalization
+# anchor is stable with or without the optional protection release.
+change(cloud,
+    "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}",
+    "      if(lp&&window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n"
+    "      if(lp&&!(window.SentlogRecords.deltaJournal.bindingStateFor?window.SentlogRecords.deltaJournal.bindingStateFor(id):window.SentlogRecords.deltaJournal.bindingFor(id))){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}")
+change(cloud,"      try{\n        restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:metadata.deviceId,project:id,phase:'files'});\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);",
+       "      try{\n        restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:metadata.deviceId,project:id,phase:'files'});\n        if(window.SentlogRecords.lazyStartup){await window.SentlogRecords.ensureProjectLoaded(id);context.assertCurrent();}\n        context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);")
 for name in ['record-store','delta-sync-app-runtime','delta-sync-app-journal','cloud-sync','startup-storage-maintenance']:
     path='sentlog/'+name+'.js';pending[path]='// '+MARKER+'\n'+source(path)
 

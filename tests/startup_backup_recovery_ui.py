@@ -334,13 +334,31 @@ def run_case(browser_type, base, port, scenario, cleanup_errors):
                     page.evaluate('mode=>{window.__startupRecoveryTest.fault=mode}', scenario)
                 if scenario == 'cancel-hash':
                     page.evaluate(r"""()=>{
-                      const native=Blob.prototype.arrayBuffer;window.__heldRead=false;
-                      Blob.prototype.arrayBuffer=function(){
-                        if(!window.__heldRead){window.__heldRead=true;const value=this;
-                          return new Promise((resolve,reject)=>{window.__releaseRead=()=>native.call(value).then(resolve,reject);});}
-                        return native.apply(this,arguments);
+                      // Hold the actual native FileReader completion, not the
+                      // obsolete Blob.arrayBuffer path. The original callback is
+                      // deliberately delivered late to test cancellation safety.
+                      const native=FileReader.prototype.readAsArrayBuffer;
+                      window.__heldRead=false;let intercepted=false;
+                      FileReader.prototype.readAsArrayBuffer=function(blob){
+                        if(!intercepted){
+                          intercepted=true;
+                          const reader=this,deliver=reader.onload;
+                          if(typeof deliver!=='function')throw Error('Missing native hash read callback');
+                          reader.onload=function(event){
+                            if(!(reader.result instanceof ArrayBuffer)||reader.result.byteLength!==blob.size)
+                              throw Error('Native hash read did not return the expected bytes');
+                            window.__releaseRead=()=>deliver.call(reader,event);
+                            window.__heldRead=true;
+                          };
+                        }
+                        return native.call(this,blob);
                       };
-                      window.__restoreBlobRead=()=>{Blob.prototype.arrayBuffer=native;window.__releaseRead?.();};
+                      window.__restoreBlobRead=()=>{
+                        FileReader.prototype.readAsArrayBuffer=native;
+                        if(!window.__heldRead||typeof window.__releaseRead!=='function')
+                          throw Error('Native hash completion was not held');
+                        window.__releaseRead();
+                      };
                     }""")
                     result['button'] = restore_click(page, wait=False)
                     wait_readonly(page, 'window.__heldRead===true', timeout=15_000)

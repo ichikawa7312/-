@@ -5,6 +5,7 @@
 (function(root){
   'use strict';
   const CORE=root.SentlogDeltaSyncCore||(typeof module==='object'&&module.exports?require('./delta-sync-core.js'):null);
+  const COLLAB=root.SentlogRecordCollaboration||(typeof module==='object'&&module.exports?require('./record-collaboration.js'):null);
   const SCOPE=['ownerId','projectId','deviceId'];
   const uuid=x=>typeof x==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
   const id=x=>typeof x==='string'&&x.length>0&&x.length<=512;
@@ -18,7 +19,7 @@
   function normalize(error,status=0){
     if(error?.deltaTransport)return error;
     const sql=String(error?.code||''),http=Number(status||error?.status||error?.statusCode)||0;
-    const application=String(error?.message||'').match(/\bDELTA_[A-Z0-9_]+\b/)?.[0];
+    const application=String(error?.message||'').match(/\b(?:DELTA|RECOVERY)_[A-Z0-9_]+\b/)?.[0];
     let code=application||sql||'DELTA_NETWORK',s=http;
     if(['PGRST202','PGRST205','42883','42P01'].includes(sql)){code='DELTA_UPGRADE_REQUIRED';s=409;}
     else if(['28000','PGRST301','PGRST302'].includes(sql)||http===401){code=application||'DELTA_LOGIN_REQUIRED';s=401;}
@@ -34,6 +35,72 @@
       staleCheckpoint?'最新の更新を受信して、PC保管用の記録を再確認します':
       retryable?'通信が完了していません。未送信の内容は端末に残しています':'同期先の応答を確認できません。内容を保持して停止しました';
     const result=problem(code,message,s,retryable);if(sql)result.sqlState=sql;if(http)result.httpStatus=http;return result;
+  }
+
+  const canonical=value=>JSON.stringify(COLLAB.canonical(value));
+  const utf8=value=>new TextEncoder().encode(value);
+  const exactKeys=(value,names)=>object(value)&&Object.keys(value).length===names.length&&
+    names.every(name=>Object.prototype.hasOwnProperty.call(value,name));
+  // Capture before any async work. In particular, JSON serialization must not
+  // silently discard a Blob, undefined property, or invalid atomic member.
+  function captureRecoveryRequest(input,inputScope){
+    insist(CORE&&COLLAB&&SCOPE.every(key=>uuid(inputScope?.[key])),
+      'DELTA_RECOVERY_REQUEST','復旧先の利用者・案件・端末を確認できません');
+    const scope=Object.fromEntries(SCOPE.map(key=>[key,inputScope[key]]));
+    insist(exactKeys(input,['pid','old_did','new_did','bid','pinned_head','batch_key','plan_units'])&&
+      input.pid===scope.projectId&&input.new_did===scope.deviceId&&uuid(input.old_did)&&
+      input.old_did!==scope.deviceId&&uuid(input.bid)&&count(input.pinned_head)&&
+      typeof input.batch_key==='string'&&/^recovery-batch-v1:[a-f0-9]{64}$/.test(input.batch_key)&&
+      Array.isArray(input.plan_units)&&input.plan_units.length>0&&input.plan_units.length<=64,
+      'DELTA_RECOVERY_REQUEST','保持した復旧要求の所属・形式が一致しません');
+    const events=new Set(),groups=new Set();let expectedEnd=input.pinned_head;
+    for(const pair of input.plan_units){
+      insist(exactKeys(pair,['source','target']),'DELTA_RECOVERY_REQUEST','復旧する変更の組が不正です');
+      CORE.validateOutboxEntry(pair.source);CORE.validateOutboxEntry(pair.target);
+      const grouped=pair.source.kind==='atomic-group';
+      insist(grouped===(pair.target.kind==='atomic-group')&&pair.source.projectId===scope.projectId&&
+        pair.source.deviceId===input.old_did&&pair.target.projectId===scope.projectId&&
+        pair.target.deviceId===scope.deviceId&&CORE.eventsOf(pair.source).length<=500&&
+        CORE.eventsOf(pair.source).length===CORE.eventsOf(pair.target).length&&
+        utf8(canonical(pair.source)).byteLength<=2*1024*1024&&
+        utf8(canonical(pair.target)).byteLength<=2*1024*1024,
+        'DELTA_RECOVERY_REQUEST','復旧する変更の所属・一括操作の範囲が一致しません');
+      for(const unit of [pair.source,pair.target]){
+        for(const event of CORE.eventsOf(unit)){
+          insist(!events.has(event.eventId),'DELTA_RECOVERY_REQUEST','復旧する変更IDが重複しています');events.add(event.eventId);
+        }
+        if(grouped){insist(!groups.has(unit.groupId),'DELTA_RECOVERY_REQUEST','復旧する一括操作IDが重複しています');groups.add(unit.groupId);}
+      }
+      expectedEnd+=CORE.eventsOf(pair.target).length;
+    }
+    insist(count(expectedEnd)&&utf8(canonical(input.plan_units)).byteLength<=4*1024*1024,
+      'DELTA_RECOVERY_REQUEST','一回の復旧要求の範囲を超えています');
+    return {request:copy(input),scope,expectedEnd};
+  }
+  async function validateCapturedRecovery(captured,{signal,check=()=>{}}={}){
+    const {request:r,scope,expectedEnd}=captured,old={...scope,deviceId:r.old_did};
+    const guard=()=>{if(signal?.aborted)throw problem('DELTA_ABORTED','復旧通信を中止しました。元データは保持しています');check();};
+    guard();insist(typeof root.crypto?.subtle?.digest==='function','DELTA_RECOVERY_UNSUPPORTED','復旧要求の照合機能を利用できません');
+    const hash=async value=>{guard();const data=await root.crypto.subtle.digest('SHA-256',utf8(canonical(value)));guard();
+      return [...new Uint8Array(data)].map(byte=>byte.toString(16).padStart(2,'0')).join('');};
+    for(const {source,target} of r.plan_units){
+      const seed=await hash(['sentlog-recovery-draft-v1',old,scope,r.bid,source]);
+      const expectedEvents=[];
+      for(const [index,event] of CORE.eventsOf(source).entries())expectedEvents.push({...event,
+        deviceId:scope.deviceId,eventId:'recovery-v1:'+await hash([seed,'event',index])});
+      const expected=source.kind==='atomic-group'?{...source,deviceId:scope.deviceId,
+        groupId:'recovery-v1:'+await hash([seed,'group']),events:expectedEvents}:expectedEvents[0];
+      insist(canonical(expected)===canonical(target),'DELTA_RECOVERY_REQUEST','復旧先の変更に元の履歴と異なる内容があります');
+    }
+    insist(r.batch_key==='recovery-batch-v1:'+await hash(['sentlog-recovery-batch-v1',old,scope,r.bid,r.plan_units]),
+      'DELTA_RECOVERY_REQUEST','保持した復旧要求の識別情報が一致しません');
+    const requestSha256=await hash(r);guard();return {request:r,requestSha256,expectedEnd};
+  }
+  // Pure validation for the durable recovery journal, before occupying a slot.
+  // It neither authenticates nor sends, acknowledges, or modifies source data.
+  function validateRecoveryRequest(input,scope,options){
+    try{return validateCapturedRecovery(captureRecoveryRequest(input,scope),options);}
+    catch(error){return Promise.reject(error);}
   }
 
   // One SDK channel per client/account. Closing one project's transport must
@@ -146,7 +213,7 @@
       'DELTA_TRANSPORT_CONFIG','通信の待機時間が不正です');
     let closed=false,generation=0,observed=null,verified=null,serverCapabilities=null,live=null,liveToken=null,realtimeConnected=false,
       wakeTimer=null,connecting=false,failures=0;
-    const listeners=new Set(),pending=new Set();
+    const listeners=new Set(),pending=new Set(),recoveryRequests=new Map();
     const emit=value=>{if(!closed)try{onStatus({...value,scope:copy(scope)});}catch{}};
     const notice=value=>{if(!closed)for(const fn of [...listeners])try{fn({...value,projectId:scope.projectId});}catch{}};
     const scopeOkay=()=>{try{return sameScope(scope,currentScope());}catch{return false;}};
@@ -214,6 +281,63 @@
       // Its server budget is 30 s; leave time for auth and response delivery.
       // Ordinary edits, reads and checkpoints keep their existing deadline.
       },options,name==='sentlog_delta_activate_baseline_v1'?activationTimeoutMs:requestTimeoutMs);
+    }
+    function recoveryRpc(input,options,lookup){
+      let captured;try{captured=captureRecoveryRequest(input,scope);}catch(error){return Promise.reject(error);}
+      return request(async(signal,ticket)=>{
+        const auth=await authenticate(signal,ticket);fresh(auth);ticket.phase='recovery-prepare';
+        const prepared=await validateCapturedRecovery(captured,{signal,check:()=>fresh(auth)});
+        const r=prepared.request,prior=recoveryRequests.get(r.batch_key);
+        insist(prior===undefined||prior===prepared.requestSha256,'DELTA_RECOVERY_REQUEST_CHANGED',
+          '同じ確認番号の復旧要求が変わりました。元の要求を保持して停止します');
+        recoveryRequests.set(r.batch_key,prepared.requestSha256);
+        const args={...base(),p_old_device_id:r.old_did,p_baseline_id:r.bid,
+          p_pinned_head:r.pinned_head,p_batch_key:r.batch_key,p_plan_units:copy(r.plan_units)};
+        fresh(auth);if(signal.aborted)throw problem('DELTA_ABORTED','復旧通信を中止しました');
+        requireNetwork();ticket.phase='rpc';
+        const reply=await provider.rpc(lookup?'sentlog_delta_recover_receipt_v1':'sentlog_delta_recover_batch_v1',
+          args,{accessToken:auth.token,signal});fresh(auth);
+        if(signal.aborted)throw problem('DELTA_ABORTED','復旧通信を中止しました');
+        if(reply?.error)throw normalize(reply.error,reply.status);
+        insist(object(reply)&&Object.prototype.hasOwnProperty.call(reply,'data'),'DELTA_SERVER','復旧先の応答を確認できません');
+        const value=copy(reply.data);
+        if(lookup&&value?.status==='unknown'){
+          insist(exactKeys(value,['status']),'DELTA_NOT_DURABLE','復旧の受領情報を確認できません');return value;
+        }
+        if(lookup&&value?.status==='not-accepted'){
+          insist(exactKeys(value,['status','reason','batchKey','pinnedHead','head'])&&
+            value.reason==='stale-head'&&value.batchKey===r.batch_key&&value.pinnedHead===r.pinned_head&&
+            count(value.head)&&value.head>r.pinned_head,'DELTA_NOT_DURABLE','復旧が未受領であることを確認できません');
+          // A locked server observation proves this exact pinned head can no
+          // longer commit. Retain the durable old attempt in the session, but
+          // permit a separately frozen request at a newer head. Unknown never
+          // releases this pin.
+          if(recoveryRequests.get(r.batch_key)===prepared.requestSha256)recoveryRequests.delete(r.batch_key);
+          return value;
+        }
+        insist(exactKeys(value,['status','ack'])&&
+          (lookup?value.status==='exact-retry':['committed','exact-retry'].includes(value.status))&&
+          exactKeys(value.ack,['startSeq','endSeq','receipts'])&&value.ack.startSeq===r.pinned_head+1&&
+          value.ack.endSeq===prepared.expectedEnd&&Array.isArray(value.ack.receipts)&&
+          value.ack.receipts.length===r.plan_units.length,'DELTA_NOT_DURABLE','復旧全体の受領範囲が一致しません');
+        let sequence=r.pinned_head+1;
+        for(let index=0;index<r.plan_units.length;index++){
+          const target=r.plan_units[index].target,ack=value.ack.receipts[index],grouped=target.kind==='atomic-group';
+          insist(object(ack)&&ack.duplicate===false&&ack.projectId===scope.projectId&&ack.deviceId===scope.deviceId,
+            'DELTA_NOT_DURABLE','復旧先の案件・端末の受領情報が一致しません');
+          if(grouped){
+            insist(ack.schema===1&&ack.groupId===target.groupId&&ack.startSeq===sequence&&
+              ack.endSeq===sequence+target.events.length-1&&Array.isArray(ack.events)&&
+              ack.events.length===target.events.length&&ack.events.every((entry,i)=>object(entry)&&entry.seq===sequence+i&&
+                ['projectId','eventId','deviceId','drawingId','recordId'].every(key=>entry[key]===target.events[i][key])),
+              'DELTA_NOT_DURABLE','復旧する一括操作の受領情報が一致しません');sequence=ack.endSeq+1;
+          }else{
+            insist(ack.seq===sequence&&['projectId','eventId','deviceId','drawingId','recordId'].every(key=>ack[key]===target[key]),
+              'DELTA_NOT_DURABLE','復旧する変更の受領情報が一致しません');sequence++;
+          }
+        }
+        return value;
+      },options);
     }
     function connect(){
       if(closed||connecting||!listeners.size||!scopeOkay()||!network())return;
@@ -283,6 +407,11 @@
     return {
       getScope:()=>copy(scope),
       getCapabilities,
+      // These methods use the authenticated current registration exclusively.
+      // A receipt alone is not local ACK authority: the session must also read
+      // back the exact immutable history and retain every original source row.
+      recoverBatch:(request,options)=>recoveryRpc(request,options,false),
+      lookupRecoveryReceipt:(request,options)=>recoveryRpc(request,options,true),
       inspect(options){
         return rpc('sentlog_delta_inspect_v1',base(),r=>{
           insist(object(r)&&r.schema===1&&SCOPE.every(k=>r[k]===scope[k])&&typeof r.enabled==='boolean'&&
@@ -401,6 +530,6 @@
       }
     };
   }
-  const api={version:1,createTransport,createRestProvider,createSupabaseProvider};
+  const api={version:1,createTransport,createRestProvider,createSupabaseProvider,validateRecoveryRequest};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogDeltaTransport=api;
 })(typeof window!=='undefined'?window:globalThis);

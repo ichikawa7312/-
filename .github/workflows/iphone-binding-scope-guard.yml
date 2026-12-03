@@ -1,0 +1,35 @@
+name: iPhone preserved binding scope regression
+on:
+  pull_request:
+    paths:
+      - 'sentlog/collaboration-sync-runtime.txt'
+      - 'tests/iphone_binding_scope_guard.test.cjs'
+      - 'tests/iphone_sync_restart_guard.test.cjs'
+      - 'tests/iphone_bound_project_scope_resume.test.cjs'
+      - 'tools/iphone-scope-recovery-plan.cjs'
+      - 'tests/iphone_scope_recovery_plan.test.cjs'
+      - 'sentlog/delta-sync-app-runtime.js'
+      - 'sentlog/delta-sync-cloud-runtime.txt'
+      - 'scripts/build_device_scope_diagnostics_release.py'
+      - 'tests/device_scope_diagnostics.test.cjs'
+      - '.github/workflows/iphone-binding-scope-guard.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify production source parses
+        run: node --check tests/iphone_binding_scope_guard.test.cjs
+      - name: Verify old and new device scopes never overwrite one another
+        run: |
+          node tests/iphone_binding_scope_guard.test.cjs
+          node tests/iphone_bound_project_scope_resume.test.cjs
+          node tests/iphone_scope_recovery_plan.test.cjs
+          node tests/iphone_sync_restart_guard.test.cjs
