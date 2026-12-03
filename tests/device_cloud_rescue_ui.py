@@ -150,6 +150,18 @@ def run(engine):
             # Simulate the PWA closing and the user returning to the same storage.
             mobile.reload()
             server.interrupt = False
+            # A same-size corrupt block from a previous attempt must never
+            # be credited merely because the listing contains its hash name.
+            first_original = server.files[first]
+            server.files[first] = bytes([first_original[0] ^ 1]) + first_original[1:]
+            mobile.locator('#send').click()
+            assert '以前のクラウド退避データが端末と一致しません' in idle(mobile)
+            assert not any('/ready/' in k for k in server.files)
+            assert server.files[first] != first_original
+            assert server.uploads.count(first) == 1
+            assert before == mobile.evaluate(READONLY)
+            # Restore only the deliberately corrupted synthetic fixture.
+            server.files[first] = first_original
             mobile.locator('#send').click()
             assert 'クラウド退避が完了' in idle(mobile), mobile.locator('#status').text_content()
             assert server.uploads.count(first) == 1

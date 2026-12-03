@@ -106,12 +106,20 @@ async function catalog(store){
 }
 async function send(store,run,signal,progress){
  const dir=runDir(run.id),known=new Map((await store.list(dir+'parts')).map(x=>[x.name,x.metadata?.size]));
- const entries=[];let block=new Uint8Array(BLOCK),used=0,total=0,credited=0,current='',first='',last='';
+ const entries=[],checked=new Set();let block=new Uint8Array(BLOCK),used=0,total=0,credited=0,current='',first='',last='';
  async function flush(){
   if(!used)return;
   const bytes=block.subarray(0,used),hash=await digest(bytes),name=hash+'.bin';
-  if(Number(known.get(name))===used){credited+=used;}
-  else{await store.put(dir+'parts/'+name,bytes);known.set(name,used);}
+  if(Number(known.get(name))===used){
+   // A listed size is not an integrity check. Before reusing a block from a
+   // previous attempt, read it back once and verify its content address.
+   if(!checked.has(name)){
+    const existing=await store.get(dir+'parts/'+name);
+    ensure(existing.length===used&&await digest(existing)===hash,'以前のクラウド退避データが端末と一致しません。上書きせず中断しました。元データは保持されています。');
+   }
+   credited+=used;
+  }else{await store.put(dir+'parts/'+name,bytes);known.set(name,used);}
+  checked.add(name);
   entries.push({hash,size:used,first,last});
   total+=used;used=0;first='';last='';
   progress('クラウド退避 '+mib(total)+' MiB（送信済みの再利用 '+mib(credited)+' MiB）');
