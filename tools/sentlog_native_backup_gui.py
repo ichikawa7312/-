@@ -11,7 +11,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
-from sentlog_native_backup_receiver import Receiver, ZipDestination, decode_code, encode_code, MAX_CODE, failure_code
+from sentlog_native_backup_receiver import Receiver, ZipDestination, decode_code, encode_code, MAX_CODE, failure_code, ReceiveFailure
 
 FAILURE_TEXT = {
     'destination-full': '保存先の空き容量または割当容量が不足しています',
@@ -38,7 +38,7 @@ async def session(path, offer, emit, cancel):
         answer = await receiver.answer(offer)
         if cancel.is_set():
             receiver.fail('Cancelled by PC operator')
-            raise RuntimeError('Cancelled')
+            raise ReceiveFailure('cancelled','Cancelled')
         emit('answer', encode_code(answer))
         report = await receiver.receive(
             progress=lambda state, pos: emit('progress', (state, pos)),

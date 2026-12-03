@@ -47,6 +47,7 @@ class GuiSessionTest(unittest.IsolatedAsyncioTestCase):
             (OSError(errno.ENOSPC,'secret path must not be shown'),'destination-full'),
             (OSError(errno.EFBIG,'secret path must not be shown'),'destination-file-limit'),
             (ReceiveFailure('pairing-timeout','secret network must not be shown'),'pairing-timeout'),
+            (TimeoutError('secret network must not be shown'),'TimeoutError'),
         ):
             with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
                 path=Path(tmp)/'new.zip'

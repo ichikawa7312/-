@@ -33,6 +33,8 @@ class ReceiveFailure(RuntimeError):
 
 def failure_code(exc):
     if isinstance(exc,ReceiveFailure):return exc.code
+    # TimeoutError is also an OSError; classify pairing timeout first.
+    if isinstance(exc,TimeoutError) and exc.errno is None:return 'TimeoutError'
     if isinstance(exc,OSError):
         # Windows errors can retain winerror even when errno is generic.
         if exc.errno in (errno.ENOSPC,getattr(errno,'EDQUOT',-1)) or getattr(exc,'winerror',None) in (39,112):
