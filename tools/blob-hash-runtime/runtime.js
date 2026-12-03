@@ -164,7 +164,7 @@ export function digest(blob, options = {}) {
         signal?.removeEventListener('abort', abort);
         globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange, true);
         globalThis.removeEventListener?.('beforeunload', onBeforeUnload, true);
-        globalThis.removeEventListener?.('pagehide', onPageHide);
+        globalThis.removeEventListener?.('pagehide', onPageHide, true);
         release();
       }
     });

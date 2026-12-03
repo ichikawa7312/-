@@ -190,5 +190,37 @@ let passed=0;async function test(name,run){await run();passed++;console.log('PAS
     await (await waitRead(2)).complete();assert.equal(await fresh,native('fresh bytes'));
     assert.equal(docEvents.get('visibilitychange').size,0);
   });
+  await test('completed, failed and cancelled digests release capture-phase lifecycle listeners',async()=>{
+    const events=new Map(),docEvents=new Map();
+    const capture=options=>typeof options==='boolean'?options:options?.capture===true;
+    const key=(name,options)=>name+':'+capture(options);
+    const add=(map,name,fn,options)=>{const k=key(name,options);if(!map.has(k))map.set(k,new Set());map.get(k).add(fn);};
+    const remove=(map,name,fn,options)=>map.get(key(name,options))?.delete(fn);
+    const document={visibilityState:'visible',addEventListener(name,fn,options){add(docEvents,name,fn,options);},
+      removeEventListener(name,fn,options){remove(docEvents,name,fn,options);}};
+    const context=vm.createContext({window:{},document,console,Blob,crypto:webcrypto,setTimeout,clearTimeout,
+      addEventListener(name,fn,options){add(events,name,fn,options);},
+      removeEventListener(name,fn,options){remove(events,name,fn,options);}});
+    vm.runInContext(fs.readFileSync(modulePath,'utf8'),context);
+    const hash=context.window.SentlogBlobSha256;
+    const clean=()=>{
+      assert.equal(events.get('pagehide:true')?.size,1,'only the document-wide pagehide fence may remain');
+      assert.equal(events.get('beforeunload:true')?.size,1,'only the document-wide navigation fence may remain');
+      assert.equal(events.get('pageshow:true')?.size,1);
+      assert.equal(docEvents.get('visibilitychange:true')?.size,0);
+    };
+    for(let i=0;i<32;i++){
+      const bytes='offline photo '+i;
+      assert.equal(await hash.digest(new Blob([bytes])),native(bytes));clean();
+    }
+    const broken={size:1,slice(){throw Error('unexpected slice');},async arrayBuffer(){throw Error('synthetic read error');}};
+    await assert.rejects(hash.digest(broken),/synthetic read error/);clean();
+    const entered=deferred(),finishRead=deferred(),controller=new AbortController();
+    const slow={size:1,slice(){throw Error('unexpected slice');},async arrayBuffer(){entered.resolve();await finishRead.promise;return new Uint8Array([1]).buffer;}};
+    const pending=hash.digest(slow,{signal:controller.signal});
+    await entered.promise;controller.abort();await assert.rejects(pending,e=>e.name==='AbortError');
+    finishRead.resolve();
+    assert.equal(await hash.digest(new Blob(['fresh after cancellation'])),native('fresh after cancellation'));clean();
+  });
   console.log('PASS bounded Blob SHA-256:',passed,'groups; known vectors, boundaries, 100 MiB, serial reads, cancellation, offline browser');
 })().catch(error=>{console.error(error.stack||error);process.exitCode=1;});
