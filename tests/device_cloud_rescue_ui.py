@@ -36,6 +36,8 @@ class StorageHTTP(Handler):
             return False
         assert self.headers.get('Authorization') == 'Bearer fixture'
         key = path.removeprefix('/storage/v1/object/')
+        if os.getenv('RESCUE_TRACE'):
+            print(self.command, key, flush=True)
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         server = self.server
         if key == 'list/' + BUCKET:
@@ -48,7 +50,12 @@ class StorageHTTP(Handler):
             self.reply(200, rows[args['offset']:args['offset'] + args['limit']])
         elif self.command == 'DELETE':
             assert key == BUCKET
-            for name in json.loads(body)['prefixes']:
+            paths = json.loads(body)['prefixes']
+            if server.fail_cleanup and any('/parts/' in p for p in paths):
+                server.fail_cleanup = False
+                self.reply(403, {'code': 'fixture_stop'})
+                return True
+            for name in paths:
                 assert name.startswith(OWNER + '/')
                 server.files.pop(name, None)
             self.reply(200, [])
@@ -107,15 +114,19 @@ def run(engine):
     server = ThreadingHTTPServer(('127.0.0.1', 0), StorageHTTP)
     server.origin = 'http://127.0.0.1:' + str(server.server_port)
     server.files, server.uploads, server.downloads = {}, [], []
-    server.interrupt, server.fail_get = True, None
+    server.interrupt, server.fail_get, server.fail_cleanup = True, None, False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         with sync_playwright() as pw, tempfile.TemporaryDirectory() as tmp:
             options = {'executable_path': os.environ['RESCUE_CHROMIUM']} if os.getenv('RESCUE_CHROMIUM') else {}
-            sender = getattr(pw, engine).launch(**(options if engine == 'chromium' else {}))
+            sender = getattr(pw, engine).launch_persistent_context(str(Path(tmp) / 'sender'), headless=True, **(options if engine == 'chromium' else {}))
             receiver = pw.chromium.launch(**options)
             mobile = sender.new_page()
+            if os.getenv('RESCUE_TRACE'):
+                mobile.on('console', lambda msg: print('sender console', msg.type, msg.text[:240], flush=True))
+                mobile.on('pageerror', lambda err: print('sender error', str(err)[:240], flush=True))
+                mobile.on('requestfailed', lambda req: print('sender request failed', req.url, req.failure, flush=True))
             mobile.goto(server.origin + '/sentlog/device-backup.html')
             mobile.evaluate(SEED)
             mobile.evaluate("""async () => {
@@ -194,6 +205,21 @@ def run(engine):
             pc.locator('#clean').click()
             pc.locator('#status').filter(has_text='一致しません').wait_for()
             assert ready_key in server.files
+            # Restore only this synthetic file's first byte and verify that
+            # cleanup removes the authorized archive, including its marker.
+            pc.evaluate("""async()=>{const h=await(await navigator.storage.getDirectory()).getFileHandle('result.zip');
+                const w=await h.createWritable({keepExistingData:true});await w.write(new Uint8Array([0x50]));await w.close();}""")
+            server.fail_cleanup = True
+            pc.locator('#clean').click()
+            pc.locator('#status').filter(has_text='403').wait_for()
+            assert any('/cleanup/' in k for k in server.files) and ready_key not in server.files
+            # A fresh PC page can finish a previously verified, approved cleanup.
+            pc.reload()
+            pc.locator('#list').click()
+            idle(pc)
+            pc.locator('#clean').click()
+            pc.locator('#status').filter(has_text='整理が完了').wait_for()
+            assert not server.files
             print(engine, report)
             sender.close()
             receiver.close()
@@ -203,7 +229,7 @@ def run(engine):
 
 
 def await_opfs(page):
-    return page.evaluate("""async()=>{if(!navigator.storage.getDirectory)return false;
+    return page.evaluate("""async()=>{if(!navigator.storage?.getDirectory)return false;
       const dir=await navigator.storage.getDirectory();
       try{await dir.getDirectoryHandle('sentlog-device-backup-temp-v1');return true;}catch(e){if(e.name==='NotFoundError')return false;throw e;}
     }""")

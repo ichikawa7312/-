@@ -90,10 +90,17 @@ async function ready(store,id){
  ensure(data.id===id,'退避番号が一致しません。');return data;
 }
 async function catalog(store){
- const archives=[];
+ const archives=[],removing=new Set();
+ for(const row of await store.list('cleanup')){
+  const id=row.name.replace(/\.json$/,'');
+  if(!UUID.test(id)||row.name!==id+'.json')continue;
+  const data=validateReady(JSON.parse(new TextDecoder().decode(await store.get('cleanup/'+id+'.json'))));
+  ensure(data.id===id,'整理対象が一致しません。');
+  removing.add(id);archives.push({...data,cleaning:true});
+ }
  for(const row of await store.list('ready')){
   const id=row.name.replace(/\.json$/,'');
-  if(UUID.test(id)&&row.name===id+'.json')archives.push(await ready(store,id));
+  if(!removing.has(id)&&UUID.test(id)&&row.name===id+'.json')archives.push(await ready(store,id));
  }
  return archives.sort((a,b)=>b.started.localeCompare(a.started));
 }
@@ -143,7 +150,7 @@ async function send(store,run,signal,progress){
      if(data.type==='source'){current=String(data.name||'').slice(0,180);return;}
      if(data.type==='chunk'){await append(new Uint8Array(data.buffer));channel.port1.postMessage({type:'next'});}
      else if(data.type==='end'){await flush();ensure(total===data.bytes,'送信サイズが一致しません。');channel.port1.postMessage({type:'end-ack',bytes:total});}
-     else if(data.type==='abort')fail(Error('元データの読み取りが中断されました。'));
+     // The worker reports its detailed source/read error on its main channel.
     }catch(error){fail(error);}
    };
    worker.postMessage({type:'start',relayStarted:run.started,deviceLabel:run.label,streamPort:channel.port2,
@@ -208,9 +215,12 @@ async function save(store,archive,handle,progress){
  if(start<entries.length){
   const writer=await handle.createWritable({keepExistingData:previous.size>0,mode:'exclusive'});
   let pos=previous.size,writeFailed=false;
-  try{
+  async function unchanged(){
    const check=await handle.getFile();
    ensure(check.size===previous.size&&check.lastModified===previous.lastModified,'保存先が変更されました。上書きを中止します。');
+  }
+  try{
+   await unchanged();
    await writer.seek(pos);
    for(let i=start;i<entries.length;i++){
     const part=entries[i];let data;
@@ -225,15 +235,23 @@ async function save(store,archive,handle,progress){
   }catch(error){
    // On a network interruption commit only fully verified new blocks. A
    // failing filesystem write may be partial, so discard that transaction.
-   if(pos>previous.size&&!writeFailed)await writer.close();else await writer.abort();
+   if(pos>previous.size&&!writeFailed){
+    try{await unchanged();}catch(changed){await writer.abort();throw changed;}
+    await writer.close();
+   }else await writer.abort();
    throw error;
   }
+  try{await unchanged();}catch(changed){await writer.abort();throw changed;}
   await writer.close();
  }
  return verifySaved(store,archive,handle,progress,entries);
 }
 async function clean(store,archive){
- const dir=runDir(archive.id);
+ const dir=runDir(archive.id),marker='cleanup/'+archive.id+'.json';
+ // The durable marker allows a PC to finish an explicitly authorized cleanup
+ // after a disconnect, even when part of the inventory was already removed.
+ if(!archive.cleaning)await store.put(marker,jsonBytes(archive),'application/json');
+ await store.remove([readyPath(archive.id)]);
  const paths=[];
  for(const folder of ['parts','pages']){
   const rows=await store.list(dir+folder);
@@ -242,7 +260,7 @@ async function clean(store,archive){
    paths.push(dir+folder+'/'+row.name);
   }
  }
- await store.remove(paths);await store.remove([readyPath(archive.id)]);
+ await store.remove(paths);await store.remove([marker]);
 }
 root.SentlogCloudRescue={guardSession,storage,send,catalog,ready,save,verifySaved,clean,mib};
 })(globalThis);

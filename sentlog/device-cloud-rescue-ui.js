@@ -5,11 +5,14 @@ const el=id=>document.getElementById(id);
 const pc=typeof showSaveFilePicker==='function';
 let active=null,archives=[],verified=null,listedOwner=null;
 function status(message){el('status').textContent=message;}
+function selected(){return archives.find(a=>a.id===el('archives').value);}
 function render(){
  const busy=!!active;
  el('send').disabled=busy;el('device').disabled=busy;el('list').disabled=busy;
  el('save').disabled=busy;el('archives').disabled=busy;
- el('clean').hidden=!verified;el('clean').disabled=busy;
+ el('clean').hidden=!verified&&!selected()?.cleaning;el('clean').disabled=busy;
+ el('clean').textContent=selected()?.cleaning?'中断したクラウド整理を完了':'照合済みZIPのクラウド中継分を整理';
+ el('save').hidden=!selected()||!!selected().cleaning;
  el('stop').hidden=!busy||active?.cleaning;
  el('receive').hidden=!pc;
 }
@@ -63,7 +66,7 @@ el('list').onclick=()=>operate(async(store,owner)=>{
  archives=await api.catalog(store);listedOwner=owner;
  for(const archive of archives){
   const option=document.createElement('option');option.value=archive.id;
-  option.textContent=archive.label+'　'+new Date(archive.started).toLocaleString('ja-JP')+'　'+api.mib(archive.bytes)+' MiB';
+  option.textContent=(archive.cleaning?'整理中　':'')+archive.label+'　'+new Date(archive.started).toLocaleString('ja-JP')+'　'+api.mib(archive.bytes)+' MiB';
   el('archives').append(option);
  }
  for(const id of ['choose-label','archives','save'])el(id).hidden=!archives.length;
@@ -84,6 +87,10 @@ el('save').onclick=()=>operate(async(store,owner)=>{
 });
 el('clean').onclick=()=>operate(async(store,owner)=>{
  const saved=verified;
+ if(selected()?.cleaning&&listedOwner===owner){
+  if(!confirm('以前に指示したクラウド中継分の整理を完了しますか？'))return;
+  await api.clean(store,selected());clearList();status('中断していたクラウド整理が完了しました。');return;
+ }
  if(!saved||saved.owner!==owner||saved.archive.id!==el('archives').value)throw Error('先にPCのZIPを照合してください。');
  if(!confirm('「'+saved.archive.label+'」のクラウド中継分を削除します。端末原本とPCのZIPは残ります。続けますか？'))return;
  // Recheck the file immediately before removing the cloud copy. Never
