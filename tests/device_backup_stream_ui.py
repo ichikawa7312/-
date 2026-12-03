@@ -31,7 +31,7 @@ ADDLARGE = """async () => {
  }finally{db.close();}
 }"""
 
-def run(engine):
+def run(engine, ios_direct=False):
  server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
  threading.Thread(target=server.serve_forever,daemon=True).start()
  origin=f'http://127.0.0.1:{server.server_port}'
@@ -47,9 +47,13 @@ def run(engine):
     context=browser.new_context(accept_downloads=True)
    page=context.new_page()
    page.add_init_script('window.showSaveFilePicker=undefined')
+   if ios_direct:
+    # Exercise the Apple-mobile UI branch with the actual engine; not a physical iPhone.
+    page.add_init_script("Object.defineProperty(navigator,'userAgent',{get:()=> 'iPhone Sentlog test'});")
    page.goto(origin+'/sentlog/device-backup.html')
    # Wait for isolated service worker to be installed before the first tap.
-   page.wait_for_function("""async () => {
+   if not ios_direct:
+    page.wait_for_function("""async () => {
     try{
       const r=await navigator.serviceWorker?.getRegistration('./device-backup-download/');
       return r?.active?.state==='activated';
@@ -62,8 +66,12 @@ def run(engine):
    page.evaluate(ADDLARGE)
    before=page.evaluate(READONLY)
    page.locator('#device').fill(engine+'-stream')
+   if ios_direct:
+    assert page.locator('#direct-save').is_visible()
+    # Forbid any app-created OPFS staging directory; read only before/after.
+    opfs_before=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const name of root.keys())a.push(name);return a.sort(); }""")
    with page.expect_download(timeout=110000) as download_info:
-    page.locator('#start').click()
+    page.locator('#direct-save' if ios_direct else '#start').click()
    download=download_info.value
    with tempfile.TemporaryDirectory() as temp:
     path=Path(temp)/'one-big-backup.zip'
@@ -76,6 +84,7 @@ def run(engine):
      print('DOWNLOAD INFO:',download.url,download.suggested_filename,flush=True)
      raise
     assert path.stat().st_size>24*1024*1024, path.stat().st_size
+    archive_bytes=path.stat().st_size
     summary=verify(path)
     assert summary['binaryFiles']>=4
     assert summary['valid_internal_checksums']
@@ -86,14 +95,18 @@ def run(engine):
    after=page.evaluate(READONLY)
    assert before==after,(before,after)
    assert page.locator('#download').is_hidden()
+   if ios_direct:
+    assert len(context.pages)==1, 'Direct mobile path opened another top-level page'
+    opfs_after=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const name of root.keys())a.push(name);return a.sort(); }""")
+    assert opfs_before==opfs_after,(opfs_before,opfs_after)
    context.close()
    if browser:browser.close()
    if profile:profile.cleanup()
-   return {'engine':engine,'success':True,'archiveBytes':path.stat().st_size if path.exists() else '>24MiB'}
+   return {'engine':engine,'success':True,'archiveBytes':archive_bytes,'iosDirect':ios_direct}
  finally:
   server.shutdown();server.server_close()
 
 if __name__=='__main__':
  engine=sys.argv[1] if len(sys.argv)>1 else 'chromium'
  assert engine in ('chromium','webkit')
- print(json.dumps(run(engine),ensure_ascii=False))
+ print(json.dumps(run(engine,ios_direct='--ios-direct' in sys.argv),ensure_ascii=False))
