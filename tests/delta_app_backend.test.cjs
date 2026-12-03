@@ -33,6 +33,14 @@ const meta={id:'drawing',name:'Drawing'},payload={project:{id:'edit-project',nam
  assert.equal((await ok(patch))[0].revision,2);assert.deepEqual(await ok(patch),[]);
  console.log('PASS snapshot REST adapter executes actual legacy revision CAS and triggers');
  assert.equal((await rpc('sentlog_delta_inspect_v1',args)).snapshotRevision,2);
+ const inspectAs=(ownerId,deviceId)=>send({op:'request',method:'POST',ownerId,
+   path:'/rest/v1/rpc/sentlog_delta_inspect_v1',body:{...args,p_device_id:deviceId}});
+ assert.equal((await inspectAs('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',device)).error.message,'DELTA_PROJECT_FORBIDDEN');
+ assert.equal((await inspectAs(owner,'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).error.message,'DELTA_DEVICE_FORBIDDEN');
+ await ok({op:'admin',action:'device_active',ownerId:owner,deviceId:peer,active:false});
+ assert.equal((await inspectAs(owner,peer)).error.message,'DELTA_DEVICE_FORBIDDEN');
+ await ok({op:'admin',action:'device_active',ownerId:owner,deviceId:peer,active:true});
+ assert.equal((await inspectAs(owner,peer)).data.snapshotRevision,2);
  const baseline=await rpc('sentlog_delta_prepare_baseline_v1',{...args,p_expected_revision:2});
  await rpc('sentlog_delta_import_baseline_batch_v1',{...args,p_baseline_id:baseline.baselineId,p_limit:100});
  const blocked=await send({op:'request',ownerId:owner,method:'POST',path:'/rest/v1/rpc/sentlog_delta_activate_baseline_v1',body:{...args,p_baseline_id:baseline.baselineId,p_proof:proof}});
