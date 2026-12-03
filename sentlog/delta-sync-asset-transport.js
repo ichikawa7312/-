@@ -214,7 +214,7 @@
      }
      const payload={owner_id:scope.ownerId,project_id:scope.projectId,source_device_id:scope.deviceId,
       client_key:'photo:'+item.drawingId+':'+item.photoId,kind:'photo',file_name:item.name||'photo'+MIME[mime],storage_path:storagePath,
-      mime_type:mime,byte_size:blob.size,sha256:sha,status:'uploaded',captured_at:new Date().toISOString(),
+      mime_type:mime,byte_size:blob.size,sha256:sha,status:'uploaded',captured_at:new Date(Number.isSafeInteger(item.capturedAt)&&item.capturedAt>0&&item.capturedAt<=8640000000000000?item.capturedAt:Date.now()).toISOString(),
       metadata:{local_project_key:localProjectId,drawing_id:item.drawingId,photo_id:item.photoId,photo_variant:'shared',
        ...(valid(item.drawingName)?{drawing_name:item.drawingName}:{}),...(valid(item.recordId)?{shape_id:item.recordId}:{}),...(valid(item.recordLabel)?{shape_label:item.recordLabel}:{})}};
      try{await json('/rest/v1/sentlog_assets',{method:'POST',headers:{Prefer:'return=representation'},body:payload},ctx);}

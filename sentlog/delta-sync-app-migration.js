@@ -74,9 +74,14 @@
           progress({status:'checking-missing-files'});
           const missing=await records.deltaJournal.missingCutoffFiles({scope,localProjectId,bindingId:staged.bindingId});validate();
           if(missing.length){
+            // While a mandatory PDF or unverifiable file blocks activation,
+            // do not fill both the live and protected stores with unrelated
+            // historical photos. Their immutable references remain pending.
+            const required=missing.filter(item=>!L.canDeferSharedPhoto?.(item));
+            const toRestore=required.length?required:missing;
             progress({status:'recovering-missing-files',total:missing.length});
             const recovery=await recoverMissingFiles({scope,localProjectId,bindingId:staged.bindingId,serverRevision:staged.serverRevision,
-              missing,validate,restore:async file=>{
+              missing:toRestore,validate,restore:async file=>{
                 validate();const restored=await records.deltaJournal.restoreMissingCutoffFile({...file,scope,localProjectId,
                   bindingId:staged.bindingId,validate});validate();return restored;
               }});validate();

@@ -27,6 +27,7 @@
    insist(!value.variant||value.variant==='shared','ASSET_ORIGINAL_NOT_REQUESTED','原本写真は通常の共有写真同期に含められません');
    const photo={drawingId,photoId:value.id,variant:'shared',recordId:record.id};
    if(valid(value.name))photo.name=value.name;
+   if(Number.isSafeInteger(value.createdAt)&&value.createdAt>0)photo.capturedAt=value.createdAt;
    if(valid(record.autoLabel))photo.recordLabel=record.autoLabel;
    if(own(value,'sha256')){
     insist(typeof value.sha256==='string'&&/^[0-9a-f]{64}$/i.test(value.sha256),'ASSET_PHOTO_METADATA','写真の照合情報を確認できません');
@@ -95,7 +96,7 @@
   const verifiedRefs=new Map();
   if(mobile)try{const saved=Number(root.localStorage?.getItem(batchCursorKey));
     if(Number.isSafeInteger(saved)&&saved>=0)batchCursor=saved;}catch{}
-  let closed=false,pump=null,active=null;
+  let closed=false,pump=null,pumpToken=null,active=null;
   function alive(){
    insist(!closed,'ASSET_CLOSED','共有写真の同期を終了しました');
    insist(sameScope(scope,currentScope()),'ASSET_SCOPE','写真同期中に利用者・案件・端末が変わりました');
@@ -104,7 +105,7 @@
   const unsubscribe=subscribeAuth(()=>cancel('ASSET_AUTH_CHANGED'));
   const globalFailure=e=>['ASSET_CLOSED','ASSET_SCOPE','ASSET_AUTH_CHANGED','ASSET_SNAPSHOT_CHANGED','ASSET_ABORTED',
    'ASSET_LOGIN_REQUIRED','ASSET_PROJECT_FORBIDDEN','ASSET_DEVICE_FORBIDDEN','ASSET_FORBIDDEN','REAUTH_REQUIRED','AUTH_RETRY_LATER','SESSION_CHANGED'].includes(e?.code);
-  async function run(snapshot,snapshotToken,signal){
+  async function run(allDescriptors,snapshotToken,signal){
    alive();const ctx={snapshotToken,controller:new AbortController(),queue:null,reason:null,generation:authGeneration()};active=ctx;
    const external=()=>cancel('ASSET_ABORTED');signal?.addEventListener('abort',external,{once:true});
    function checkFile(item){
@@ -125,7 +126,7 @@
    // Other files are checked before their own work and their final readback.
    function checkAll(){check(null);for(const item of descriptors)checkFile(item);}
    const options={signal:ctx.controller.signal,validate:check};
-   const issues=[],refs=[];let descriptors=[],allDescriptors=[],currentItem=null,originalRecoveries=0;
+   const issues=[],refs=[];let descriptors=[],currentItem=null,originalRecoveries=0;
    let batchStart=0;
    function issue(item,e){issues.push({drawingId:item?.drawingId||null,photoId:item?.photoId||null,
     code:typeof e?.code==='string'?e.code:e?.name==='QuotaExceededError'?'ASSET_QUOTA':'ASSET_LOCAL_FAILURE',
@@ -168,7 +169,7 @@
     }};
    try{
     ctx.queue=A.createQueue({scope,store,transport:linked,currentScope,assertCurrent:check,timeoutMs,maxBytes,allowOriginals:false,allowArchivedRestore});
-    check();allDescriptors=collectPhotos(snapshot);
+    check();
     const total=allDescriptors.length;
     batchStart=total?batchCursor%total:0;
     descriptors=Number.isFinite(photoBatchLimit)&&total>photoBatchLimit?
@@ -317,15 +318,28 @@
   }
   return {
    getScope:()=>copy(scope),
-   sync({snapshot,snapshotToken,signal}={}){
+   sync({snapshot,snapshotToken,signal,finishPages=false}={}){
     alive();insist(sameScope(snapshot?.scope,scope),'ASSET_SCOPE','写真と記録の対象案件・端末が一致しません');
     insist(signal===undefined||typeof signal?.addEventListener==='function'&&typeof signal?.removeEventListener==='function'&&typeof signal.aborted==='boolean',
      'ASSET_RUNTIME_CONFIG','写真同期の中断通知を確認できません');
     if(pump){
-     if(active?.snapshotToken===snapshotToken)return pump;
+     if(pumpToken===snapshotToken)return pump;
      cancel('ASSET_SNAPSHOT_CHANGED');return Promise.reject(error('ASSET_SNAPSHOT_CHANGED','記録が更新されました。前の写真処理が終わってから再確認します'));
     }
-    const captured=copy(snapshot);pump=run(captured,snapshotToken,signal).finally(()=>{pump=null;});return pump;
+    // Keep only immutable photo descriptors between pages. The coordinator
+    // owns the record snapshot and fences any edit or account change.
+    const captured=copy(snapshot);pumpToken=snapshotToken;
+    pump=(async()=>{
+     const descriptors=collectPhotos(captured);
+     const pages=finishPages&&mobile?Math.max(1,Math.ceil(descriptors.length/photoBatchLimit)):1;
+     let result;
+     for(let index=0;index<pages;index++){
+      if(index)await new Promise(resolve=>setTimeout(resolve,0));
+      result=await run(descriptors,snapshotToken,signal);
+      if(result.complete||result.issues.length||root.document?.hidden||root.navigator?.onLine===false)break;
+     }
+     return result;
+    })().finally(()=>{pump=null;pumpToken=null;});return pump;
    },
    close(){if(closed)return;closed=true;cancel('ASSET_CLOSED');if(typeof unsubscribe==='function')unsubscribe();}
   };
