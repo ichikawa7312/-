@@ -74,8 +74,9 @@ def run(engine, ios_direct=False, large_count=0):
    page.locator('#device').fill(engine+'-stream')
    if ios_direct:
     assert page.locator('#direct-save').is_visible()
+    page_count=len(context.pages)
     # Forbid any app-created OPFS staging directory; read only before/after.
-    opfs_before=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const name of root.keys())a.push(name);return a.sort(); }""")
+    opfs_before=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")
    with page.expect_download(timeout=110000) as download_info:
     page.locator('#direct-save' if ios_direct else '#start').click()
    download=download_info.value
@@ -111,9 +112,21 @@ def run(engine, ios_direct=False, large_count=0):
    assert before==after,(before,after)
    assert page.locator('#download').is_hidden()
    if ios_direct:
-    assert len(context.pages)==1, 'Direct mobile path opened another top-level page'
-    opfs_after=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const name of root.keys())a.push(name);return a.sort(); }""")
+    assert len(context.pages)==page_count, 'Direct mobile path opened another top-level page'
+    opfs_after=page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")
     assert opfs_before==opfs_after,(opfs_before,opfs_after)
+    if not large_count:
+     # Reopen only a disposable test page with SW registration unavailable.
+     # The explicitly selected direct mode must fail closed, never stage a ZIP.
+     fault_page=context.new_page()
+     fault_page.add_init_script("Object.defineProperty(navigator,'userAgent',{get:()=> 'iPhone Sentlog test'});navigator.serviceWorker.register=async()=>{throw Error('test registration failure')};")
+     fault_page.goto(origin+'/sentlog/device-backup.html')
+     fault_page.locator('#direct-save').click()
+     fault_page.locator('#status').filter(has_text='作業用ZIPは作成していません').wait_for(timeout=30000)
+     assert fault_page.locator('#download').is_hidden()
+     assert fault_page.evaluate(READONLY)==before
+     assert fault_page.evaluate("""async () => { const root=await navigator.storage.getDirectory();const a=[];for await(const [name] of root.entries())a.push(name);return a.sort(); }""")==opfs_before
+     fault_page.close()
    context.close()
    if browser:browser.close()
    if profile:profile.cleanup()
