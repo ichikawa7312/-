@@ -10,7 +10,7 @@ out=a.output.resolve()
 assert re.fullmatch(r'[0-9a-f]{40}',a.head)
 assert out!=root and root not in out.parents and not out.exists(), 'Fresh output outside repository required'
 out.mkdir(parents=True)
-for name in ('index.html','trial.css','trial.js','sw.js'):
+for name in ('index.html','trial.webmanifest','trial.css','trial.js','sw.js'):
     (out/name).write_text((root/'tests/iphone-scope-trial'/name).read_text().replace('__BUILD_SHA__',a.head))
 for name in ('record-collaboration.js','delta-sync-core.js','delta-sync-transport.js','delta-sync-recovery-session.js'):
     shutil.copyfile(root/'sentlog'/name,out/name)

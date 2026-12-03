@@ -4,6 +4,8 @@
 const $=id=>document.getElementById(id), show=v=>{$('result').textContent=typeof v==='string'?v:JSON.stringify(v,null,2);};
 const build=$('build').textContent, prefix='sentlog-isolated-receipt-trial:'+build+':';
 const dbName='sentlog-recovery-test-physical-'+build;
+const launchMode=()=>window.navigator.standalone===true||window.matchMedia('(display-mode: standalone)').matches?'standalone':'browser';
+const trialEvidence=cp=>({trialId:cp.trialId,launchMode:launchMode(),userAgent:navigator.userAgent,scope:'synthetic session only'});
 const C=window.SentlogRecordCollaboration,D=window.SentlogDeltaSyncCore,T=window.SentlogDeltaTransport,S=window.SentlogDeltaRecoverySession;
 const ok=(v,m)=>{if(!v)throw Error(m);},clone=v=>structuredClone(v);
 const canon=v=>JSON.stringify(C.canonical(v));
@@ -63,12 +65,14 @@ async function stage1(){
   lose=true;let rejected=false;try{await session.resume(row.id);}catch(e){rejected=e.code==='RECOVERY_SESSION_SCOPE';}
   ok(rejected,'Expected uncertain delivery');const stored=await session.read(row.id);
   ok(stored.state==='uncertain'&&canon(stored.request)===canon(r)&&read('accepted')?.sends===1,'Uncertain evidence not retained');
-  write('checkpoint',{id:row.id,requestSha256:row.requestSha256,page:pageId});
-  show({stage:'1: uncertain retained',build,requestSha256:row.requestSha256,sends:1,cachedAssets,controlled:!!navigator.serviceWorker.controller,sourceAckAuthorized:false,instruction:'画面を閉じて再度開いてください。'});
+  const cp={id:row.id,requestSha256:row.requestSha256,page:pageId,trialId:crypto.randomUUID(),launchMode:launchMode()};
+  write('checkpoint',cp);
+  show({stage:'1: uncertain retained',build,...trialEvidence(cp),requestSha256:row.requestSha256,sends:1,cachedAssets,controlled:!!navigator.serviceWorker.controller,sourceAckAuthorized:false,instruction:'画面を閉じて再度開いてください。'});
  }finally{close();}
 }
 async function stage2(){
  const cp=read('checkpoint');ok(cp&&cp.page!==pageId,'Step 1 and a new page load are required');
+ ok(typeof cp.trialId==='string'&&cp.launchMode===launchMode(),'Launch context changed: reopen the same trial icon or browser');
  create();try{
   const row=await session.read(cp.id);
   ok(row&&row.requestSha256===cp.requestSha256&&['uncertain','verified'].includes(row.state),'Durable request missing or changed');
@@ -83,18 +87,18 @@ async function stage2(){
    const retained=await session.read(row.id);
    ok(retained.state===row.state&&retained.requestSha256===cp.requestSha256&&canon(retained.request)===canon(row.request)&&
       canon(read('accepted'))===canon(accepted)&&fixtureCalls===calls,'Offline request or receipt evidence changed');
-   show({stage:'2a: offline retained',build,requestSha256:retained.requestSha256,state:retained.state,sends:accepted.sends,fixtureCalls:fixtureCalls-calls,sourceAckAuthorized:false,online:navigator.onLine,instruction:'通信を戻してから手順2をもう一度実行してください。'});
+   show({stage:'2a: offline retained',build,...trialEvidence(cp),requestSha256:retained.requestSha256,state:retained.state,sends:accepted.sends,fixtureCalls:fixtureCalls-calls,sourceAckAuthorized:false,online:navigator.onLine,instruction:'通信を戻してから手順2をもう一度実行してください。'});
    return;
   }
   const verified=await session.resume(row.id);
   ok(verified.state==='verified'&&verified.proof.matchedUnits===2&&verified.proof.sourceAckAuthorized===false&&verified.requestSha256===cp.requestSha256&&read('accepted').sends===1,'Receipt verification failed');
-  show({stage:'2: exact receipt verified',build,requestSha256:verified.requestSha256,historySha256:verified.proof.historySha256,matchedUnits:2,events:3,sends:1,sourceAckAuthorized:false,online:navigator.onLine,userAgent:navigator.userAgent,physicalDevice:'operator verification required',scope:'synthetic session only'});
+  show({stage:'2: exact receipt verified',build,...trialEvidence(cp),requestSha256:verified.requestSha256,historySha256:verified.proof.historySha256,matchedUnits:2,events:3,sends:1,sourceAckAuthorized:false,online:navigator.onLine,physicalDevice:'operator verification required'});
  }finally{close();}
 }
 let busy=false;const pageId=crypto.randomUUID();
 let cachedAssets=0;
 async function verifyOfflineShell(){
- const names=['index.html','trial.css','trial.js','record-collaboration.js','delta-sync-core.js','delta-sync-transport.js','delta-sync-recovery-session.js'];
+ const names=['index.html','trial.webmanifest','trial.css','trial.js','record-collaboration.js','delta-sync-core.js','delta-sync-transport.js','delta-sync-recovery-session.js'];
  const cacheName='sentlog-physical-receipt-trial-'+build;
  ok((await caches.keys()).includes(cacheName),'Build cache missing');
  const cache=await caches.open(cacheName);
@@ -106,6 +110,7 @@ function networkStatus(){ $('network').textContent=navigator.onLine?'online':'of
 window.addEventListener('online',networkStatus);
 window.addEventListener('offline',networkStatus);
 networkStatus();
+$('launchMode').textContent=launchMode();
 function buttons(){ $('start').disabled=busy||!!read('checkpoint')||!!read('accepted');$('resume').disabled=busy||!read('checkpoint')||read('checkpoint').page===pageId;}
 function run(fn){return async()=>{if(busy)return;busy=true;buttons();try{await fn();}catch(e){show({stage:'STOP',code:e.code||e.name,error:e.message,build});}finally{busy=false;buttons();}};}
 try{
