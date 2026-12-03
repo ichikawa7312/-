@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+from uuid import UUID
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -158,6 +159,15 @@ class FakeCloud:
             self.respond(route, {'id': OWNER})
         elif url.path.endswith('/rpc/sentlog_delta_inspect_v1'):
             self.respond(route, {'code': 'PGRST202', 'message': 'Legacy fixture has no delta RPC'}, 404)
+        elif url.path.endswith('/rpc/sentlog_missing_shared_photos_v1'):
+            assert entry['method'] == 'POST' and body['p_device_id'] == device, entry
+            # Some subclasses seed projects in SQL rather than this REST fixture.
+            # The read-only RPC also returns zero rows for an inaccessible project.
+            assert str(UUID(body['p_project_id'])) == body['p_project_id'], entry
+            assert 0 < body['p_limit'] <= 24 and isinstance(body['p_after'], str), entry
+            # These collaborative-edit fixtures exercise the ordinary upload
+            # path. Checkpoint gaps are seeded in the delivery-specific tests.
+            self.respond(route, [])
         elif url.path.endswith('/rpc/sentlog_archive_v1') and body.get('p_action') == 'list':
             self.respond(route, self.projects)
         elif url.path.endswith('/sentlog_devices'):

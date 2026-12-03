@@ -47,6 +47,9 @@ def transport(route):
         blobs[unquote(path.split('/sentlog-temp/',1)[1])]=captured
         respond(route,{'ok':True});return
     body=json.loads(req.post_data) if req.post_data else None
+    if path.endswith('/rpc/sentlog_missing_shared_photos_v1'):
+        assert req.method=='POST' and body['p_project_id']==cp['id'],body
+        respond(route,[]);return
     if path.endswith('/rpc/sentlog_archive_v1'):
         assert body['p_action']=='list',body
         respond(route,[cp]);return

@@ -106,7 +106,12 @@
         issue(item,'PROTECTED_FILE_UNREADABLE','保存済みのファイルを自動で置き換えず保持しています'));
       const eligible=(missing||[]).filter(x=>x.recoverable!==false),cursorKey=JSON.stringify([scope,localProjectId]);
       const start=eligible.length?(cursors.get(cursorKey)||0)%eligible.length:0;
-      const wanted=[...eligible.slice(start),...eligible.slice(0,start)].slice(0,maxFiles);
+      const ordered=[...eligible.slice(start),...eligible.slice(0,start)];
+      // Keep one file and byte budget. A blocked drawing must not cause
+      // historical photos to be downloaded into both protected and live stores.
+      const drawingsPending=new Set((missing||[]).filter(item=>item.kind==='background').map(item=>item.key));
+      const wanted=(drawingsPending.size?
+        [...ordered.filter(item=>item.kind==='background'),...ordered.filter(item=>item.kind!=='background')]:ordered).slice(0,maxFiles);
       cursors.set(cursorKey,start+wanted.length);
       if(!wanted.length)return {restored:0,bytes:0,remaining:(missing||[]).length,issues};
       const assets=await listAssets(scope,wanted.map(cloudKey));check(validate);
@@ -114,6 +119,7 @@
       let snapshot=null,snapshotRead=false,restored=0,bytes=0;
       for(const item of wanted){
         check(validate);
+        if(item.kind==='photo'&&drawingsPending.size)continue;
         const expectedKey=item.kind==='photo'?'photo:'+item.drawingId+':'+item.photoId:'background:'+item.drawingId;
         assert(item.key===expectedKey&&['photo','background'].includes(item.kind),
           'DELTA_RECOVERY_KEY','復旧対象と保存先が一致しません');
@@ -169,7 +175,7 @@
           if(problem){issues.push(problem);continue;}
         }
         await restore({key:item.key,blob,size,sha256,proof:proofFor(item,a,scope,serverRevision)});
-        check(validate);restored++;
+        check(validate);drawingsPending.delete(item.key);restored++;
         if(bytes>=maxBytes)break;
       }
       return {restored,bytes,remaining:Math.max(0,(missing||[]).length-restored),issues};

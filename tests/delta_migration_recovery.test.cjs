@@ -33,6 +33,13 @@ async function fixture(options={}){
 (async()=>{
  {const f=await fixture();const result=await f.run();assert.equal(result.restored,1);assert.equal(f.saved[0].proof.assetId,'asset1');
   assert.equal(f.saved[0].proof.clientKey,f.item.key);assert.deepEqual(f.listed,[['photo:d1:p1']]);assert.deepEqual(result.issues,[]);}
+ // A missing PDF blocks repeat copies of historical photos. Once recovered,
+ // both file types share the usual per-pass count and byte limits.
+ {const f=await fixture({maxFiles:2}),photo=copy(f.item),asset={...copy(f.asset),id:'photo-1'};
+  f.background();f.items=[photo,f.item];f.assets=[asset];
+  assert.equal((await f.run()).restored,0);assert.deepEqual(f.downloaded,[]);
+  f.assets=[asset,f.asset];assert.equal((await f.run()).restored,2);
+  assert.deepEqual(f.downloaded,['asset1','photo-1']);}
  for(const [name,mutate]of [
   ['different owner',f=>f.asset.owner_id='other'],['different project',f=>f.asset.project_id='other'],
   ['different drawing',f=>f.asset.metadata.drawing_id='other'],['different photo',f=>f.asset.metadata.photo_id='other'],
