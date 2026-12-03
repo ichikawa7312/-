@@ -1,0 +1,41 @@
+name: Cloud rescue deployed asset verification
+on:
+  push:
+    branches: [test/cloud-rescue-live-assets-20261204]
+permissions:
+  contents: read
+jobs:
+  verify-live-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ea901547a7624a9e1781083aae42ef0e12a5cfd1
+          persist-credentials: false
+      - name: Compare exact public bytes and PWA cache registration
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib, urllib.request
+          base = 'https://ichikawa7312.github.io/-/sentlog/'
+          ref = 'ea901547a7624a9e1781083aae42ef0e12a5cfd1'
+          def get(name):
+              req = urllib.request.Request(base + name + '?asset_verify=' + ref,
+                  headers={'Cache-Control':'no-cache'})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  assert response.status == 200, (name, response.status)
+                  return response.read(4_000_001)
+          files = ('device-cloud-rescue.html','device-cloud-rescue.js','device-cloud-rescue-ui.js')
+          for name in files:
+              expected = pathlib.Path('sentlog', name).read_bytes()
+              actual = get(name)
+              assert hashlib.sha256(actual).digest() == hashlib.sha256(expected).digest(), name
+              print('PASS exact SHA-256', name, len(actual), hashlib.sha256(actual).hexdigest())
+          sw = get('sw.js').decode('utf-8')
+          for name in files:
+              assert "'" + name + "'" in sw, 'missing cache registration: ' + name
+          settings = get('app-settings.js').decode('utf-8')
+          assert 'sentlogDeviceCloudRescueLink' in settings and 'href="./device-cloud-rescue.html" target="_self"' in settings
+          print('PASS published service worker cache registration and same-context settings link')
+          print('Public static resources only; no login, production data access, uploads or changes.')
+          PY
