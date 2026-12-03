@@ -90,6 +90,16 @@ async function fixture(options={}){
   await f.run();assert.equal(f.saved.length,0);await f.run();assert.equal(f.saved.length,1,'unavailable early rows cannot starve later verified files');}
  // An unchanged source descriptor cannot prove that an unversioned PDF still
  // has its original bytes. A newer same-name file must remain a user choice.
+ for(const mime of ['image/jpeg','image/png']){
+  const f=await fixture();f.background();
+  for(const source of [f.item.drawing,f.item.state])Object.assign(source,{sourceType:'image',fileName:'sheet.jpg'});
+  const snapshot=f.snapshot;snapshot.revision=13;snapshot.payload.drawings=[{meta:copy(f.item.drawing),state:copy(f.item.state)}];f.snapshot=snapshot;
+  Object.assign(f.asset,{mime_type:mime,file_name:'sheet.jpg'});f.asset.metadata.source_type='image';
+  const result=await f.run();assert.equal(result.restored,0);assert.equal(f.downloaded.length,0);
+  assert.equal(result.issues[0].reviewable,mime==='image/jpeg');
+  await assert.rejects(f.review(),e=>e.code===(mime==='image/jpeg'?'DELTA_RECOVERY_REVIEW_BYTES':'DELTA_RECOVERY_REVIEW_ASSET'));
+  assert.equal(f.saved.length,0);
+ }
  {const f=await fixture();f.background();const snapshot=f.snapshot;snapshot.revision=13;f.snapshot=snapshot;
   const changed=new Blob(['different unversioned PDF bytes'],{type:'application/pdf'});
   f.receivedBlob=changed;f.asset.sha256=await digest(changed);f.asset.byte_size=changed.size;f.asset.mime_type='application/pdf';

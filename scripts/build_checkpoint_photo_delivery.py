@@ -62,23 +62,24 @@ app.write_text(source.replace('const synced=await c.assets.sync(currentState);',
 
 phone=root/'phone-runtime.js'
 assert phone.read_text().count('v2.29')==4
-phone.write_text(phone.read_text().replace('v2.29','v2.34'))
+phone.write_text(phone.read_text().replace('v2.29','v2.35'))
 # Each changed module has its own preflight marker as well as its versioned URL.
 index=(root/'index.html').read_text()
-for name in ('cloud-sync','record-store','delta-sync-migration-recovery','delta-sync-app-runtime','delta-sync-asset-runtime','delta-sync-asset-transport','delta-sync-transport','phone-runtime'):
+updated={'cloud-sync','phone-runtime','delta-sync-drawing-review','delta-sync-migration-recovery'}
+for name in ('cloud-sync','record-store','delta-sync-migration-recovery','delta-sync-drawing-review','delta-sync-app-runtime','delta-sync-asset-runtime','delta-sync-asset-transport','delta-sync-transport','phone-runtime'):
     pattern=rf'{name}\.js\?v=[A-Za-z0-9._-]+'
     found=re.findall(pattern,index)
     if len(found)!=2 or len(set(found))!=1:
         raise ValueError('Inconsistent resources: '+name)
     module=root/(name+'.js')
-    marker={'phone-runtime':'v2.34','cloud-sync':'sentlog-234-cloud-sync'}.get(name,'sentlog-233-'+name)
+    marker='v2.35' if name=='phone-runtime' else ('sentlog-235-' if name in updated else 'sentlog-233-')+name
     if name!='phone-runtime':
         module.write_text('// '+marker+'\n'+module.read_text())
     index,n=re.subn(r"\['"+re.escape(found[0])+r"','[^']+'\]", "['"+found[0]+"','"+marker+"']",index)
     assert n==1
-    version='20261203-checkpoint-poll' if name in ('cloud-sync','phone-runtime') else '20261203-iphone-live-sync'
+    version='20261203-drawing-candidates' if name in updated else '20261203-iphone-live-sync'
     index=index.replace(found[0],name+'.js?v='+version)
 (root/'index.html').write_text(index)
 worker=(root/'sw.js').read_text()
 assert worker.count("sentlog-pwa-v273")==1
-(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v276"))
+(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v277"))
