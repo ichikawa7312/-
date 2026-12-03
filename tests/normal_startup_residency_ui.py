@@ -201,11 +201,29 @@ PROOF = r"""async ({retained,ids})=>{
   const prior=__storageAudit.suspended;__storageAudit.suspended=true;
   try{
     const h=__operationHelpers,all=await h.snapshot(),main=all.databases.surveyFieldNoteDB.stores;
+    // Cold drawings are intentionally absent from the bounded synchronous
+    // editor mirror. Verify their durable bytes without hydrating or pinning
+    // them, and require consistency with the independent native snapshot.
+    const keys=ids.map(id=>'__sentlog_record__:surveyFieldNoteDrawingV1:'+id);
+    const db=await h.request(indexedDB.open('surveyFieldNoteDB'));
+    let values;
+    try{
+      const tx=db.transaction('files','readonly'),done=h.completed(tx),store=tx.objectStore('files');
+      [values]=await Promise.all([Promise.all(keys.map(key=>h.request(store.get(key)))),done]);
+    }finally{db.close();}
+    const fileHashes=new Map(main.files.rows),records=[];
+    for(let i=0;i<keys.length;i++){
+      const key=keys[i],raw=values[i];
+      if(typeof raw!=='string'||!fileHashes.has(key))throw Error('Missing durable drawing: '+key);
+      if(await h.fingerprint(raw,'surveyFieldNoteDB/files/'+key)!==fileHashes.get(key))
+        throw Error('Durable drawing changed during preservation proof: '+key);
+      records.push([ids[i],JSON.parse(raw)]);
+    }
     return {originals:all.databases['sentlog-original-photos-v1'],
       liveFiles:main.files.rows.filter(([key])=>typeof key==='string'&&(key.startsWith('photo:')||key.startsWith('background:'))),
       cutoffFiles:main.sentlog_delta_control_v1.rows.filter(([key])=>typeof key==='string'&&key.startsWith('cutoff-file:')),
       retainedHistory:main.sentlog_delta_journal_v1.rows.filter(([key])=>retained.includes(key)),
-      records:ids.map(id=>[id,JSON.parse(SentlogRecords.getItem('surveyFieldNoteDrawingV1:'+id))]),
+      records,
       session:localStorage.getItem('sentlogCloudSessionV1'),device:localStorage.getItem('sentlogCloudDeviceV1')};
   }finally{__storageAudit.suspended=prior;}
 }"""
