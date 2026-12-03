@@ -32,7 +32,8 @@ test('fails closed for unsupported/cyclic values',async()=>{
 test('exports only selected functional localStorage keys',()=>{
  assert.equal(core.allowedLocalKey('surveyFieldNoteDrawingV1:abc'),true);
  assert.equal(core.allowedLocalKey('sentlogCloudDeviceV1'),true);
- for(const key of ['sentlogCloudSessionV1','sentlogAccessToken','jwt','unknown-app'])assert.equal(core.allowedLocalKey(key),false);
+ for(const key of ['sentlogArchiveLocalV1','sentlogReplaceBackupV1:D1','sentlogSyncMergeCheckpointV1:P1:hash'])assert.equal(core.allowedLocalKey(key),true);
+ for(const key of ['sentlogCloudSessionV1','sentlogAccessToken','jwt','unknown-app','sentlogArchiveLocalV1-extra','sentlogReplaceBackupV1','sentlogSyncMergeCheckpointV1','sentlogArchiveControlV1:owner',null])assert.equal(core.allowedLocalKey(key),false);
 });
 
 // Exercise the actual ZIP writer with a logical >4 GiB entry and a subsequent
