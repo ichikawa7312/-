@@ -78,6 +78,8 @@ jobs:
         run: python tests/device_backup_ui.py --engine ${{ matrix.engine }}
       - name: Verify one-click ZIP streaming beyond 24 MiB
         run: python tests/device_backup_stream_ui.py ${{ matrix.engine }}
+      - name: Verify direct mobile single ZIP without an app-created OPFS archive
+        run: python tests/device_backup_stream_ui.py ${{ matrix.engine }} --ios-direct
       - name: Verify iPhone/iPad-style one ZIP without a new-window stream
         run: python tests/device_backup_ios_fallback_ui.py ${{ matrix.engine }}
       - name: Attach backup offline assets to synthetic PWA (no app data writes)
@@ -105,3 +107,21 @@ jobs:
         run: df -h . "$RUNNER_TEMP"
       - name: Verify native WebKit OPFS single ZIP with ${{ matrix.fixture }} synthetic originals
         run: python tests/device_backup_ios_fallback_ui.py webkit --${{ matrix.fixture }}
+
+  native-webkit-direct:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ['', '--gib', '--zip64']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install webkit
+      - name: Verify native WebKit mobile-style same-document direct single ZIP
+        run: python tests/device_backup_stream_ui.py webkit --ios-direct ${{ matrix.size }}
