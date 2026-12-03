@@ -195,7 +195,7 @@ def check_exact_fixture(z, snapshot, expected, size, associations):
     return len(actual)
 
 
-async def run(receiver_python,gib=0,receiver_exe=None):
+async def run(receiver_python,gib=0,receiver_exe=None,engine='chromium',interrupt=False):
     from device_backup_native_receiver_browser import (
         Handler, SEED, READONLY, SEED_LARGE, FINGERPRINT, expected_hashes,
         verify, async_playwright, SIZE,
@@ -206,13 +206,13 @@ async def run(receiver_python,gib=0,receiver_exe=None):
     kinds=[]
     process=None
     verified_bytes=None
-    async def next_event(timeout):
+    async def next_event(timeout,allow_failure=False):
         line=await asyncio.wait_for(process.stdout.readline(),timeout)
         if not line:
             raise RuntimeError('GUI worker exited before completion')
         kind,value=json.loads(line)
         kinds.append(kind)
-        if kind in ('failed','cleanup-warning'):
+        if kind=='cleanup-warning' or (kind=='failed' and not allow_failure):
             raise RuntimeError(kind)
         return kind,value
     try:
@@ -226,7 +226,7 @@ async def run(receiver_python,gib=0,receiver_exe=None):
             assert free>2*payload+512*1024*1024, 'Insufficient synthetic runner disk capacity'
             expected=expected_hashes(count,size)
             async with async_playwright() as p:
-                ctx=await p.chromium.launch_persistent_context(
+                ctx=await getattr(p,engine).launch_persistent_context(
                     user_data_dir=str(Path(folder)/'source'),headless=True)
                 page=ctx.pages[0] if ctx.pages else await ctx.new_page()
                 phase='seed'
@@ -292,6 +292,36 @@ async def run(receiver_python,gib=0,receiver_exe=None):
                     await page.locator('#start').click()
                     deadline=time.monotonic()+(45*60 if gib else 180)
                     sealed=False
+                    if interrupt:
+                        # Cancel only after actual data has reached the PC.
+                        # A completed archive or a zero-byte failure is not a pass.
+                        while True:
+                            kind,value=await next_event(max(.1,deadline-time.monotonic()))
+                            assert kind=='progress', 'Unexpected event before interruption'
+                            if value[0]=='data' and value[1]>0:
+                                assert value[1]<payload, 'Transfer completed too early to interrupt'
+                                break
+                            assert value[0]!='sealed', 'Transfer completed before interruption'
+                        process.stdin.write(b'\n')
+                        await process.stdin.drain()
+                        while True:
+                            kind,value=await next_event(30,allow_failure=True)
+                            if kind=='finished':
+                                break
+                            assert kind in ('progress','failed'), 'Unexpected event after interruption'
+                        assert kinds.count('failed')==1 and 'verified' not in kinds
+                        process.stdin.close()
+                        assert await asyncio.wait_for(process.wait(),10)==0
+                        partial=path.with_name(path.name+'.partial')
+                        assert not path.exists() and 0<partial.stat().st_size<payload
+                        assert await page.evaluate(READONLY)==before
+                        assert await page.evaluate(SNAPSHOT_SMALL)==snapshot
+                        assert await page.evaluate(FINGERPRINT,fixture)==expected
+                        print(json.dumps({'engine':engine,'interrupted':True,
+                            'partialBytes':partial.stat().st_size,'finalPublished':False,
+                            'sourceHashesVerified':count,'sourceUnchanged':True,
+                            'workerStopped':True}),flush=True)
+                        return
                     while time.monotonic()<deadline:
                         kind,value=await next_event(max(.1,deadline-time.monotonic()))
                         if kind=='progress' and value[0]=='sealed':
@@ -332,7 +362,7 @@ async def run(receiver_python,gib=0,receiver_exe=None):
                          'exactRecordsVerified':records_verified,
                          'sourceUnchanged':True,'streamOnly':True,
                          'verifiedBeforeFinished':True,'workerStopped':True,
-                         'frozenWorker':bool(receiver_exe)}),flush=True)
+                         'frozenWorker':bool(receiver_exe),'engine':engine}),flush=True)
                 except Exception as exc:
                     # Do not print pairing codes or paths from browser exceptions.
                     print(json.dumps({'guiWorker':True,'status':'failed',
@@ -361,10 +391,14 @@ if __name__=='__main__':
     target.add_argument('--receiver-python')
     target.add_argument('--receiver-exe')
     parser.add_argument('--gib',type=int,choices=(1,4),default=0)
+    parser.add_argument('--engine',choices=('chromium','webkit'),default='chromium')
+    parser.add_argument('--interrupt',action='store_true')
     args=parser.parse_args()
+    if args.interrupt and not args.gib:
+        parser.error('--interrupt requires a large fixture')
     if args.worker:
         worker_process()
     elif args.receiver_python or args.receiver_exe:
-        asyncio.run(run(args.receiver_python,args.gib,args.receiver_exe))
+        asyncio.run(run(args.receiver_python,args.gib,args.receiver_exe,args.engine,args.interrupt))
     else:
         parser.error('--receiver-python or --receiver-exe is required')
