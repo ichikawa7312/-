@@ -11,7 +11,20 @@ import threading
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
-from sentlog_native_backup_receiver import Receiver, ZipDestination, decode_code, encode_code, MAX_CODE
+from sentlog_native_backup_receiver import Receiver, ZipDestination, decode_code, encode_code, MAX_CODE, failure_code
+
+FAILURE_TEXT = {
+    'destination-full': '保存先の空き容量または割当容量が不足しています',
+    'destination-file-limit': '保存先の1ファイル容量上限に達しました（FAT32等を確認）',
+    'destination-io': '保存先への書込み・読込み・確定処理で異常が発生しました',
+    'FileExistsError': '同名のZIPまたは途中ファイルが存在します',
+    'pairing-timeout': '端末との接続が成立しませんでした（同じネットワークと接続コードを確認）',
+    'start-timeout': '接続後にZIP作成が開始されませんでした',
+    'transfer-timeout': '転送中に通信が停止しました',
+    'connection-ended': '全データ受信前に接続が終了しました',
+    'cancelled': '中止しました',
+    'TimeoutError': '接続情報の処理が時間内に完了しませんでした',
+}
 
 async def session(path, offer, emit, cancel):
     dest = None
@@ -36,16 +49,17 @@ async def session(path, offer, emit, cancel):
             raise RuntimeError('Verification not established')
         emit('verified', report['sizeBytes'])
     except Exception as exc:
-        emit('failed', type(exc).__name__)
+        emit('failed', failure_code(exc))
     finally:
         try:
             if receiver is not None:
                 await receiver.close()
-        except Exception as exc:
-            emit('cleanup-warning', (verified, type(exc).__name__))
-        finally:
-            if dest is not None:
+            elif dest is not None:
                 dest.close()
+        except Exception as exc:
+            # One cleanup warning, without masking the primary failure or
+            # incorrectly claiming an incomplete ZIP is verified.
+            emit('cleanup-warning', (verified, failure_code(exc)))
 
 def worker(path, offer, emit, cancel):
     try:
@@ -175,14 +189,21 @@ class Window:
                         self.stop.configure(state='disabled')
                         self.status.set(f'{pos:,} bytes 受信済み。ZIP内部照合中（保存完了ではありません）。')
                     elif not self.cancel.is_set():
-                        self.status.set(f'接続・受信中：{pos:,} bytes')
+                        if state=='waiting':
+                            self.status.set('端末との接続待ち。端末側でPC応答コードを適用してください。')
+                        elif state=='hello':
+                            self.status.set('接続済み。端末側のZIP作成ボタンを1回押してください。')
+                        else:
+                            self.status.set(f'受信中：{pos:,} bytes')
                 elif kind=='verified':
                     self.status.set(f'ZIP内部照合完了：{value:,} bytes。端末全件回収・復元は未確認。')
                 elif kind=='failed':
-                    self.status.set(f'保存未完了：{value}。途中ファイルを保持。元端末を削除・初期化しないでください。')
+                    reason=FAILURE_TEXT.get(value,value)
+                    self.status.set(f'保存未完了：{reason}。途中ファイルがある場合は未完成です。元端末を削除・初期化しないでください。')
                 elif kind=='cleanup-warning':
                     verified,error=value
-                    self.status.set(('ZIP内部照合済み。' if verified else '保存未完了。')+f'通信終了処理に異常：{error}。')
+                    # Keep the primary reason visible if cleanup also fails.
+                    self.status.set(self.status.get()+f' 終了処理にも異常：{FAILURE_TEXT.get(error,error)}。')
                 elif kind=='finished':
                     self.verifying=False
                     self.set_active(False)

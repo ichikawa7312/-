@@ -1,5 +1,6 @@
 """Synthetic GUI session lifecycle checks; never use real device data."""
 import asyncio
+import errno
 from pathlib import Path
 import sys
 import tempfile
@@ -7,7 +8,8 @@ import threading
 import unittest
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from sentlog_native_backup_gui import session
+from sentlog_native_backup_gui import session, FAILURE_TEXT
+from sentlog_native_backup_receiver import ReceiveFailure
 from test_native_backup_receiver import fixture
 
 class GuiSessionTest(unittest.IsolatedAsyncioTestCase):
@@ -39,6 +41,27 @@ class GuiSessionTest(unittest.IsolatedAsyncioTestCase):
                 await session(path,None,lambda *event:events.append(event),threading.Event())
             self.assertEqual([e[0] for e in events],['answer','progress','verified'])
             self.assertEqual(path.read_bytes(),data)
+
+    async def test_failure_reason_and_no_false_verified_event(self):
+        for exc,code in (
+            (OSError(errno.ENOSPC,'secret path must not be shown'),'destination-full'),
+            (OSError(errno.EFBIG,'secret path must not be shown'),'destination-file-limit'),
+            (ReceiveFailure('pairing-timeout','secret network must not be shown'),'pairing-timeout'),
+        ):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                path=Path(tmp)/'new.zip'
+                events=[]
+                class FailedReceiver:
+                    def __init__(self,dest):self.dest=dest;self.state='waiting'
+                    async def answer(self,offer):return offer
+                    async def receive(self,progress,cancelled):raise exc
+                    async def close(self):self.dest.close()
+                with patch('sentlog_native_backup_gui.Receiver',FailedReceiver),patch('sentlog_native_backup_gui.encode_code',return_value='synthetic'):
+                    await session(path,None,lambda *event:events.append(event),threading.Event())
+                self.assertEqual(events,[('answer','synthetic'),('failed',code)])
+                self.assertIn(code,FAILURE_TEXT)
+                self.assertFalse(path.exists())
+                self.assertTrue(path.with_name(path.name+'.partial').exists())
 
     async def test_existing_zip_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:

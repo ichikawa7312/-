@@ -1,5 +1,6 @@
 """Synthetic receiver checks. No production account or device data."""
 import asyncio
+import errno
 import hashlib
 import io
 import json
@@ -8,11 +9,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
-from sentlog_native_backup_receiver import ZipDestination,Receiver,decode_code,encode_code,BLOCK
+from sentlog_native_backup_receiver import ZipDestination,Receiver,ReceiveFailure,decode_code,encode_code,BLOCK
 from aiortc import RTCConfiguration,RTCPeerConnection
 
 def fixture():
@@ -98,6 +99,51 @@ class PeerTest(unittest.IsolatedAsyncioTestCase):
         # Retry is a fresh single ZIP, not byte-offset resume.
         await self.exercise_native_transport(interrupted=True)
         await self.exercise_native_transport()
+
+    async def test_disk_write_or_sync_failure_never_acknowledges_completion(self):
+        # Inject only an output-device fault; no source database or real disk
+        # filling. Test the actual receiver state machine and final ACK gate.
+        for stage,number,expected in (
+            ('write',errno.ENOSPC,'destination-full'),
+            ('write',errno.EFBIG,'destination-file-limit'),
+            ('fsync',errno.ENOSPC,'destination-full'),
+            ('fsync',errno.EIO,'destination-io'),
+        ):
+            with self.subTest(stage=stage,number=number), tempfile.TemporaryDirectory() as tmp:
+                dest=ZipDestination(Path(tmp)/'failed.zip')
+                receiver=Receiver(dest)
+                receiver.channel=Mock()
+                receiver.state='data'
+                data=fixture()
+                try:
+                    receiver.on_message(b'prefix')
+                    self.assertEqual(dest.position,6)
+                    # The real write method is not invoked when an OS write
+                    # raises. fsync error is injected after the real write.
+                    if stage=='write':
+                        with patch.object(dest,'write',side_effect=OSError(number,'synthetic disk error')):
+                            receiver.on_message(data)
+                        self.assertEqual(dest.position,6)
+                    else:
+                        receiver.on_message(data)
+                        with patch('sentlog_native_backup_receiver.os.fsync',side_effect=OSError(number,'synthetic flush error')):
+                            receiver.on_message(json.dumps({'type':'end','bytes':dest.position}))
+                    with self.assertRaises(ReceiveFailure) as error:
+                        await receiver.receive()
+                    self.assertEqual(error.exception.code,expected)
+                    frames=[json.loads(call.args[0]) for call in receiver.channel.send.call_args_list]
+                    self.assertEqual(frames[-1],{'type':'abort'})
+                    self.assertNotIn('end-ack',[frame['type'] for frame in frames])
+                    self.assertFalse(dest.sealed)
+                    self.assertFalse(dest.published)
+                    self.assertFalse(dest.path.exists())
+                    self.assertTrue(dest.partial.exists())
+                finally:
+                    await receiver.close()
+                self.assertTrue(dest.output.closed)
+                self.assertTrue(dest.partial.read_bytes().startswith(b'prefix'))
+                # A new attempt must not overwrite the failed partial.
+                with self.assertRaises(FileExistsError):ZipDestination(dest.path)
 
     async def test_destination_closed_if_rtc_close_fails(self):
         with tempfile.TemporaryDirectory() as tmp:

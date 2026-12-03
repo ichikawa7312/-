@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import errno
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,24 @@ from verify_device_backup import verify
 BLOCK=16*1024
 MAX_CODE=192*1024
 MAX_BYTES=2**53-1
+
+class ReceiveFailure(RuntimeError):
+    """A fixed, non-sensitive reason for an incomplete transfer."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code=code
+
+def failure_code(exc):
+    if isinstance(exc,ReceiveFailure):return exc.code
+    if isinstance(exc,OSError):
+        # Windows errors can retain winerror even when errno is generic.
+        if exc.errno in (errno.ENOSPC,getattr(errno,'EDQUOT',-1)) or getattr(exc,'winerror',None) in (39,112):
+            return 'destination-full'
+        if exc.errno==errno.EFBIG or getattr(exc,'winerror',None)==223:
+            return 'destination-file-limit'
+        if isinstance(exc,FileExistsError):return 'FileExistsError'
+        return 'destination-io'
+    return type(exc).__name__
 
 def validate_description(value,kind):
     if not isinstance(value,dict) or value.get('type')!=kind:
@@ -116,14 +135,16 @@ class Receiver:
         self.connected=asyncio.Event()
         self.channel=None
         self.error=None
+        self.error_code=None
         self.last_activity=time.monotonic()
         self.pc.on('datachannel',self.on_channel)
         self.pc.on('connectionstatechange',self.on_connection)
         self.pc.on('iceconnectionstatechange',self.on_connection)
 
-    def fail(self,message):
+    def fail(self,message,code='transfer-failed'):
         if self.done.is_set(): return
         self.error=message
+        self.error_code=code
         self.state='failed'
         if self.channel is not None:
             try:self.send({'type':'abort'})
@@ -133,7 +154,7 @@ class Receiver:
     def on_connection(self):
         if (self.pc.connectionState in ('failed','closed') or
                 self.pc.iceConnectionState in ('failed','closed')):
-            self.fail('Connection ended before all bytes were received')
+            self.fail('Connection ended before all bytes were received','connection-ended')
 
     def send(self,value):
         self.channel.send(json.dumps(value,separators=(',',':')))
@@ -148,7 +169,7 @@ class Receiver:
         self.last_activity=time.monotonic()
         self.connected.set()
         ch.on('message',self.on_message)
-        ch.on('close',lambda:self.fail('Channel closed before all bytes were received'))
+        ch.on('close',lambda:self.fail('Channel closed before all bytes were received','connection-ended'))
 
     def on_message(self,message):
         if self.done.is_set():return
@@ -170,7 +191,7 @@ class Receiver:
             if self.state!='data':raise ValueError('Unexpected ZIP data')
             self.send({'type':'ack','bytes':self.dest.write(message)})
         except Exception as exc:
-            self.fail(type(exc).__name__)
+            self.fail(type(exc).__name__,failure_code(exc))
 
     async def answer(self,offer):
         await asyncio.wait_for(self.pc.setRemoteDescription(offer),30)
@@ -183,19 +204,20 @@ class Receiver:
         while not self.done.is_set():
             now=time.monotonic()
             if cancelled and cancelled():
-                self.fail('Cancelled by PC operator')
+                self.fail('Cancelled by PC operator','cancelled')
                 break
             if self.state=='waiting' and now>deadline:
-                self.fail('Pairing timeout')
+                self.fail('Pairing timeout','pairing-timeout')
             if self.state=='hello' and now-self.last_activity>initial_timeout:
-                self.fail('ZIP start timeout')
+                self.fail('ZIP start timeout','start-timeout')
             if self.state=='data' and now-self.last_activity>idle_timeout:
-                self.fail('Transfer stalled')
+                self.fail('Transfer stalled','transfer-timeout')
             if progress and now-last_report>5:
                 progress(self.state,self.dest.position);last_report=now
             try:await asyncio.wait_for(self.done.wait(),1)
             except asyncio.TimeoutError:pass
-        if self.error or self.state!='sealed':raise RuntimeError(self.error or 'Incomplete transfer')
+        if self.error or self.state!='sealed':
+            raise ReceiveFailure(self.error_code or 'transfer-failed',self.error or 'Incomplete transfer')
         # Do not delay verification or label the incomplete archive complete.
         if progress:progress('sealed',self.dest.position)
         report=await asyncio.to_thread(self.dest.verify_and_publish)
