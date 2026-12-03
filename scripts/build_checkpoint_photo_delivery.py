@@ -62,7 +62,7 @@ assert phone.read_text().count('v2.29')==4
 phone.write_text(phone.read_text().replace('v2.29','v2.32'))
 # Each changed module has its own preflight marker as well as its versioned URL.
 index=(root/'index.html').read_text()
-for name in ('cloud-sync','record-store','delta-sync-app-migration','delta-sync-app-runtime','delta-sync-asset-runtime','delta-sync-asset-transport','phone-runtime'):
+for name in ('cloud-sync','record-store','delta-sync-migration-recovery','delta-sync-app-runtime','delta-sync-asset-runtime','delta-sync-asset-transport','phone-runtime'):
     pattern=rf'{name}\.js\?v=[A-Za-z0-9._-]+'
     found=re.findall(pattern,index)
     if len(found)!=2 or len(set(found))!=1:
