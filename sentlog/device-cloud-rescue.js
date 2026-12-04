@@ -35,8 +35,13 @@ function storage(guard,owner,signal){
     const response=await fetch(BASE+'/storage/v1/object/'+route,{method,body,signal:controller.signal,
      cache:'no-store',credentials:'omit',redirect:'error',headers:{apikey:KEY,Authorization:'Bearer '+session.access_token,...(type?{'Content-Type':type}:{})}});
     if(!response.ok){
-     if(allowNotFound&&response.status===404)return null;
      const data=await response.json().catch(()=>({}));
+     // Supabase Storage's authenticated object-info endpoint returns HTTP 400
+     // with "Object not found" for a missing part (not always HTTP 404).
+     // Only treat this specific response as absent; do not hide other 400s.
+     const missing=String(data.message||data.error||data.errorCode||data.code||'');
+     if(allowNotFound&&(response.status===404||
+       (response.status===400&&/^Object not found$/i.test(missing))))return null;
      const code=String(data.errorCode||data.code||data.error||'');
      const detail=response.status===403?'。同じアカウントの保存権限を確認してください':response.status===413?'。中継用の保存容量を確認してください':'';
      throw Object.assign(Error('クラウドへの通信が失敗しました（HTTP '+response.status+detail+'）'),{status:response.status,code});
