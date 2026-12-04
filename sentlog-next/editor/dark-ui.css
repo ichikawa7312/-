@@ -86,3 +86,7 @@ button.active, .manager-primary { background: var(--primary); color: var(--on-pr
 :is(.sl-memo-panel, form[role=dialog]) [role=alert], .sl-memo-error, .sl-memo-panel .sl-memo-delete {
   color: var(--danger-ink) !important;
 }
+
+.toolbar button, .sidebar button, .inspector button, .modal-card button {
+  background-image: var(--button-face);
+}

@@ -20,11 +20,11 @@ h1{font-size:clamp(1.55rem,5vw,2rem);margin:10px 0 24px;overflow-wrap:anywhere}h
 form{background:var(--surface);border:1px solid var(--edge);border-radius:8px;padding:18px}form label{display:block;margin-bottom:8px;font-weight:650}
 .inline,.section-head{display:flex;align-items:center;gap:10px}.inline input{min-width:0;flex:1}input,button{font:inherit}
 input:not([type=file]){padding:10px;border:1px solid var(--input-edge);border-radius:4px;min-height:46px}
-button,.file-button{border:0;border-radius:4px;background:var(--primary);color:var(--on-primary);padding:10px 16px;font-weight:650;cursor:pointer;min-height:44px}
+button,.file-button{border:0;border-radius:11px;background:var(--primary);color:var(--on-primary);padding:10px 16px;font-weight:650;cursor:pointer;min-height:44px}
 button:disabled{opacity:.6}.file-button{position:relative;overflow:hidden;display:inline-flex;align-items:center}.file-button input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
 :focus-visible,.file-button:focus-within{outline:3px solid var(--mint);outline-offset:2px}
-.section-head{justify-content:space-between;margin-top:22px}.back{background:transparent;color:var(--mint);padding:0;text-decoration:underline}
-.rows{padding:0;list-style:none}.rows li{background:var(--surface);border-bottom:1px solid var(--edge);padding:8px 12px;overflow-wrap:anywhere}.rows button,.rows a{background:none;color:var(--ink);text-align:left;min-height:44px;display:flex;align-items:center;padding:6px 0;width:100%;overflow-wrap:anywhere}.rows .empty{font-size:.95rem;color:var(--subtle);padding:14px}
+.section-head{justify-content:space-between;margin-top:22px}.back{background:var(--control);color:var(--mint);padding:0 12px}
+.rows{padding:0;list-style:none}.rows li{background:var(--surface);border-bottom:1px solid var(--edge);padding:8px 12px;overflow-wrap:anywhere}.rows button,.rows a{background:var(--control);color:var(--ink);text-align:left;min-height:44px;display:flex;align-items:center;padding:6px 10px;width:100%;overflow-wrap:anywhere}.rows .empty{font-size:.95rem;color:var(--subtle);padding:14px}
 #message{color:var(--mint);white-space:pre-line}#message.error{color:var(--danger-ink)}
 
 [hidden]{display:none!important}
@@ -34,7 +34,7 @@ dialog{background:var(--surface);width:min(400px,calc(100% - 32px));max-height:c
 dialog::backdrop{background:#000b}
 dialog h2{margin:0;font-size:1.25rem}
 .dialog-head,.home-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.quiet{padding:0 4px;background:transparent;color:var(--mint)}
+.quiet{padding:0 12px;background:var(--control);color:var(--mint)}
 .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 #project-form{padding:16px 0 0;border:0}
 #project-form input{width:100%}
@@ -50,9 +50,8 @@ dialog h2{margin:0;font-size:1.25rem}
 .project-open small{display:block;color:var(--subtle);font-size:.75rem;font-weight:400}
 .project-actions{display:flex;align-items:center;gap:8px}
 .project-list .project-actions button{width:auto;white-space:nowrap;padding:0 8px;font-size:.88rem}
-.project-list .project-send{color:var(--mint)}
-.project-list .project-delete{color:var(--danger-ink)}
-.project-actions button:hover,.project-open:hover{text-decoration:underline}
+.project-list .project-send{background-color:#173b34;color:var(--mint)}
+.project-list .project-delete{background-color:#3a2828;color:var(--danger-ink)}
 .project-status{margin:0 0 6px;color:var(--mint);font-size:.9rem}
 .project-status:empty{display:none}
 @media(max-width:420px){
@@ -64,6 +63,8 @@ dialog h2{margin:0;font-size:1.25rem}
 @media(max-width:360px){
   .brand{gap:6px}
   .brand-mark{width:48px}
+  .project-list li{padding-inline:7px}
+  .project-list .project-open{padding-inline:6px}
   .brand strong{font-size:1.1rem}
   .edition,.header-action{font-size:.85rem}
 }
@@ -89,3 +90,10 @@ dialog h2{margin:0;font-size:1.25rem}
 input:not([type=file]),select,textarea{background:var(--bar);color:var(--ink)}
 input::placeholder,textarea::placeholder{color:var(--subtle);opacity:1}
 button:disabled{cursor:default}
+
+main summary{width:fit-content;max-width:100%;padding:9px 12px;border-radius:10px;background:var(--control);cursor:pointer}
+main details[open]>summary{margin-bottom:8px}
+.drawing-row details button+button{margin-top:5px}
+
+main button, main .rows button, dialog button, .file-button, main summary{background-image:var(--button-face)}
+button:disabled,.rows button:disabled,.file-button:has(input:disabled){background-image:none}

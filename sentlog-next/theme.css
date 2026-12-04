@@ -14,3 +14,39 @@
   --danger-ink: #ffaca6;
   --warning-ink: #f7cd88;
 }
+
+/* The bevel sits inside the control so the hit area and surrounding layout stay fixed. */
+:root {
+  --button-pressed-offset: 0 1px;
+  --button-transition: 100ms;
+  --button-face: linear-gradient(to bottom, rgb(255 255 255 / 11%), transparent 52%, rgb(0 0 0 / 10%));
+  --button-raised: inset 0 1px 0 rgb(255 255 255 / 24%),
+    inset 0 3px 5px -2px rgb(255 255 255 / 16%),
+    inset 0 -2px 1px rgb(0 0 0 / 30%),
+    0 2px 0 #070909, 0 3px 5px rgb(0 0 0 / 36%);
+  --button-down: inset 0 2px 4px rgb(0 0 0 / 46%),
+    inset 0 -1px 0 rgb(255 255 255 / 12%);
+}
+/* Keep the text-only account link, camera shutter, photos and picker wheel in their native forms. */
+:where(button, .file-button, summary, .ledger-download-ready, .sl-export-save, .sl-filter-save):not(:where(.header-action, .sl-camera-image-button, #slCameraShutter, [role="option"])) {
+  box-shadow: var(--control-shadow, var(--button-raised));
+  translate: var(--control-offset, none);
+  transition: box-shadow var(--button-transition) ease-out, translate var(--button-transition) ease-out;
+}
+:where(button, .file-button, summary, .ledger-download-ready, .sl-export-save, .sl-filter-save):active {
+  --control-shadow: var(--button-down);
+  --control-offset: var(--button-pressed-offset);
+}
+button[aria-pressed="true"], button[data-tool].active {
+  --control-shadow: var(--button-down);
+}
+button:disabled, .file-button:has(input:disabled), button[aria-disabled="true"] {
+  --control-shadow: none;
+  --control-offset: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --button-pressed-offset: none;
+    --button-transition: 0s;
+  }
+}
