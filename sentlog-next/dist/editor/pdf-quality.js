@@ -141,7 +141,7 @@
       canvas.style.width=state.width+'px';canvas.style.height=state.height+'px';
       svg.setAttribute('width',state.width);svg.setAttribute('height',state.height);
       svg.setAttribute('viewBox',`0 0 ${state.width} ${state.height}`);
-      empty.style.display='none';selected=null;drawing=null;fit();render();updatePageUI();
+      empty.style.display='none';selected=null;drawing=null;fit();svg.replaceChildren();updatePageUI();
       buffer=document.createElement('canvas');buffer.width=pixels.width;buffer.height=pixels.height;
       const context=buffer.getContext('2d',{alpha:false});
       if(!context)throw new Error('PDFの表示領域を確保できません');
@@ -168,10 +168,29 @@
   };
   // Avoid dynamic code generation in the pinned PDF.js 3.x rendering engine.
   if(window.pdfjsLib){
+    // Start the PDF interpreter while the unbound editor waits for a drawing.
+    // Give it to the first PDF only. Each later document gets its own worker.
+    let preparedWorker;
+    if (location.hash === '#prepare' && pdfjsLib.PDFWorker) {
+      try {
+        const worker = new pdfjsLib.PDFWorker();
+        preparedWorker = worker;
+        worker.promise.catch(() => {
+          if (preparedWorker === worker) preparedWorker = null;
+          worker.destroy();
+        });
+        window.addEventListener('pagehide',() => worker.destroy(),{once:true});
+      } catch { /* Opening a PDF will start its worker normally. */ }
+    }
     const getDocument=pdfjsLib.getDocument.bind(pdfjsLib);
     window.pdfjsLib={...pdfjsLib,getDocument:function(source){
-      if(source && typeof source==='object' && !(source instanceof ArrayBuffer) && !ArrayBuffer.isView(source))
+      if(source && typeof source==='object' && !(source instanceof ArrayBuffer) && !ArrayBuffer.isView(source)) {
         source={...source,isEvalSupported:false};
+        if (preparedWorker && !source.worker) {
+          source.worker = preparedWorker;
+          preparedWorker = null;
+        }
+      }
       return getDocument(source);
     }};
   }

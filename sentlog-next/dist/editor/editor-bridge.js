@@ -52,9 +52,12 @@
   async function init() {
     if (initializing) return initializing;
     initializing = (async () => {
+      if (location.hash === '#prepare' && window.parent !== window && !window.parent.arkEditor) {
+        await new Promise(resolve => window.addEventListener('ark-open-drawing',resolve,{once:true}));
+      }
       host = window.parent !== window && window.parent.arkEditor;
       if (!host) throw Error('案件の図面一覧から開いてください。');
-      session = await host.load();
+      session = await (host.initialLoad || host.load());
       if (!session?.item?.hash || !session?.project?.id) throw Error('図面を特定できません。');
       const {project,item} = session;
       activeKey = drawingPrefix + item.hash;
@@ -176,7 +179,7 @@
     remoteWaiting = true;
     generation++;
     remoteCandidate = value && !saving && !failed && !queued.size ? {value,generation} : null;
-    void refresh();
+    return refresh();
   }
 
   async function refresh() {
@@ -282,7 +285,7 @@
       remoteHandler = fn;
       interactive = isInteracting;
       watch = host.onChanges?.(queueRemote);
-      queueRemote();
+      return queueRemote();
     },
     release() { watch?.(); watch = null; },
     refresh,

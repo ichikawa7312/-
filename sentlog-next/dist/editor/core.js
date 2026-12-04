@@ -144,7 +144,8 @@ async function openDrawing(projectId,drawingId){
   catch(error){throw new Error('保存した図面の記録を読み込めません。', {cause:error})}
   state.project=p.name;state.pageSettings=state.pageSettings||{};state.pdfPageInfo=state.pdfPageInfo||{};state.pageRotations=state.pageRotations||{};state.leaderMarker=state.leaderMarker||'open-circle';state.shapes=state.shapes||[];state.shapes.forEach(s=>s.photos=s.photos||[]);
   selected=null;drawing=null;panStart=null;labelDrag=null;pdfDoc=null;clearAllHistory();showEditor();$('fileName').textContent=state.fileName||d.fileName||'未読込';syncLeaderMarkerUI();rebuildNumberingState();
-  empty.style.display='grid';svg.innerHTML='';ctx.clearRect(0,0,canvas.width,canvas.height);updatePageUI();render();renderSelectedPhotos();
+  empty.style.display='grid';svg.innerHTML='';ctx.clearRect(0,0,canvas.width,canvas.height);updatePageUI();
+  if (!/\.pdf$/i.test(d.fileName || d.name || '')) {render();renderSelectedPhotos();}
   const file = await getBackgroundFile(drawingId);
   if (!current()) return;
   if (!file) throw new Error('この端末に元の図面がありません。通信できる状態で取り込んでください。');

@@ -22,25 +22,50 @@ const guest = new DeviceStore();
 let activeEditor, unmountArchive;
 const editingProject = () => activeEditor && selected?.id;
 
+// One unbound editor can prepare its tools while the drawing list is visible.
+let preparedFrame;
+function makeDrawingFrame() {
+  const frame = document.createElement('iframe');
+  frame.allow = 'camera; fullscreen';
+  frame.title = '図面の作図画面';
+  frame.src = './editor/index.html#prepare';
+  return frame;
+}
+function prepareDrawingFrame() {
+  if (activeEditor || preparedFrame) return;
+  preparedFrame = makeDrawingFrame();
+  const workbench = byId('drawing-workbench');
+  workbench.inert = true;
+  workbench.hidden = false;
+  byId('drawing-frame').replaceChildren(preparedFrame);
+}
 function dismissEditor() {
+  preparedFrame = undefined;
   activeEditor = undefined;
   byId('drawing-frame').replaceChildren(); byId('drawing-workbench').hidden = true;
   delete window.arkEditor;
 }
 async function openDrawing(store,project,item) {
-  if (activeEditor || busy || store !== local) return;
+  if (activeEditor || busy || store !== local || selected?.id !== project.id) return;
   const session = createEditorSession({store,project,item,source:fetchOriginal,onSave:schedule,
     onClose:async () => {
       if (activeEditor !== session) return;
       dismissEditor();
       await showProject(project); schedule();
     }});
+  // Read the selected original while the drawing tools load. The bridge handles any error.
+  session.initialLoad = session.load();
+  session.initialLoad.catch(() => {});
   activeEditor = session;
   window.arkEditor = session;
-  const frame = document.createElement('iframe');
+  const frame = preparedFrame || makeDrawingFrame();
+  preparedFrame = undefined;
   frame.title = (item.label || item.name) + ' 作図・現場記録';
-  frame.allow = 'camera; fullscreen'; frame.src = './editor/index.html';
-  byId('drawing-workbench').hidden = false; byId('drawing-frame').replaceChildren(frame);
+  const workbench = byId('drawing-workbench');
+  workbench.inert = false;
+  workbench.hidden = false;
+  if (!frame.isConnected) byId('drawing-frame').replaceChildren(frame);
+  frame.contentWindow?.dispatchEvent(new Event('ark-open-drawing'));
 }
 
 function drawRow(list,store,project,item,index,drawings) {
@@ -328,6 +353,7 @@ function accountView() {
   setSyncState(user ? '端末に保存してから同期します。' : '端末専用の案件はこのブラウザーに保存されます。');
 }
 async function showHome() {
+  if (preparedFrame) dismissEditor();
   const view = ++revision;
   selected = undefined; detail.hidden = true; home.hidden = false;
   byId('projects').replaceChildren();
@@ -406,7 +432,11 @@ async function showProject(project) {
   if (view !== revision || store !== local) return;
   const plans = byId('pdf-list'); plans.replaceChildren();
   drawings.forEach((item,i) => drawRow(plans,store,project,item,i,drawings));
-  if (!drawings.length) row(plans,'図面はまだありません。',true);
+  if (drawings.length) prepareDrawingFrame();
+  else {
+    if (preparedFrame) dismissEditor();
+    row(plans,'図面はまだありません。',true);
+  }
   const photos = byId('photo-list'); photos.replaceChildren();
   const images = items.filter(a => a.kind === 'preview' || a.kind === 'photo').sort((a,b) => a.created-b.created);
   for (const item of images) {

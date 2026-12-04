@@ -251,8 +251,9 @@
     if (!workspace.projects[0].damageNamesV1 && session.state?.arkDamageNames)
       workspace.projects[0].damageNamesV1 = session.state.arkDamageNames;
     await openDrawing(session.project.id,session.item.hash);
+    await api.settled();
     loaded = true;
-    api.watch(applyRemote,isInteracting);
+    await api.watch(applyRemote,isInteracting);
     api.ready();
   })().catch(err => {
     const error = document.getElementById('errorBanner');
