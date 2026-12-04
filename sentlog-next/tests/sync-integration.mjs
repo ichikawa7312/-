@@ -47,7 +47,17 @@ const pdfHeader=files.find(x=>x.kind==='pdf');
 assert.equal(await deviceB.hasFile(pdfHeader.hash),0);
 assert.equal(await digestFile(await obtainFile(second,deviceB,pdfHeader)),await digestFile(pdf));
 await restarted.requestOriginal(original);
-await syncData(first,restarted,plan.id);
+const sameName = await restarted.createProject(plan.name);
+const otherFile = new File([crypto.randomUUID()], 'photo.jpg', {type:'image/jpeg'});
+const otherOriginal = {...await describe('original',otherFile),project:sameName.id};
+await restarted.storeAssets([{data:otherOriginal,file:otherFile,upload:false}]);
+await restarted.requestOriginal(otherOriginal);
+await syncData(first,restarted,plan.id,undefined,{onlyThisProject:true});
+assert.equal((await restarted.pending()).filter(entry=>entry.data.project===sameName.id && entry.manual).length,1);
+assert.equal((await first.from('ark_attachments').select('digest').eq('owner_id',user.id)
+  .eq('project_id',sameName.id).eq('kind','original')).data.length,0);
+console.log('PASS row upload uses project ID and leaves another same-name case and its queued original untouched');
+await syncData(first,restarted,sameName.id);
 await syncData(second,deviceB,plan.id);
 assert.equal((await deviceB.attachments(plan.id)).filter(a=>a.kind==='original').length,1);
 assert.equal(await deviceB.hasFile(original.hash),0);

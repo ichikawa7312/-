@@ -18,35 +18,42 @@
         <strong>アルクログ</strong>
       </div>
       <span class="edition">検証版</span>
+      <button id="account-toggle" class="header-action" type="button" aria-haspopup="dialog" aria-controls="account-dialog">ログイン</button>
     </div>
   </header>
-  <main>
-    <section class="account-box" aria-label="アカウントと同期">
+  <dialog id="account-dialog" aria-labelledby="account-title">
+      <div class="dialog-head"><h2 id="account-title">ログイン</h2><button type="button" class="quiet" id="account-close">閉じる</button></div>
       <div class="account-summary"><div><strong id="who">端末専用</strong><small id="sync-state" role="status">ログインすると、同じアカウントの端末間で共有できます。</small></div>
-        <button id="account-toggle" type="button" aria-expanded="false">ログイン</button>
         <button id="sync-now" type="button" hidden>今すぐ同期</button>
         <button id="sign-out" class="secondary" type="button" hidden>ログアウト</button>
       </div>
-      <form id="auth-form" hidden>
+      <form id="auth-form">
         <label for="email">メールアドレス</label><input id="email" type="email" autocomplete="username" required>
         <label for="password">パスワード</label><input id="password" type="password" autocomplete="current-password" required>
         <div class="actions"><button id="submit-login" value="login">ログイン</button><button class="secondary" value="signup">新版のアカウントを作成</button></div>
         <small>新版用の登録が必要です。登録後に届くメールで確認してください。</small>
       </form>
       <p id="auth-message" role="status"></p>
-    </section>
+  </dialog>
+  <dialog id="add-dialog" aria-labelledby="add-title">
+    <h2 id="add-title">案件を追加</h2>
+    <form id="project-form">
+      <label for="name">案件名</label>
+      <input id="name" maxlength="120" placeholder="現場名を入力" required autofocus>
+      <p id="add-message" role="status"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" id="add-cancel">キャンセル</button><button type="submit" id="add-submit">追加</button></div>
+    </form>
+  </dialog>
+  <main>
+    <p id="sync-alert" role="status" hidden></p>
     <section id="home">
-      <h1>案件一覧</h1>
+      <div class="home-heading"><h1>案件一覧</h1><button type="button" id="add-open" aria-haspopup="dialog" aria-controls="add-dialog">案件を追加</button></div>
+      <ul id="projects" class="rows project-list" aria-label="保存した案件"></ul>
       <details id="import-panel" hidden><summary>端末専用の案件を取り込む</summary>
         <label for="import-case">このブラウザーに保存した案件</label>
         <select id="import-case"></select>
         <button id="import-now" type="button">このアカウントにコピー</button>
       </details>
-      <form id="project-form">
-        <label for="name">案件名</label>
-        <div class="inline"><input id="name" maxlength="120" placeholder="現場名を入力" required><button>案件を追加</button></div>
-      </form>
-      <ul id="projects" class="rows" aria-label="保存した案件"></ul>
       <div id="held-cases"></div><button id="cleanup-retry" class="secondary" type="button" hidden>中断したクラウド整理を再開</button>
     </section>
     <section id="detail" hidden>

@@ -16,6 +16,7 @@ let local = new DeviceStore(user?.id);
 let selected, busy = false, revision = 0;
 let syncing = false, requested = false, timer;
 let authEpoch = 0;
+let caseNotice, guestImportId;
 let channel;
 const guest = new DeviceStore();
 let activeEditor, unmountArchive;
@@ -80,30 +81,72 @@ function drawRow(list,store,project,item,index,drawings) {
   wrap.append(open,options); row(list,wrap);
 }
 
-async function sendOriginals() {
-  const store=local, project=selected;
-  if (!project || !store.owner || busy) return;
-  if (!navigator.onLine) { message('原本の送信はオンラインで行ってください。',true); return; }
+function reportCase(store,project,text,error=false) {
+  if (store !== local) return;
+  const previous = caseNotice && byId('case-status-' + caseNotice.id);
+  if (previous) previous.textContent = '';
+  caseNotice = {id:project.id,text,error};
+  const status = selected?.id === project.id ? byId('original-status') : byId('case-status-' + project.id);
+  if (status) {
+    status.textContent = text;
+    status.classList.toggle('error',error);
+  }
+}
+
+function openAccount(project) {
+  if (busy) return;
+  guestImportId = !user && project ? project.id : undefined;
+  message(project ? '「' + project.name + '」の原本写真を送信するには、ログイン後にこの案件をアカウントにコピーしてください。' : '',false,'auth-message');
+  byId('account-dialog').showModal();
+  (user ? byId('account-close') : byId('email')).focus();
+}
+
+async function sendOriginals(store,project) {
+  if (!project || store !== local || busy) return;
+  if (!store.owner) { openAccount(project); return; }
+  if (!navigator.onLine) { reportCase(store,project,'原本の送信はオンラインで行ってください。',true); return; }
   lock(true);
-  const status = byId('original-status');
   try {
+    reportCase(store,project,'この端末にある原本を確認中…');
     const api = await apiFor(store.owner);
     const files = (await store.attachments(project.id)).filter(a => a.kind === 'original' || a.kind === 'photo');
     const pending = [];
     for (const item of files) {
       if (await store.hasFile(item.hash) && !(await store.meta('cloud/' + project.id + '/' + item.hash))) pending.push(item);
     }
-    if (!pending.length) { status.textContent = 'この端末に未送信の原本はありません。'; return; }
-    if (!confirm(project.name + 'の写真原本 ' + pending.length + '件をSupabaseに送りますか？')) return;
+    if (store !== local) return;
+    if (!pending.length) { reportCase(store,project,'この端末に未送信の原本はありません。'); return; }
+    if (!confirm('「' + project.name + '」の原本写真 ' + pending.length + '件を送信しますか？')) {
+      reportCase(store,project,''); return;
+    }
     for (const [i,item] of pending.entries()) {
-      if (store !== local) break;
-      status.textContent = '原本を送信・照合中 ' + (i+1) + ' / ' + pending.length;
-      await store.requestOriginal(item); await syncData(api,store,project.id,editingProject);
+      if (store !== local) return;
+      reportCase(store,project,'原本を送信・照合中 ' + (i+1) + ' / ' + pending.length);
+      await store.requestOriginal(item);
+      await syncData(api,store,project.id,editingProject,{onlyThisProject:true});
       await downloadVerified(api,store,item);
       await store.setMeta('cloud/' + project.id + '/' + item.hash,{hash:item.hash,bytes:item.bytes,when:Date.now()});
     }
-    if (store === local) status.textContent = pending.length + '件の原本を送信し、受信データとの一致を確認しました。';
-  } catch(e) { status.textContent = '送信・照合を完了できませんでした。' + explain(e); }
+    reportCase(store,project,pending.length + '件の原本写真を送信し、端末の原本との一致を確認しました。');
+  } catch(e) { reportCase(store,project,'送信・照合を完了できませんでした。' + explain(e),true); }
+  finally { lock(false); }
+}
+
+async function purgeProject(api,store,project) {
+  return store.owner ? confirmCloudPurge({api,store,project}) : confirmLocalCasePurge({api,store,project});
+}
+
+async function deleteListedProject(store,project) {
+  if (busy || store !== local) return;
+  lock(true);
+  try {
+    const api = store.owner ? await apiFor(store.owner) : null;
+    if (store !== local) return;
+    const result = await purgeProject(api,store,project);
+    if (result.cancelled || store !== local) return;
+    await showHome();
+    message('「' + project.name + '」を削除しました。');
+  } catch(e) { reportCase(store,project,explain(e),true); }
   finally { lock(false); }
 }
 
@@ -134,7 +177,7 @@ async function caseOperations(store,project,assets,view) {
     run('照合して端末の原本を削除',api => confirmLocalOriginalPurge({api,store,project,original:originals[choose.selectedIndex]}));
     run('PC保管済みのクラウド原本を削除',api => confirmCloudPurge({api,store,project,original:originals[choose.selectedIndex]}));
   }
-  run('PC保管済みの案件を削除',api => store.owner ? confirmCloudPurge({api,store,project}) : confirmLocalCasePurge({api,store,project}));
+  run('PC保管済みの案件を削除',api => purgeProject(api,store,project));
   if (view===revision) panel.append(section);
 }
 
@@ -209,7 +252,7 @@ function subscribe(owner) {
     if (status === 'SUBSCRIBED' && channel === current) schedule();
   });
 }
-async function importOptions() {
+async function importOptions(requestedId) {
   const active = local, panel = byId('import-panel');
   panel.hidden = true;
   if (!user) return;
@@ -219,6 +262,10 @@ async function importOptions() {
   select.replaceChildren();
   for (const p of options) select.add(new Option(p.name,p.id));
   panel.hidden = false;
+  if (requestedId && options.some(p => p.id === requestedId)) {
+    select.value = requestedId; panel.open = true;
+    select.focus();
+  }
 }
 byId('import-now').onclick = async () => {
   if (busy || !user) return;
@@ -262,30 +309,61 @@ function row(list, content, empty = false) {
 }
 function lock(value) {
   busy = value;
-  for (const id of ['back','drawings','photos','keep-files','sign-out','account-toggle','import-now','send-originals']) byId(id).disabled = value;
+  for (const id of ['back','drawings','photos','keep-files','sign-out','account-toggle','import-now','send-originals','add-open','add-cancel','add-submit']) byId(id).disabled = value;
+  for (const button of byId('projects').querySelectorAll('button')) button.disabled = value;
+}
+function setSyncState(text,attention=false) {
+  byId('sync-state').textContent = text;
+  const alert = byId('sync-alert');
+  alert.hidden = !attention;
+  alert.textContent = attention ? text : '';
 }
 function accountView() {
   byId('who').textContent = user?.email || '端末専用';
-  byId('account-toggle').hidden = Boolean(user);
+  byId('account-toggle').textContent = byId('account-title').textContent = user ? 'アカウント' : 'ログイン';
   byId('sign-out').hidden = byId('sync-now').hidden = !user;
   byId('keep-files').hidden = !user || !selected;
-  if (user) byId('auth-form').hidden = true;
-  byId('sync-state').textContent = user ? '端末に保存してから同期します。' : '端末専用の案件はこのブラウザーに保存されます。';
+  byId('auth-form').hidden = Boolean(user);
+  setSyncState(user ? '端末に保存してから同期します。' : '端末専用の案件はこのブラウザーに保存されます。');
 }
 async function showHome() {
   const view = ++revision;
   selected = undefined; detail.hidden = true; home.hidden = false;
   byId('projects').replaceChildren();
-  const items = await activeProjects(local,await local.projects());
-  if (view !== revision) return;
+  const store = local;
+  const items = await activeProjects(store,await store.projects());
+  if (view !== revision || store !== local) return;
   const list = byId('projects');
+  const counts = new Map();
+  for (const p of items) counts.set(p.name,(counts.get(p.name) || 0) + 1);
   for (const item of items.sort((a,b) => b.created - a.created)) {
-    const button = document.createElement('button'); button.textContent = item.name;
-    button.onclick = () => {
-      if (busy) return;
+    const li = document.createElement('li');
+    const line = document.createElement('div'); line.className = 'project-line';
+    const open = document.createElement('button'); open.type = 'button'; open.className = 'project-open';
+    open.textContent = item.name;
+    if (counts.get(item.name) > 1) {
+      const note = document.createElement('small');
+      note.textContent = new Date(item.created).toLocaleString('ja-JP') + ' · ' + item.id.slice(0,6);
+      open.append(note);
+    }
+    open.onclick = () => {
+      if (busy || store !== local) return;
       message(); showProject(item).catch(e => message(explain(e),true)); schedule();
     };
-    row(list, button);
+    const actions = document.createElement('div'); actions.className = 'project-actions';
+    const send = document.createElement('button'); send.type = 'button'; send.className = 'project-send';
+    send.textContent = '原本写真送信'; send.onclick = () => sendOriginals(store,item);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'project-delete';
+    remove.textContent = '削除'; remove.onclick = () => deleteListedProject(store,item);
+    actions.setAttribute('role','group'); actions.setAttribute('aria-label',open.textContent + 'の操作');
+    actions.append(send,remove); line.append(open,actions);
+    const status = document.createElement('p'); status.className = 'project-status';
+    status.id = 'case-status-' + item.id; status.setAttribute('role','status');
+    if (caseNotice?.id === item.id) {
+      status.textContent = caseNotice.text; status.classList.toggle('error',caseNotice.error);
+    }
+    for (const button of [open,send,remove]) button.disabled = busy;
+    li.append(line,status); list.append(li);
   }
   if (!items.length) row(list,'保存した案件はまだありません。',true);
   const held=await heldProjects(local);
@@ -317,6 +395,8 @@ async function saveCopy(store, item) {
 }
 async function showProject(project) {
   const view = ++revision;
+  byId('original-status').textContent = caseNotice?.id === project.id ? caseNotice.text : '';
+  byId('original-status').classList.toggle('error',caseNotice?.id === project.id && caseNotice.error);
   selected = project; home.hidden = true; detail.hidden = false;
   byId('keep-files').hidden = !user; byId('title').textContent = project.name;
   const store = local;
@@ -351,15 +431,15 @@ function schedule() {
 async function runSync() {
   if (!user) return;
   if (syncing) { requested = true; return; }
-  if (!navigator.onLine) { byId('sync-state').textContent = 'オフライン・接続が戻ると同期します。'; return; }
+  if (!navigator.onLine) { setSyncState('オフライン・接続が戻ると同期します。',true); return; }
   syncing = true;
   const store = local, id = selected?.id;
-  byId('sync-state').textContent = '同期中…';
+  setSyncState('同期中…');
   try {
     const previous = id && await store.meta('cursor/' + id);
     const deferred = await syncData(await apiFor(store.owner),store,id,editingProject);
     if (local === store && deferred.has(id) && editingProject() === id) {
-      byId('sync-state').textContent = 'この案件はクラウドで削除済みです。作図を終えて図面を閉じると、端末の追加記録をPCに保管できます。';
+      setSyncState('この案件はクラウドで削除済みです。作図を終えて図面を閉じると、端末の追加記録をPCに保管できます。',true);
       return;
     }
     if (local !== store) return;
@@ -373,10 +453,10 @@ async function runSync() {
       if (selected) await showProject(selected); else await showHome();
     }
     const n = (await store.pending()).length;
-    if (local === store) byId('sync-state').textContent = n ? '送信待ち ' + n + '件' :
-      '同期済み ' + new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'});
+    if (local === store) setSyncState(n ? '送信待ち ' + n + '件' :
+      '同期済み ' + new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),Boolean(n));
   } catch (e) {
-    if (store === local) byId('sync-state').textContent = '同期を完了できませんでした。' + explain(e);
+    if (store === local) setSyncState('同期を完了できませんでした。' + explain(e),true);
   } finally {
     syncing = false;
     if (requested) { requested = false; schedule(); }
@@ -389,6 +469,9 @@ async function chooseAccount(next) {
     await frame?.contentWindow?.ArkField?.settled?.();
     dismissEditor();
   }
+  const requestedId = !user && next ? guestImportId : undefined;
+  guestImportId = undefined; caseNotice = undefined;
+  for (const id of ['account-dialog','add-dialog']) if (byId(id).open) byId(id).close();
   ++revision; selected = undefined;
   user = next ? {id:next.id,email:next.email} : null;
   if (user) localStorage.setItem(rememberedKey,JSON.stringify(user)); else localStorage.removeItem(rememberedKey);
@@ -396,7 +479,7 @@ async function chooseAccount(next) {
   byId('pdf-list').replaceChildren(); byId('photo-list').replaceChildren();
   byId('password').value = '';
   message(); message('',false,'auth-message'); accountView();
-  archiveView(); subscribe(user?.id); await Promise.all([showHome(),importOptions()]); schedule();
+  archiveView(); subscribe(user?.id); await Promise.all([showHome(),importOptions(requestedId)]); schedule();
 }
 auth.onAuthStateChange((event,session) => {
   const epoch = ++authEpoch;
@@ -408,12 +491,16 @@ auth.onAuthStateChange((event,session) => {
     }
   },0);
 });
-byId('account-toggle').onclick = () => {
-  const form = byId('auth-form');
-  form.hidden = !form.hidden;
-  byId('account-toggle').setAttribute('aria-expanded',String(!form.hidden));
-  if (!form.hidden) byId('email').focus();
+byId('account-toggle').onclick = () => openAccount();
+byId('account-close').onclick = () => byId('account-dialog').close();
+byId('account-dialog').onclose = () => { guestImportId = undefined; };
+byId('add-open').onclick = () => {
+  if (busy) return;
+  byId('project-form').reset(); message('',false,'add-message');
+  byId('add-dialog').showModal(); byId('name').focus();
 };
+byId('add-cancel').onclick = () => byId('add-dialog').close();
+byId('add-dialog').oncancel = event => { if (busy) event.preventDefault(); };
 byId('auth-form').onsubmit = async event => {
   event.preventDefault();
   const registering = event.submitter?.value === 'signup';
@@ -443,16 +530,16 @@ byId('sign-out').onclick = async () => {
 byId('project-form').onsubmit = async event => {
   event.preventDefault();
   const name = byId('name').value.trim(), store = local;
-  if (!name || busy) return;
-  const button = event.currentTarget.querySelector('button'); button.disabled = true;
+  if (busy) return;
+  if (!name) { message('案件名を入力してください。',true,'add-message'); byId('name').focus(); return; }
   lock(true);
   try {
     const project = await store.createProject(name);
     if (store !== local) return;
-    byId('name').value = ''; await showProject(project);
+    byId('add-dialog').close(); byId('name').value = ''; await showProject(project);
     message('この端末に案件を保存しました。'); schedule();
-  } catch (e) { message(explain(e),true); }
-  finally { lock(false); button.disabled = false; }
+  } catch (e) { message(explain(e),true,'add-message'); }
+  finally { lock(false); }
 };
 byId('back').onclick = () => { message(); showHome().catch(e => message(explain(e),true)); schedule(); };
 for (const [id,kind] of [['drawings','pdf'],['photos','photo']]) {
@@ -510,10 +597,10 @@ byId('cleanup-retry').onclick=async()=>{
     message(count ? '中断していた原本の整理を再開しました。' : '再開する原本の整理はありません。');
   } catch(e){message(explain(e),true);}
 };
-byId('send-originals').onclick = sendOriginals;
+byId('send-originals').onclick = () => sendOriginals(local,selected);
 byId('sync-now').onclick = runSync;
 window.addEventListener('online',schedule);
-window.addEventListener('offline',() => { if (user) byId('sync-state').textContent = 'オフライン・端末に保存します。'; });
+window.addEventListener('offline',() => { if (user) setSyncState('オフライン・端末に保存します。',true); });
 document.addEventListener('visibilitychange',() => { if (!document.hidden) schedule(); });
 archiveView(); accountView(); importOptions().catch(e => message(explain(e),true)); showHome().catch(e => message(explain(e),true));
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(() => message('オフライン起動の準備に失敗しました。',true));

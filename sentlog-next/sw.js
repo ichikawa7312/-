@@ -1,4 +1,4 @@
-// Build: e70633207767f688
+// Build: 4e4d39f12b9a391d
 importScripts('./assets.js');
 const prefix='arukulog-field-', name=prefix+self.ArkShell.version;
 const scope=self.registration.scope;

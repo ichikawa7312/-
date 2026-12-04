@@ -13,8 +13,8 @@ main{width:min(100% - 32px,720px);margin:auto}
 }
 .brand{display:flex;align-items:center;gap:10px}
 .brand-mark{display:block;flex:none;width:60px;height:auto}
-.brand strong{font-size:1.35rem;line-height:1.25}
-.edition{font-size:.9rem;color:#cde6e1;border-left:1px solid #79918e;padding-left:14px}
+.brand strong{font-size:1.35rem;line-height:1.25;white-space:nowrap}
+.edition{font-size:.9rem;color:#cde6e1;border-left:1px solid #79918e;padding-left:14px;white-space:nowrap}
 main{padding:22px 0 72px}.notice{margin:0 0 28px;border-left:3px solid #45998e;padding:9px 12px;color:#385965;font-size:.95rem;line-height:1.65}
 h1{font-size:clamp(1.55rem,5vw,2rem);margin:10px 0 24px;overflow-wrap:anywhere}h2{font-size:1.15rem}
 form{background:white;border:1px solid #cbd8dc;border-radius:8px;padding:18px}form label{display:block;margin-bottom:8px;font-weight:650}
@@ -28,9 +28,47 @@ button:disabled{opacity:.6}.file-button{position:relative;overflow:hidden;displa
 #message{color:#174f58;white-space:pre-line}#message.error{color:#9c271e}
 
 [hidden]{display:none!important}
-.account-box{margin:0 0 24px;padding:14px 16px;background:#fff;border:1px solid #cbd8dc;border-radius:8px}
+.header-action{margin-inline-start:auto;padding:0 2px;background:transparent;color:white;white-space:nowrap}
+.header-action:hover,.quiet:hover{text-decoration:underline}
+dialog{width:min(400px,calc(100% - 32px));max-height:calc(100% - 32px);padding:22px;border:1px solid #cbd8dc;border-radius:12px;color:#1b303a;box-shadow:0 12px 48px #122a3540}
+dialog::backdrop{background:#13273372}
+dialog h2{margin:0;font-size:1.25rem}
+.dialog-head,.home-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.quiet{padding:0 4px;background:transparent;color:#235b62}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+#project-form{padding:16px 0 0;border:0}
+#project-form input{width:100%}
+#add-message:empty{display:none}
+#add-message.error,.project-status.error,#original-status.error{color:#9c271e}
+#sync-alert{margin:0 0 12px;color:#74471d}
+.home-heading{margin:4px 0 14px}
+.home-heading h1{margin:0}
+.project-list{margin:0 0 16px;border:1px solid #d4dfe1;border-radius:8px;overflow:hidden}
+.project-list li:last-child{border-bottom:0}
+.project-line{display:flex;align-items:center;gap:8px}
+.project-list .project-open{display:block;flex:1;min-width:0}
+.project-open small{display:block;color:#53676e;font-size:.75rem;font-weight:400}
+.project-actions{display:flex;align-items:center;gap:8px}
+.project-list .project-actions button{width:auto;white-space:nowrap;padding:0 8px;font-size:.88rem}
+.project-list .project-send{color:#11685d}
+.project-list .project-delete{color:#9a3632}
+.project-actions button:hover,.project-open:hover{text-decoration:underline}
+.project-status{margin:0 0 6px;color:#245862;font-size:.9rem}
+.project-status:empty{display:none}
+@media(max-width:420px){
+  .top{gap:8px}
+  .edition{padding-left:8px}
+  .project-line,.project-actions{gap:4px}
+  .project-list .project-actions button{padding-inline:5px;min-width:44px}
+}
+@media(max-width:360px){
+  .brand{gap:6px}
+  .brand-mark{width:48px}
+  .brand strong{font-size:1.1rem}
+  .edition,.header-action{font-size:.85rem}
+}
 .account-summary,.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.account-summary>div{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}.account-box small{display:block;font-size:.88rem;color:#425c65;line-height:1.5;margin-top:3px}
+.account-summary>div{flex:1 1 100%;min-width:0;overflow-wrap:anywhere}#account-dialog small{display:block;font-size:.88rem;color:#425c65;line-height:1.5;margin-top:3px}
 .secondary{background:#e4efef;color:#164e53}
 #auth-form{margin-top:14px;border:0;border-top:1px solid #cad7d8;padding:14px 0 0;border-radius:0}#auth-form input{width:100%;margin:0 0 12px}
 #auth-message:empty{display:none}#auth-message{color:#244b56;margin-bottom:0}#auth-message.error{color:#972b25}

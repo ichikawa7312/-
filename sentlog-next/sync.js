@@ -72,13 +72,14 @@ async function receivePages(local, store, cursorKey, makeQuery, convert) {
   }
 }
 
-export async function syncData(api, local, projectId, editingProject) {
+export async function syncData(api, local, projectId, editingProject, {onlyThisProject=false}={}) {
   if (!local.owner) throw new Error('ログイン後に同期できます。');
   const deferred = await refreshRetirements(api,local,editingProject);
   let firstError;
   const pending = await local.pending();
   for (const entry of pending) {
     const project = entry.type === 'project' ? entry.data.id : entry.data.project;
+    if (onlyThisProject && project !== projectId) continue;
     if (deferred.has(project) || await isRetiredEntry(local,entry)) continue;
     try { await sendEntry(api, local, entry); }
     catch (e) {
