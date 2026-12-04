@@ -438,7 +438,7 @@ function damageDragPreview(shape,labelOnly){
     if(!active||currentView!=='editor'||selected!==shape.id||(shape.page||1)!==state.currentPage)return;
     if(!entries.length||!entries[0].node.isConnected){
       const nodes=[...svg.querySelectorAll(selector)];
-      if(!labelOnly)nodes.push(...svg.querySelectorAll('[data-shape-move-part],[data-damage-selection]'));
+      if(!labelOnly)nodes.push(...svg.querySelectorAll('[data-damage-selection]'));
       entries=[];
       leaderGroup=null;
       for(const node of nodes){
@@ -487,6 +487,11 @@ function finishLabelDrag(markEdited){
   persist();render();
 }
 
+function startLabelDrag(shape,event){
+  labelDrag={id:shape.id,shape,drawingId:activeDrawingId,pointerId:event.pointerId,start:point(event),
+    origin:getLabelPos(shape),dx:0,dy:0,moved:false,preview:null};
+  try{$('stageWrap').setPointerCapture(event.pointerId)}catch{}
+}
 function bindLabelTarget(hit,id){
   hit.dataset.labelHitId=id;
   hit.dataset.id=id;
@@ -496,9 +501,7 @@ function bindLabelTarget(hit,id){
     ev.preventDefault();ev.stopPropagation();
     const s=state.shapes.find(x=>x.id===id);if(!s)return;
     selectShape(id);
-    const p=point(ev), lp=getLabelPos(s);
-    labelDrag={id,shape:s,drawingId:activeDrawingId,pointerId:ev.pointerId,start:p,origin:lp,dx:0,dy:0,moved:false,preview:null};
-    try{$('stageWrap').setPointerCapture(ev.pointerId)}catch{}
+    startLabelDrag(s,ev);
   });
 }
 function render(){

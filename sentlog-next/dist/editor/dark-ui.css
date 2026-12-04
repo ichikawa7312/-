@@ -90,3 +90,18 @@ button.active, .manager-primary { background: var(--primary); color: var(--on-pr
 .toolbar button, .sidebar button, .inspector button, .modal-card button {
   background-image: var(--button-face);
 }
+
+.damage-move-grips {
+  position:absolute; top:0; left:0; z-index:3; display:grid;
+  grid-template-columns:1fr 1fr; gap:3px; padding:4px;
+  background:var(--bar); color:var(--ink); border:1px solid var(--input-edge);
+  border-radius:10px; box-shadow:0 2px 7px #0005; pointer-events:none;
+}
+.damage-move-grips[hidden] { display:none; }
+.damage-move-grips span { grid-column:1/-1; text-align:center; font-size:12px; line-height:15px; }
+.damage-move-grips button {
+  min-width:76px; min-height:44px; padding:0 7px; font-size:14px; font-weight:700;
+  background-image:var(--button-face); border-radius:6px;
+  touch-action:none; pointer-events:auto; cursor:grab;
+}
+.damage-move-grips button:active { cursor:grabbing; }
