@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createClient } from '@supabase/supabase-js';
-import { apiUrl, publicKey } from '../config.js';
+import { apiUrl, publicKey } from '../dist/config.js';
 const [actor] = JSON.parse(await readFile(process.argv[2],'utf8'));
 async function session() {
   const client = createClient(apiUrl,publicKey,{auth:{autoRefreshToken:false,persistSession:false}});

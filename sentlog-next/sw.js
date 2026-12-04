@@ -1,28 +1,28 @@
-const cacheName = 'sentlog-next-lab-shell-3';
-const paths = ['index.html','app.js','account.js','sync.js','storage.js','config.js','supabase-client.js','style.css'];
-const urls = paths.map(path => new URL(path,self.registration.scope).href);
-self.addEventListener('install', event => {
-  event.waitUntil((async () => {
-    const cache = await caches.open(cacheName);
-    await Promise.all(urls.map(async url => {
-      const response = await fetch(url,{cache:'reload',redirect:'error'});
-      if (!response.ok || (url.endsWith('.js') && !/javascript/.test(response.headers.get('content-type') || ''))) {
-        throw new Error('アプリを取得できませんでした。');
-      }
-      await cache.put(url,response);
-    }));
-    await self.skipWaiting();
-  })());
-});
-self.addEventListener('activate', event => {
-  event.waitUntil((async () => {
-    await self.clients.claim();
-    await Promise.all(['sentlog-next-lab-shell-1','sentlog-next-lab-shell-2'].map(key => caches.delete(key)));
-  })());
-});
-self.addEventListener('fetch', event => {
-  if (event.request.method !== 'GET') return;
-  const url = new URL(event.request.url);
-  const key = url.href === self.registration.scope ? urls[0] : url.href;
-  if (urls.includes(key)) event.respondWith(caches.open(cacheName).then(async cache => (await cache.match(key)) || fetch(event.request)));
+// Build: f50f40d8bab2bcf4
+importScripts('./assets.js');
+const prefix='arukulog-field-', name=prefix+self.ArkShell.version;
+const scope=self.registration.scope;
+const base=new URL(scope).pathname;
+const assets=new Set(self.ArkShell.files.map(f=>base+f));
+self.addEventListener('install',event=>event.waitUntil((async()=>{
+  const cache=await caches.open(name);
+  const list=[...assets];
+  // Limit simultaneous requests on phones. Activate only after the complete editor is available offline.
+  for(let i=0;i<list.length;i+=6) await Promise.all(list.slice(i,i+6).map(async path=>{
+    const response=await fetch(path,{cache:'reload',redirect:'error'});
+    if(!response.ok || (/\.js$/.test(path) && !/javascript/i.test(response.headers.get('content-type')||''))) throw Error('アプリの取得に失敗しました');
+    await cache.put(path,response);
+  }));
+  await self.skipWaiting();
+})()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+  await self.clients.claim();
+  for(const key of await caches.keys()) if((key.startsWith(prefix)||key.startsWith('sentlog-next-lab-shell-'))&&key!==name) await caches.delete(key);
+})()));
+self.addEventListener('fetch',event=>{
+  if(event.request.method!=='GET')return;
+  const url=new URL(event.request.url);
+  if(url.origin!==new URL(scope).origin) return;
+  const path=url.pathname===base?base+'index.html':url.pathname;
+  if(assets.has(path)) event.respondWith(caches.open(name).then(async c=>(await c.match(path))||fetch(event.request)));
 });

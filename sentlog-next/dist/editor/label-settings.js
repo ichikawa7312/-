@@ -1,0 +1,99 @@
+/* v1.25: per-drawing label size, independent of PDF scale and touch targets. */
+(function () {
+  'use strict';
+  const sidebar=document.getElementById('sidebar');
+  if(!sidebar || document.getElementById('sentlogLabelSize'))return;
+  const factors=Object.freeze({small:0.8,normal:1,large:1.2});
+  const names={small:'小',normal:'標準',large:'大'};
+  const valid=value=>Object.prototype.hasOwnProperty.call(factors,value);
+  const choice=()=>valid(state.labelSize)?state.labelSize:'normal';
+  const factor=()=>factors[choice()];
+  const legacyFontSize=labelFontSize;
+  const originalBind=bindLabelTarget;
+  const originalRender=render;
+
+  // Screen-pixel font size, not PDF/world-point font size. At 25% / 50%
+  // zoom use 8.5px / 9.5px (standard), while at 100% and above preserve the
+  // existing compact 12px+ sizing. At extreme fit-to-page zoom cap at 8.5px.
+  // Do not rewrite old drawings or change the transparent 44px drag target.
+  labelFontSize=function(){
+    const z=Math.max(scale,.001);
+    const screenPx=z>=1
+      ? Math.min(14.5,12+0.65*Math.log2(z))
+      : z>=0.5
+        ? 9.5+2.5*Math.log2(z/0.5)
+        : Math.max(8.5,9.5+Math.log2(z/0.5));
+    return screenPx*factor()/z;
+  };
+
+  // The visible text shrinks; the invisible drag area must not shrink with it.
+  bindLabelTarget=function(hit,id){
+    const shape=state.shapes.find(s=>s.id===id);
+    const label=autoLabelFor(shape);
+    const fs=legacyFontSize(),zoom=Math.max(0.001,scale);
+    const coarse=matchMedia('(any-pointer:coarse)').matches || navigator.maxTouchPoints>0;
+    const minimum=(coarse?44:24)/zoom;
+    const oldWidth=Math.max(32,label.length*fs*0.72+16),oldHeight=fs+10;
+    const w=Number(hit.getAttribute('width')),h=Number(hit.getAttribute('height'));
+    const cx=Number(hit.getAttribute('x'))+w/2,cy=Number(hit.getAttribute('y'))+h/2;
+    const targetWidth=Math.max(w,oldWidth,minimum),targetHeight=Math.max(h,oldHeight,minimum);
+    hit.setAttribute('x',String(cx-targetWidth/2));hit.setAttribute('y',String(cy-targetHeight/2));
+    hit.setAttribute('width',String(targetWidth));hit.setAttribute('height',String(targetHeight));
+    hit.dataset.labelTarget='true';
+    return originalBind.call(this,hit,id);
+  };
+
+  const box=document.createElement('section');box.id='sentlogLabelSize';
+  box.style.cssText='margin:8px 0;padding:12px 0;border-top:1px solid var(--line);';
+  const title=document.createElement('div');title.id='sentlogLabelSizeTitle';
+  title.className='section-title';title.style.margin='0 0 8px';title.textContent='変状の文字サイズ';
+  const row=document.createElement('div');row.className='row';row.setAttribute('role','group');
+  row.setAttribute('aria-labelledby',title.id);
+  const help=document.createElement('div');help.className='meta';help.style.marginTop='8px';
+  help.textContent='文字サイズはこの端末だけの設定です。iPhoneは「小」、iPadは「標準」など別々に設定できます。';
+  const buttons=[];
+  function updateControls(){
+    const selectedSize=choice();
+    for(const button of buttons){
+      const active=button.dataset.labelSize===selectedSize;
+      button.classList.toggle('active',active);
+      button.setAttribute('aria-pressed',String(active));
+      button.disabled=!activeDrawingId;
+    }
+  }
+  for(const key of Object.keys(factors)){
+    const button=document.createElement('button');button.type='button';
+    button.textContent=names[key];button.dataset.labelSize=key;
+    button.style.cssText='min-height:44px;padding:8px 4px;touch-action:manipulation;';
+    button.setAttribute('aria-label','変状の文字サイズ：'+names[key]);
+    button.onclick=()=>{
+      if(!activeDrawingId || choice()===key)return;
+      state.labelSize=key;
+      // No fit(), page navigation, or PDF redraw: only the annotation text changes.
+      render();
+      try{persist();}catch(error){
+        console.error('Sentlog label size save',error);
+        showError('文字サイズを保存できませんでした。端末の空き容量を確認してください。');
+      }
+    };
+    buttons.push(button);row.appendChild(button);
+  }
+  box.append(title,row,help);
+  const marker=document.getElementById('leaderMarkerSelect')?.parentElement;
+  if(marker)marker.before(box);else sidebar.appendChild(box);
+
+  render=function(){
+    const result=originalRender.apply(this,arguments);
+    // Constant, fine screen-pixel outline: the old 4 world-pixel stroke
+    // became a bulky halo on zoom. The photo badge uses its own thinner halo.
+    const z=Math.max(scale,.001);
+    for(const text of svg.querySelectorAll('text[dominant-baseline="middle"]')){
+      const photo=String(text.textContent||'').startsWith('📷');
+      text.setAttribute('stroke-width',String((photo?1.6:2.2)/z));
+    }
+    updateControls();
+    return result;
+  };
+  updateControls();
+  if(currentView==='editor')render();
+})();

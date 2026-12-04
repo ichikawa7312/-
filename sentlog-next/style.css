@@ -26,3 +26,12 @@ button:disabled{opacity:.6}.file-button{position:relative;overflow:hidden;displa
 #import-panel{margin:0 0 16px;padding:12px;background:#eaf2f3;border-radius:6px}
 #import-panel summary{cursor:pointer;font-weight:650}#import-panel label{display:block;margin:10px 0 4px}
 #import-panel select{font:inherit;min-height:44px;max-width:100%;margin:0 8px 6px 0}
+
+#drawing-workbench{position:fixed;inset:0;background:#fff;z-index:20}
+#drawing-frame,#drawing-frame iframe{width:100%;height:100%;border:none;display:block}
+#editor-feedback{position:absolute;bottom:1rem;left:1rem;right:1rem;padding:.65rem;background:#fff2d8;color:#563e0e;pointer-events:none}
+#pdf-list .drawing-row{display:flex;gap:10px;align-items:center}.drawing-row>button{flex:1;min-width:0;gap:6px;display:block}
+.drawing-row small{display:block;font-weight:400;color:#4d646b}
+.drawing-row details{max-width:45%}.drawing-row summary,#media-options summary{cursor:pointer;font-weight:600;padding:.6rem}
+#media-options{margin:1.5rem 0;background:white;border:1px solid #cbd8dc;padding:.5rem;border-radius:6px}
+#original-status{white-space:pre-wrap;padding:.5rem}

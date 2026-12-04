@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:client": "esbuild client/supabase.js --bundle --format=esm --minify --legal-comments=eof --outfile=supabase-client.js"
+    "build:client": "esbuild client/supabase.js --bundle --format=esm --minify --legal-comments=eof --outfile=dist/supabase-client.js"
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",

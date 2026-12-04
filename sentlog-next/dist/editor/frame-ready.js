@@ -1,0 +1,1 @@
+window.sentlogAppReady = Promise.resolve();

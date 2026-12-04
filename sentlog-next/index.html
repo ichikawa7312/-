@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#182b37">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://jtxhetutjkvjkhplisaj.supabase.co wss://jtxhetutjkvjkhplisaj.supabase.co; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://jtxhetutjkvjkhplisaj.supabase.co wss://jtxhetutjkvjkhplisaj.supabase.co; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>アルクログ｜検証版</title>
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
@@ -38,17 +38,28 @@
         <div class="inline"><input id="name" maxlength="120" placeholder="現場名を入力" required><button>案件を追加</button></div>
       </form>
       <ul id="projects" class="rows" aria-label="保存した案件"></ul>
+      <div id="held-cases"></div><button id="cleanup-retry" class="secondary" type="button" hidden>中断したクラウド整理を再開</button>
     </section>
     <section id="detail" hidden>
       <button class="back" id="back">案件一覧に戻る</button>
       <h1 id="title"></h1>
-      <button id="keep-files" type="button" class="secondary" hidden>この図面・写真を端末に取り込む</button>
-      <div class="section-head"><h2>図面</h2><label class="file-button">PDFを追加<input id="drawings" type="file" accept=".pdf,application/pdf" multiple></label></div>
+      <button id="keep-files" type="button" class="secondary" hidden>図面・軽量写真をオフライン用に取り込む</button>
+      <div class="section-head"><h2>図面</h2><label class="file-button">図面を追加<input id="drawings" type="file" accept=".pdf,.dxf,application/pdf,application/dxf" multiple></label></div>
+      <div id="edit-conflicts"></div>
       <ul id="pdf-list" class="rows" aria-label="図面一覧"></ul>
       <div class="section-head"><h2>写真</h2><label class="file-button">写真を追加<input id="photos" type="file" accept="image/*" multiple></label></div>
       <ul id="photo-list" class="rows" aria-label="写真一覧"></ul>
+      <details id="media-options"><summary>写真原本の送信・保管</summary>
+        <button type="button" id="send-originals">この端末の原本を送信する</button>
+        <div id="original-status" role="status"></div><div id="case-retirement"></div>
+      </details>
     </section>
+    <div id="archive-panel"></div>
     <p id="message" role="status" aria-live="polite"></p>
   </main>
+  <section id="drawing-workbench" aria-label="図面への書き込み" hidden>
+    <div id="drawing-frame"></div>
+    <div id="editor-feedback" role="status" hidden></div>
+  </section>
 </body>
 </html>

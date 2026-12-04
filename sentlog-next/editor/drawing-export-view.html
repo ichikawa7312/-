@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ja">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data: blob:; connect-src 'self' blob: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"><script src="./drawing-export-frame.js"></script>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#111827" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="アルクログ" />
+<link rel="apple-touch-icon" href="./icon.svg" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="アルクログ" />
+<link rel="apple-touch-icon" href="./icon.svg" />
+
+<title>アルクログ</title>
+<link rel="icon" href="./icon.svg">
+
+<script src="./vendor/export-pdf.min.js"></script>
+<link rel="stylesheet" href="./field.css">
+</head>
+<body>
+<header><button id="navBackBtn" class="nav-back hidden">← 戻る</button><img src="./icon.svg" class="brand-mark" alt=""><strong id="headerTitle" class="header-title">アルクログ</strong><span class="pill" style="background:#374151;color:#fff">試作版 v1.18</span><button id="mobileSidebarBtn" class="mobile-sidebar-btn hidden">図面</button><span class="status" id="saveStatus">端末内保存</span></header>
+<section class="manager-screen" id="projectsView">
+  <div class="manager-shell">
+    <div class="manager-brand"><img src="./icon.svg" alt="アルクログ"><div><div class="manager-brand-name">アルクログ</div><div class="manager-brand-sub">現場調査・変状記録</div></div></div>
+    <div class="manager-head"><div><h1>案件一覧</h1><p>現場名を選ぶと、その案件に登録した図面を開けます。データは端末内に保存されます。</p></div><button id="newProjectBtn" class="manager-primary">＋ 新規案件</button></div>
+    <div class="manager-subbar" style="gap:8px;flex-wrap:wrap"><strong>端末間データ移行</strong><button id="exportBackupBtn" class="small">バックアップを書き出す</button><button id="importBackupBtn" class="small">バックアップを読み込む</button><input id="importBackupInput" type="file" accept="application/json,.json,.sentlog" hidden><span class="manager-card-meta">PC → iPad への案件移行にも使えます</span></div>
+    <div id="projectsGrid" class="manager-grid"></div>
+    <div id="projectsEmpty" class="manager-empty hidden">まだ案件がありません。<br>「＋ 新規案件」から現場名を登録してください。</div>
+  </div>
+</section>
+<section class="manager-screen hidden" id="drawingsView">
+  <div class="manager-shell">
+    <div class="manager-head"><div><h1 id="drawingProjectTitle">案件</h1><p>図面名を押すと編集画面が開きます。</p></div><label class="btn manager-primary" for="drawingAddInput">＋ PDF / 図面を追加</label></div>
+    <input id="drawingAddInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" hidden>
+    <div class="manager-subbar"><span>📁</span><span id="drawingProjectSummary"></span></div>
+    <div id="drawingsGrid" class="manager-grid"></div>
+    <div id="drawingsEmpty" class="manager-empty hidden">まだ図面がありません。<br>「＋ PDF / 図面を追加」から登録してください。</div>
+  </div>
+</section>
+<div class="app hidden" id="editorView">
+<aside class="sidebar" id="sidebar">
+  <div class="section-title">案件</div>
+  <div class="project"><strong id="projectNameView">案件</strong><div id="drawingNameView" class="meta">図面</div><div class="meta">図面ファイル＋描画データを端末内保存</div></div>
+  <div class="section-title">図面</div>
+  <div id="errorBanner" class="error-banner"></div>
+  <div class="stack">
+    <label class="btn" for="fileInput">この図面を差し替え</label>
+    <input id="fileInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" hidden>
+    <div id="fileName" class="meta">未読込</div>
+    <div class="row" id="pageControls" style="display:none">
+      <button id="prevPageBtn" class="small">前頁</button><div id="pageIndicator" class="page-indicator">1 / 1</div><button id="nextPageBtn" class="small">次頁</button>
+    </div>
+    <div class="rotate-row" id="rotationControls" style="display:none">
+      <button id="rotateLeftBtn" class="small" aria-label="左に90度回転">↶ 左90°</button>
+      <button id="rotateRightBtn" class="small" aria-label="右に90度回転">右90° ↷</button>
+    </div>
+    <div id="rotationStatus" class="meta" style="text-align:center;display:none">回転 0°</div>
+    <div class="section-title" style="margin-top:4px">表示倍率</div>
+    <div class="zoom-row"><button id="zoomOutBtn" aria-label="縮小">−</button><div id="zoomValue" class="zoom-value">100%</div><button id="zoomInBtn" aria-label="拡大">＋</button></div>
+    <button id="fitBtn">全体表示</button>
+    <div class="zoom-help">iPad / iPhone：2本指で拡大・縮小・移動　PC：マウスホイールで拡大・縮小</div>
+    <button id="pageSettingsSideBtn">図面設定（任意）</button>
+    <div id="scaleStatus" class="setting-status" style="justify-content:center">縮尺未設定</div>
+    <div>
+      <label>引き出し線 先端記号</label>
+      <select id="leaderMarkerSelect">
+        <option value="open-circle">○</option>
+        <option value="filled-circle">●</option>
+        <option value="arrow">矢印</option>
+        <option value="none">なし</option>
+      </select>
+    </div>
+    <button id="clearBtn">このページの描画を全削除</button>
+  </div>
+  <div class="footer-note">この図面のPDF本体と変状データは端末内に保存されます。「← 戻る」で案件内の図面一覧に戻れます。</div>
+</aside>
+<main class="workspace">
+  <div class="toolbar">
+    <button data-tool="polygon">多角形（45°/90°）</button>
+    <button data-tool="freehand-line">フリーハンド線</button>
+    <button data-tool="freehand-area">フリーハンド範囲</button>
+    <button data-tool="rect">四角形</button>
+    <button data-tool="line">線</button>
+    <button data-tool="dimension">寸法</button>
+    <button id="undoBtn" disabled>戻す</button>
+    <button id="redoBtn" disabled>進む</button>
+    <span id="mobilePageInfo" class="page-indicator" style="align-self:center"></span>
+  </div>
+  <div class="stage-wrap" id="stageWrap">
+    <div class="empty" id="empty"><div><b>PDFまたは図面画像を読み込んでください</b>PDF / PNG / JPEG の上から変状範囲を描けます。</div></div>
+    <div class="loading" id="loading">図面を読み込み中…</div>
+    <div class="stage" id="stage">
+      <canvas class="background" id="bgCanvas"></canvas>
+      <svg class="svg" id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
+    </div>
+  </div>
+</main>
+<aside class="inspector" id="inspector">
+  <div class="mobile-handle" id="mobileHandle">変状情報 ▲</div>
+  <div class="section-title">選択中の変状</div>
+  <div class="stack">
+    <div><label>損傷種類</label><select id="damageType"><option>腐食</option><option>浮き</option><option>剥離</option><option>漏水</option><option>漏水箇所</option><option>ひび割れ</option><option>その他</option></select></div>
+    <div id="damageNumberField" data-number-ui="type-only-v156"><label for="typeNo">変状No.</label><input id="typeNo" value="未採番" readonly></div>
+    <!-- no-optional-symbol-v157: the damage number is followed by the member. -->
+    <div><label>部材</label><input id="member" placeholder="例：G1 上フランジ"></div>
+    <div><label>線の太さ</label><select id="lineWidth"><option value="0.8">極細</option><option value="1.2" selected>細</option><option value="1.6">標準</option><option value="2.2">太</option></select></div>
+    <div><label>図面換算値</label><div id="measureResult" class="measure-box">縮尺未設定</div></div>
+    <div><label>メモ</label><textarea id="memo" placeholder="現場所見、寸法、注意事項など"></textarea></div>
+    <div class="photo-panel">
+      <div class="photo-head"><span class="photo-title">写真</span><span id="photoCount" class="photo-count">0枚</span></div>
+      <div class="photo-actions">
+        <button id="cameraBtn" type="button" disabled>📷 写真を撮る</button>
+        <button id="photoAddBtn" type="button" disabled>＋ 写真を追加</button>
+      </div>
+      <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+      <input id="photoInput" type="file" accept="image/*" multiple hidden>
+      <div id="photoGrid" class="photo-grid"></div>
+      <div id="photoEmpty" class="photo-empty">変状を選択すると写真を登録できます。</div>
+      <div id="photoStatus" class="photo-status"></div>
+    </div>
+    <button id="applyBtn" disabled>選択変状へ反映</button>
+    <button id="deleteBtn" disabled>選択変状を削除</button>
+  </div>
+  <div class="section-title">操作</div>
+  <div class="meta">上部ツール：押すとそのモードになり、同じボタンをもう一度押すと解除されます。何も描画ツールを選んでいない通常状態では、空白部分をドラッグして図面移動、書いた変状をタップしてそのまま選択できます。名称番号もドラッグで移動できます。空白をタップすると選択解除。細い線も少し広めの当たり判定で選べます。選択後は右側から属性変更・削除・写真撮影／追加が可能。写真は変状の固有IDに紐付けて端末内保存します。多角形（45°/90°）：頂点をタップすると水平・垂直・斜め45°に自動補正。次の線は青い点線でプレビューし、始点付近のタップで閉じて確定（必要な角は自動補完）。閉じられない場合はもう1点追加してください。図面設定で縮尺を設定すると各辺の長さをmで表示し、寸法文字を約0.5秒長押しすると数値入力できます（0.001m単位）。フリーハンド線：ひび割れ等を指やApple Pencilでなぞって線として記録。フリーハンド範囲：浮き・剥離・腐食等を囲って面積変状として記録。線幅は「極細～太」から変更できます。新規変状には、図面内で変状名称ごとのNo.を自動採番します（例：腐食-1）。同じPDF内ではページをまたいで採番します。PDFではページを切り替えても各ページの描画を保持します。図面設定は任意で、PDF読込後いつでも設定できます。縮尺未設定でも描画・保存はそのまま使えます。図面の表示倍率は左側の＋／−、全体表示、PCのマウスホイール、iPad/iPhoneの2本指ピンチで変更できます。表示倍率を変えても図面縮尺や実寸計算には影響しません。PDFは左側の回転ボタンでページごとに90°ずつ回転でき、描いた変状も図面と一緒に回転します。</div>
+</aside>
+</div>
+
+<div class="modal-backdrop" id="pageSettingsModal" aria-hidden="true">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pageSettingsTitle">
+    <div class="modal-title"><h2 id="pageSettingsTitle">図面設定</h2><button id="closeSettingsBtn" class="small">閉じる</button></div>
+    <div class="hint-box">この設定は任意です。縮尺未設定のままでも描画できます。設定すると、このページに既に描いた線・範囲も実寸換算されます。</div>
+    <div class="section-title">このページの用紙</div>
+    <div class="modal-grid">
+      <div><label>用紙サイズ</label><select id="paperSize"><option value="auto">自動（PDF情報）</option><option value="A4">A4</option><option value="A3">A3</option><option value="A2">A2</option><option value="A1">A1</option><option value="A0">A0</option><option value="custom">任意サイズ</option></select></div>
+      <div><label>向き</label><select id="paperOrientation"><option value="auto">自動</option><option value="landscape">横</option><option value="portrait">縦</option></select></div>
+      <div id="customWRow" class="hidden"><label>用紙幅（mm）</label><input id="customPaperW" inputmode="decimal" placeholder="例：420"></div>
+      <div id="customHRow" class="hidden"><label>用紙高さ（mm）</label><input id="customPaperH" inputmode="decimal" placeholder="例：297"></div>
+    </div>
+    <div id="detectedPaperInfo" class="meta" style="margin-top:8px"></div>
+    <div class="section-title">縮尺</div>
+    <div class="modal-grid">
+      <div><label>縮尺</label><select id="drawingScale"><option value="">未設定</option><option value="20">1:20</option><option value="30">1:30</option><option value="50">1:50</option><option value="100">1:100</option><option value="200">1:200</option><option value="250">1:250</option><option value="500">1:500</option><option value="custom">任意</option></select></div>
+      <div id="customScaleRow" class="hidden"><label>縮尺分母</label><input id="customScale" inputmode="decimal" placeholder="例：75（1:75）"></div>
+    </div>
+    <div id="aspectWarning" class="warning-box hidden"></div>
+    <div class="modal-actions"><button id="resetSettingsBtn">縮尺設定を解除</button><button id="saveSettingsBtn" class="active">このページに適用</button></div>
+  </div>
+</div>
+<div class="photo-viewer" id="photoViewer" aria-hidden="true">
+  <button id="photoViewerClose" class="photo-viewer-close" type="button">×</button>
+  <img id="photoViewerImg" alt="変状写真">
+  <div id="photoViewerName" class="photo-viewer-name"></div>
+</div>
+<script src="./core.js"></script><script src="./frame-ready.js"></script>
+<script src="./pdf-quality.js"></script><script src="./dimension-text.js"></script><script src="./crack-width.js"></script><script src="./field-records.js"></script><script src="./dimension-lines.js"></script><script src="./shape-dimensions.js"></script><script src="./line-lengths.js"></script><script src="./polygon-dimensions.js"></script><script src="./damage-catalog.js"></script><script src="./toolbar-icons.js"></script><script src="./damage-styles.js"></script><script src="./label-colors.js"></script><script src="./label-settings.js"></script><script src="./drawing-memos.js"></script><script src="./dxf-core.js"></script><script src="./dxf-raster-core.js"></script><script src="./dxf.js"></script><script src="./dxf-raster.js"></script><script src="./drawing-export-core.js"></script><script src="./display-filter-core.js"></script><script src="./drawing-export-renderer.js"></script></body>
+</html>
