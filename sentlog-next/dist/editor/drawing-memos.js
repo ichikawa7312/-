@@ -102,7 +102,10 @@ function dimensionText(s){
 function commitChange(next){
   if(!validGeometry(next))return false;
   const index=state.shapes.findIndex(s=>s.id===next.id);pushHistory();
-  if(index<0)state.shapes.push(next);else state.shapes[index]=next;
+  if(index<0){
+    state.shapes.push(next);
+    if(tool==='memo-'+memoType(next))finishDrawingTool();
+  }else state.shapes[index]=next;
   selected=null;chosen=next.id;persist();render();return true;
 }
 function removeCurrent(){const s=current();if(!s)return;pushHistory();state.shapes=state.shapes.filter(x=>x.id!==s.id);clearTransient();persist();render();}

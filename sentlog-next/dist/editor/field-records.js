@@ -144,7 +144,6 @@
 #fieldRecordPanel .fr-label{display:block;font-size:12px;font-weight:700;margin:9px 0 5px}#fieldRecordPanel .fr-help{font-size:11px;line-height:1.55;color:#64748b;margin:5px 0}
 #fieldRecordPanel .fr-checks{display:grid;grid-template-columns:1fr 1fr;gap:5px 8px}#fieldRecordPanel .fr-checks label{display:flex;align-items:center;gap:5px;font-size:12px;min-width:0}
 #fieldRecordPanel .fr-checks input{width:auto;margin:0;flex:none}#fieldRecordPanel select,#fieldRecordPanel textarea{width:100%;box-sizing:border-box}#fieldRecordPanel textarea{min-height:70px;resize:vertical}
-#sentlogDrawingToolbar.sl-has-record-tool [data-field-record-tool]{width:44px;min-width:44px;padding:0;gap:0}#sentlogDrawingToolbar.sl-has-record-tool [data-field-record-tool] .sl-tool-label{display:none}
 @media(max-width:420px){#sentlogDrawingToolbar.sl-has-record-tool{column-gap:4px;padding-left:4px;padding-right:4px}#sentlogDrawingToolbar.sl-has-record-tool .sl-tool-group{gap:2px}}
 @media(max-width:899px){#fieldRecordModeModal{align-items:flex-end}#fieldRecordModeModal .fr-mode-card{border-radius:16px 16px 10px 10px}#fieldRecordPanel .fr-checks{grid-template-columns:1fr 1fr}}
 `;
@@ -154,8 +153,7 @@
     if(recordBtn)return;
     recordBtn=document.createElement('button');recordBtn.type='button';recordBtn.dataset.fieldRecordTool='record';
     recordBtn.classList.add('sl-tool-button');recordBtn.setAttribute('aria-label','写真・調査記録');recordBtn.setAttribute('aria-haspopup','dialog');
-    recordBtn.style.setProperty('--sl-named-width','44px');
-    recordBtn.innerHTML='<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 7h4l1.4-2h5.2L16 7h4v11H4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12.5" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M18.5 3v4M16.5 5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="sl-tool-label" aria-hidden="true">記録</span>';
+    recordBtn.innerHTML='<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false"><path d="M4 7h4l1.4-2h5.2L16 7h4v11H4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12.5" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M18.5 3v4M16.5 5h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="sl-tool-label" aria-hidden="true">写真・調査</span>';
     const settle=()=>{
       const drawGroup=toolbar.querySelector('.sl-tool-group:not(.sl-tool-history)');
       if(drawGroup&&!drawGroup.contains(recordBtn))drawGroup.append(recordBtn);
@@ -386,6 +384,7 @@
       createdAt:Date.now()
     };
     state.shapes.push(s);rebuildNumberingState();s.recordNo=s.typeNo;s.autoLabel=recordLabel(s);
+    if(tool.startsWith('field-'))finishDrawingTool();
     selected=s.id;persist();render();renderSelectedPhotos();syncInspector();
     if(innerWidth<900)$('inspector')?.classList.add('open');
     return s;

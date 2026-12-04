@@ -89,7 +89,7 @@ function createDimension(a,b){
     id:crypto.randomUUID?crypto.randomUUID():'dim-'+Date.now()+'-'+Math.random().toString(16).slice(2),
     page:state.currentPage,kind:'dimension',recordKind:'dimension-line',points:[a,b],manualText:''
   };
-  state.shapes.push(s);persist();render();
+  state.shapes.push(s);if(tool==='dimension')finishDrawingTool();persist();render();
   if(!calibrated(s.page))openEditor(s.id,true);
   return s;
 }

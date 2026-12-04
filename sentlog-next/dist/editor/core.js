@@ -491,7 +491,13 @@ function render(){
 }
 function selectShape(id){selected=id;const s=state.shapes.find(x=>x.id===id);if(!s)return;$('damageType').value=s.type||'腐食';$('typeNo').value=autoLabelFor(s);$('member').value=s.member||'';$('lineWidth').value=String(s.strokeWidth||1.2);$('memo').value=s.memo||'';setSelectionControls();updateMeasureResult();render();renderSelectedPhotos();if(innerWidth<900)$('inspector').classList.add('open')}
 // no-symbol-editor-v157: retain old record symbols, never copy one to a new shape.
-function addShape(s){pushHistory();s.no='';s.id=crypto.randomUUID?crypto.randomUUID():Date.now()+'';s.page=state.currentPage;s.type=$('damageType').value;s.member=$('member').value;s.memo=$('memo').value;s.strokeWidth=Number($('lineWidth').value||1.2);s.photos=[];assignNumbers(s);state.shapes.push(s);selected=s.id;selectShape(s.id);persist()}
+// Release the drawing tool while keeping the new record selected for notes and photos.
+function finishDrawingTool(){
+  tool='pan';
+  document.querySelectorAll('[data-tool].active,[data-field-record-tool].active,[data-memo-tool].active')
+    .forEach(button=>button.classList.remove('active'));
+}
+function addShape(s){pushHistory();s.no='';s.id=crypto.randomUUID?crypto.randomUUID():Date.now()+'';s.page=state.currentPage;s.type=$('damageType').value;s.member=$('member').value;s.memo=$('memo').value;s.strokeWidth=Number($('lineWidth').value||1.2);s.photos=[];assignNumbers(s);state.shapes.push(s);if(tool===s.kind)finishDrawingTool();selected=s.id;selectShape(s.id);persist()}
 
 let drawingFileOpenSequence=0;
 function invalidateDrawingFileOpen(){drawingFileOpenSequence++;}
@@ -890,7 +896,11 @@ function finishPointer(e,cancelled=false){
   if(tool==='freehand-line'&&drawing.points.length>1){addShape({kind:'freehand-line',points:drawing.points});drawing=null}
   else if(tool==='freehand-area'&&drawing.points.length>3){addShape({kind:'freehand-area',points:drawing.points});drawing=null}
   else if(tool==='rect'){let{x,y,w,h}=drawing;if(w<0){x+=w;w=-w}if(h<0){y+=h;h=-h}if(w>3&&h>3)addShape({kind:'rect',x,y,w,h});drawing=null}
-  else if(tool==='line'){addShape({kind:'line',points:drawing.points});drawing=null}
+  else if(tool==='line'){
+    const [a,b]=drawing.points;
+    if(a.x!==b.x||a.y!==b.y)addShape({kind:'line',points:drawing.points});
+    drawing=null;
+  }
   try{$('stageWrap').releasePointerCapture(e.pointerId)}catch{}
 }
 // Observe touch endings at window capture, even if a finger leaves the canvas or an SVG node vanishes.

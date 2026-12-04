@@ -30,7 +30,7 @@
     icon.append(svg('path',{d:d[4],fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round'}));
     if(d[0]==='polygon')for(const [cx,cy] of [[4,4],[14,4],[20,10],[20,20],[4,20]])icon.append(svg('circle',{cx,cy,r:'1.4',fill:'currentColor'}));
     const label=make('span',d[1]);label.className='sl-tool-label';label.setAttribute('aria-hidden','true');b.replaceChildren(icon,label);
-    const desc=make('span',d[3]+(i<6?' 同じボタンをもう一度押すと選択・図面移動に戻ります。':''));desc.id='sl-tool-desc-'+i;
+    const desc=make('span',d[3]+(i<6?' 1件描くと選択・移動に戻ります。描く前にもう一度押すと解除できます。':''));desc.id='sl-tool-desc-'+i;
     descriptions.append(desc);b.setAttribute('aria-describedby',desc.id);(i<6?draw:history).append(b);
   }
   bar.prepend(draw,history);bar.append(descriptions);
@@ -40,11 +40,12 @@
   const pageInfo=document.getElementById('mobilePageInfo');if(pageInfo)status.append(pageInfo);
   const tip=make('div');tip.id='sentlogToolTip';tip.setAttribute('role','tooltip');tip.hidden=true;document.body.append(tip);
   const style=make('style');style.textContent=`
-  #sentlogDrawingToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px calc(8px + env(safe-area-inset-right,0px)) 6px calc(8px + env(safe-area-inset-left,0px));overflow:visible;flex:0 0 auto}
+  #sentlogDrawingToolbar{--sl-named-width:110px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:6px calc(8px + env(safe-area-inset-right,0px)) 6px calc(8px + env(safe-area-inset-left,0px));overflow:visible;flex:0 0 auto}
   #sentlogDrawingToolbar .sl-tool-group{display:flex;flex-wrap:wrap;gap:4px;align-items:center;flex:0 1 auto;min-width:0;max-width:100%}
   #sentlogDrawingToolbar .sl-tool-history{position:relative;flex-wrap:nowrap;flex-shrink:0}
   #sentlogDrawingToolbar .sl-tool-history:before{content:'';position:absolute;left:-5px;width:1px;height:24px;background:#d1d5db}
   #sentlogDrawingToolbar .sl-tool-button{box-sizing:border-box;display:inline-flex;position:relative;align-items:center;justify-content:center;gap:6px;width:var(--sl-named-width,100px);min-width:44px;min-height:44px;height:44px;flex:0 0 auto;padding:0 8px;border:2px solid #d1d5db;border-radius:8px;white-space:nowrap;line-height:1.2;background:#fff;color:#374151;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+  #sentlogDrawingToolbar .sl-display-filter-open{box-sizing:border-box;width:var(--sl-named-width);min-width:0;flex:0 0 auto;height:44px;min-height:44px}
   #sentlogDrawingToolbar .sl-tool-button svg{display:block;flex:none;width:24px;height:24px;pointer-events:none}
   #sentlogDrawingToolbar .sl-tool-label{font:600 12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;pointer-events:none}
   #sentlogDrawingToolbar.sl-icons-only .sl-tool-button{width:44px;padding:0;gap:0}
@@ -110,20 +111,19 @@
   }
   function layout(){
     const width=bar.getBoundingClientRect().width;if(!width)return;
-    const ctx=document.createElement('canvas').getContext('2d'),named=new Map();
-    for(const {b,d} of items){ctx.font=getComputedStyle(b.querySelector('.sl-tool-label')).font;const w=Math.max(44,Math.ceil(ctx.measureText(d[1]).width)+50);b.style.setProperty('--sl-named-width',w+'px');named.set(b,w);}
-    // Other modules can append compact toolbar controls (for example the record button).
-    // Count those controls and the real group gaps too, otherwise a desktop centre pane
-    // can wrap only Undo/Redo onto a second row even though icon mode would fit in one.
+    const css=getComputedStyle(bar);
+    const namedWidth=parseFloat(css.getPropertyValue('--sl-named-width'));
+    const gap=parseFloat(css.columnGap)||0;
     const groups=[...bar.querySelectorAll(':scope > .sl-tool-group')].filter(g=>!g.hidden);
     let required=0;
     for(const group of groups){
-      const buttons=[...group.querySelectorAll(':scope > .sl-tool-button')].filter(b=>!b.hidden),gcss=getComputedStyle(group);
-      const gap=parseFloat(gcss.columnGap||gcss.gap)||0;
-      required+=buttons.reduce((sum,b)=>sum+(named.get(b)||44),0)+Math.max(0,buttons.length-1)*gap;
+      const buttons=[...group.querySelectorAll(':scope > .sl-tool-button')].filter(b=>!b.hidden);
+      const groupGap=parseFloat(getComputedStyle(group).columnGap)||0;
+      required+=buttons.length*namedWidth+Math.max(0,buttons.length-1)*groupGap;
     }
-    const css=getComputedStyle(bar),barGap=parseFloat(css.columnGap||css.gap)||0;
-    required+=Math.max(0,groups.length-1)*barGap;
+    // Both standalone actions keep their text when the drawing buttons switch to icons.
+    const actions=[...bar.querySelectorAll(':scope > .sl-trace-open,:scope > .sl-display-filter-open')].filter(b=>b.getClientRects().length);
+    required+=actions.reduce((total,b)=>total+b.offsetWidth,0)+Math.max(0,groups.length+actions.length-1)*gap;
     const available=width-parseFloat(css.paddingLeft)-parseFloat(css.paddingRight);
     bar.classList.toggle('sl-icons-only',required>available);hide();
   }
@@ -206,6 +206,7 @@
   const originalProjects=showProjects;showProjects=function(){cancel();hide();const r=originalProjects.apply(this,arguments);update();return r;};
   const originalDrawings=showDrawings;showDrawings=function(){cancel();hide();const r=originalDrawings.apply(this,arguments);update();return r;};
   new MutationObserver(update).observe(bar,{subtree:true,attributes:true,attributeFilter:['class','disabled']});
+  new MutationObserver(layout).observe(bar,{childList:true});
   const resized=()=>{cancel();hide();layout();};if(typeof ResizeObserver==='function')new ResizeObserver(layout).observe(bar);
   window.addEventListener('resize',resized);window.visualViewport?.addEventListener('resize',resized);window.visualViewport?.addEventListener('scroll',()=>{cancel();hide();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){pointers.clear();dismissPointers.clear();cancel();hide();}});
