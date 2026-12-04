@@ -39,7 +39,7 @@ dialog h2{margin:0;font-size:1.25rem}
 #project-form{padding:16px 0 0;border:0}
 #project-form input{width:100%}
 #add-message:empty{display:none}
-#add-message.error,.project-status.error,#original-status.error{color:var(--danger-ink)}
+#add-message.error,.project-status.error{color:var(--danger-ink)}
 #sync-alert{margin:0 0 12px;color:var(--warning-ink)}
 .home-heading{margin:4px 0 14px}
 .home-heading h1{margin:0}
@@ -83,9 +83,8 @@ dialog h2{margin:0;font-size:1.25rem}
 #editor-feedback{position:absolute;bottom:1rem;left:1rem;right:1rem;padding:.65rem;background:#362b19;color:var(--warning-ink);pointer-events:none}
 #pdf-list .drawing-row{display:flex;gap:10px;align-items:center}.drawing-row>button{flex:1;min-width:0;gap:6px;display:block}
 .drawing-row small{display:block;font-weight:400;color:var(--subtle)}
-.drawing-row details{max-width:45%}.drawing-row summary,#media-options summary{cursor:pointer;font-weight:600;padding:.6rem}
-#media-options{margin:1.5rem 0;background:var(--surface);border:1px solid var(--edge);padding:.5rem;border-radius:6px}
-#original-status{white-space:pre-wrap;padding:.5rem}
+.drawing-row details{max-width:45%}.drawing-row summary,#original-actions summary{cursor:pointer;font-weight:600;padding:.6rem}
+#original-actions details{margin:1.5rem 0;background:var(--surface);border:1px solid var(--edge);padding:.5rem;border-radius:6px}
 
 input:not([type=file]),select,textarea{background:var(--bar);color:var(--ink)}
 input::placeholder,textarea::placeholder{color:var(--subtle);opacity:1}

@@ -56,6 +56,7 @@
         <button id="import-now" type="button">このアカウントにコピー</button>
       </details>
       <div id="held-cases"></div><button id="cleanup-retry" class="secondary" type="button" hidden>中断したクラウド整理を再開</button>
+      <div id="archive-panel"></div>
     </section>
     <section id="detail" hidden>
       <button class="back" id="back">案件一覧に戻る</button>
@@ -66,12 +67,8 @@
       <ul id="pdf-list" class="rows" aria-label="図面一覧"></ul>
       <div class="section-head"><h2>写真</h2><label class="file-button">写真を追加<input id="photos" type="file" accept="image/*" multiple></label></div>
       <ul id="photo-list" class="rows" aria-label="写真一覧"></ul>
-      <details id="media-options"><summary>写真原本の送信・保管</summary>
-        <button type="button" id="send-originals">写真をクラウドへ</button>
-        <div id="original-status" role="status"></div><div id="case-retirement"></div>
-      </details>
+      <div id="original-actions"></div>
     </section>
-    <div id="archive-panel"></div>
     <p id="message" role="status" aria-live="polite"></p>
   </main>
   <section id="drawing-workbench" aria-label="図面への書き込み" hidden>

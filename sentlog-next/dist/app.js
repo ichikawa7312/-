@@ -86,7 +86,7 @@ function reportCase(store,project,text,error=false) {
   const previous = caseNotice && byId('case-status-' + caseNotice.id);
   if (previous) previous.textContent = '';
   caseNotice = {id:project.id,text,error};
-  const status = selected?.id === project.id ? byId('original-status') : byId('case-status-' + project.id);
+  const status = byId('case-status-' + project.id);
   if (status) {
     status.textContent = text;
     status.classList.toggle('error',error);
@@ -150,35 +150,36 @@ async function deleteListedProject(store,project) {
   finally { lock(false); }
 }
 
-async function caseOperations(store,project,assets,view) {
-  const panel=byId('case-retirement'); panel.replaceChildren();
+function showOriginalActions(store,project,assets) {
+  const panel = byId('original-actions');
+  panel.replaceChildren();
+  const originals = assets.filter(a => a.kind === 'photo' || a.kind === 'original');
+  if (!store.owner || !originals.length) return;
   const section = document.createElement('details'), summary=document.createElement('summary');
-  summary.textContent = '原本・案件の整理'; section.append(summary);
+  summary.textContent = '写真原本の整理'; section.append(summary);
   const run = (name,job) => {
     const b = document.createElement('button'); b.type='button'; b.textContent=name; b.className='secondary';
     b.onclick=async () => {
       if (busy || store!==local || selected?.id!==project.id) return;
       lock(true);
       try {
-        const api = store.owner ? await apiFor(store.owner) : null;
+        const api = await apiFor(store.owner);
+        if (store !== local || selected?.id !== project.id) return;
         await job(api);
+        if (store !== local || selected?.id !== project.id) return;
         if (await isRetired(store,project.id)) await showHome(); else await showProject(project);
       } catch(e) {message(explain(e),true);}
       finally {lock(false);}
     };
     section.append(b);
   };
-  const originals=assets.filter(a => a.kind==='photo' || a.kind==='original');
   const choose=document.createElement('select');
   choose.setAttribute('aria-label','整理する写真原本');
   for (const [i,item] of originals.entries()) choose.add(new Option(item.name + ' · ' + item.hash.slice(0,8),i));
-  if (originals.length && store.owner) {
-    section.append(choose);
-    run('照合して端末の原本を削除',api => confirmLocalOriginalPurge({api,store,project,original:originals[choose.selectedIndex]}));
-    run('PC保管済みのクラウド原本を削除',api => confirmCloudPurge({api,store,project,original:originals[choose.selectedIndex]}));
-  }
-  run('PC保管済みの案件を削除',api => purgeProject(api,store,project));
-  if (view===revision) panel.append(section);
+  section.append(choose);
+  run('照合して端末の原本を削除',api => confirmLocalOriginalPurge({api,store,project,original:originals[choose.selectedIndex]}));
+  run('PC保管済みのクラウド原本を削除',api => confirmCloudPurge({api,store,project,original:originals[choose.selectedIndex]}));
+  panel.append(section);
 }
 
 async function conflictOptions(store,project,drawings,view) {
@@ -309,7 +310,7 @@ function row(list, content, empty = false) {
 }
 function lock(value) {
   busy = value;
-  for (const id of ['back','drawings','photos','keep-files','sign-out','account-toggle','import-now','send-originals','add-open','add-cancel','add-submit']) byId(id).disabled = value;
+  for (const id of ['back','drawings','photos','keep-files','sign-out','account-toggle','import-now','add-open','add-cancel','add-submit']) byId(id).disabled = value;
   for (const button of byId('projects').querySelectorAll('button')) button.disabled = value;
 }
 function setSyncState(text,attention=false) {
@@ -395,8 +396,7 @@ async function saveCopy(store, item) {
 }
 async function showProject(project) {
   const view = ++revision;
-  byId('original-status').textContent = caseNotice?.id === project.id ? caseNotice.text : '';
-  byId('original-status').classList.toggle('error',caseNotice?.id === project.id && caseNotice.error);
+  byId('original-actions').replaceChildren();
   selected = project; home.hidden = true; detail.hidden = false;
   byId('keep-files').hidden = !user; byId('title').textContent = project.name;
   const store = local;
@@ -414,8 +414,7 @@ async function showProject(project) {
     button.onclick = () => saveCopy(store,item).catch(e => message(explain(e),true)); row(photos,button);
   }
   if (!images.length) row(photos,'写真はまだありません。',true);
-  byId('send-originals').hidden = !store.owner;
-  await caseOperations(store,project,items,view);
+  showOriginalActions(store,project,items);
   const conflictPanel=byId('edit-conflicts');conflictPanel.replaceChildren();
   if (store.owner && drawings.length) {
     const check=document.createElement('button'); check.type='button'; check.className='secondary'; check.textContent='同時編集の候補を確認';
@@ -597,7 +596,6 @@ byId('cleanup-retry').onclick=async()=>{
     message(count ? '中断していた原本の整理を再開しました。' : '再開する原本の整理はありません。');
   } catch(e){message(explain(e),true);}
 };
-byId('send-originals').onclick = () => sendOriginals(local,selected);
 byId('sync-now').onclick = runSync;
 window.addEventListener('online',schedule);
 window.addEventListener('offline',() => { if (user) setSyncState('オフライン・端末に保存します。',true); });
