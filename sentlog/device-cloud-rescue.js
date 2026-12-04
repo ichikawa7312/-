@@ -23,7 +23,7 @@ function storage(guard,owner,signal){
   ensure(!guard.required()&&guard.read()?.user?.id===owner,'ログイン中のアカウントが変わりました。処理を中断しました。');
  }
  const encodePath=path=>[owner,...path.split('/')].map(encodeURIComponent).join('/');
- async function request(route,{method='GET',body,type,kind='json'}={}){
+ async function request(route,{method='GET',body,type,kind='json',allowNotFound=false}={}){
   let last;
   for(let attempt=0;attempt<3;attempt++){
    scope();const session=await guard.ensure();scope();
@@ -35,6 +35,7 @@ function storage(guard,owner,signal){
     const response=await fetch(BASE+'/storage/v1/object/'+route,{method,body,signal:controller.signal,
      cache:'no-store',credentials:'omit',redirect:'error',headers:{apikey:KEY,Authorization:'Bearer '+session.access_token,...(type?{'Content-Type':type}:{})}});
     if(!response.ok){
+     if(allowNotFound&&response.status===404)return null;
      const data=await response.json().catch(()=>({}));
      const code=String(data.errorCode||data.code||data.error||'');
      const detail=response.status===403?'。同じアカウントの保存権限を確認してください':response.status===413?'。中継用の保存容量を確認してください':'';
@@ -51,6 +52,15 @@ function storage(guard,owner,signal){
   throw last;
  }
  async function get(path){return request('authenticated/'+BUCKET+'/'+encodePath(path),{kind:'bytes'});}
+ // Query one content-addressed block at a time. Listing tens of thousands of
+ // existing blocks can time out before a resumed export even begins.
+ async function blockExists(path,expectedSize){
+  const info=await request('info/authenticated/'+BUCKET+'/'+encodePath(path),{allowNotFound:true});
+  if(info===null)return false;
+  const size=Number(info?.size??info?.metadata?.size);
+  ensure(Number.isSafeInteger(size)&&size===expectedSize,'既存の中継データの容量が一致しません。上書きを中止しました。');
+  return true;
+ }
  async function put(path,bytes,type='application/octet-stream'){
   try{await request(BUCKET+'/'+encodePath(path),{method:'POST',type,body:bytes});}
   catch(error){
@@ -73,7 +83,7 @@ function storage(guard,owner,signal){
   for(let i=0;i<paths.length;i+=100)
    await request(BUCKET,{method:'DELETE',type:'application/json',body:JSON.stringify({prefixes:paths.slice(i,i+100).map(path=>owner+'/'+path)})});
  }
- return {get,put,list,remove,scope};
+ return {get,put,list,remove,blockExists,scope};
 }
 const runDir=id=>{ensure(UUID.test(id),'退避番号が不正です。');return 'runs/'+id+'/';};
 const readyPath=id=>'ready/'+id+'.json';
@@ -105,13 +115,15 @@ async function catalog(store){
  return archives.sort((a,b)=>b.started.localeCompare(a.started));
 }
 async function send(store,run,signal,progress){
- const dir=runDir(run.id),known=new Map((await store.list(dir+'parts')).map(x=>[x.name,x.metadata?.size]));
+ const dir=runDir(run.id);
+ // Never enumerate the entire parts directory: large resumes previously timed out
+ // during preparation. Look up only each deterministic SHA-256 path when reached.
  const entries=[];let block=new Uint8Array(BLOCK),used=0,total=0,credited=0,current='',first='',last='';
  async function flush(){
   if(!used)return;
   const bytes=block.subarray(0,used),hash=await digest(bytes),name=hash+'.bin';
-  if(Number(known.get(name))===used){credited+=used;}
-  else{await store.put(dir+'parts/'+name,bytes);known.set(name,used);}
+  if(await store.blockExists(dir+'parts/'+name,used)){credited+=used;}
+  else await store.put(dir+'parts/'+name,bytes);
   entries.push({hash,size:used,first,last});
   total+=used;used=0;first='';last='';
   progress('クラウド退避 '+mib(total)+' MiB（送信済みの再利用 '+mib(credited)+' MiB）');
