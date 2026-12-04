@@ -178,6 +178,13 @@ function timestamp() {
   return [d.getFullYear(),pad(d.getMonth()+1),pad(d.getDate())].join('-')+'_'+[pad(d.getHours()),pad(d.getMinutes()),pad(d.getSeconds())].join('-');
 }
 
+async function readDiskCopy(directory,filename,hash,size) {
+  const file=await (await directory.getFileHandle(filename)).getFile();
+  if ((size!==undefined && file.size!==size) || await digestFile(file)!==hash) {
+    throw new Error('PCに保管したファイルの内容が変わりました。もう一度保存・照合してください。');
+  }
+}
+
 async function archiveProject(root,project,api,settings) {
   const {signal,errors}=settings;
   assertActive(signal);
@@ -201,7 +208,9 @@ async function archiveProject(root,project,api,settings) {
   const inventory=[];
   const receiptFiles=[];
   const seenFiles=new Set();
-  let allRead=true, succeeded=0, failed=0;
+  const reviewCandidates=[], cached=[];
+  const decisionKey=item=>JSON.stringify([caseDir,'kept-in-cloud',item.kind,item.hash]);
+  let succeeded=0, failed=0;
   const sortKey=i=>[i.kind,i.hash,i.name,i.id||''].join('\u0000');
   const sorted=[...listed].sort((a,b)=>sortKey(a).localeCompare(sortKey(b),'en'));
   for (const item of sorted) {
@@ -213,7 +222,9 @@ async function archiveProject(root,project,api,settings) {
     try {
       const saved=await write(folder,{name:item.name,hash:item.hash,size,blob:()=>api.blob(item)});
       row.filename=saved.filename;
-      allRead &&= saved.diskRead;
+      if (!saved.diskRead) cached.push(row);
+      if (['original','photo'].includes(item.kind) && api.cloudCandidates &&
+          (settings.force || !await cache?.get(decisionKey(item)))) reviewCandidates.push(item);
       assertActive(signal);
       const key=JSON.stringify([item.kind,item.hash]);
       if (!seenFiles.has(key)) { seenFiles.add(key);receiptFiles.push({kind:item.kind,hash:item.hash}); }
@@ -243,14 +254,40 @@ async function archiveProject(root,project,api,settings) {
   };
   const manifest=await saveReport(failed?'保存目録_一部未保存':'保存目録','.json',jsonFile(manifestData));
   assertActive(signal);
-  if (!failed && allRead && api.caseReceipt) {
+  let review;
+  const originals=!failed && reviewCandidates.length
+    ? await api.cloudCandidates(project,reviewCandidates) : [];
+  if (!failed && originals.length && cached.length) {
+    for (const row of cached) {
+      assertActive(signal);
+      await readDiskCopy((await area(row.folder)).directory,row.filename,row.hash,row.bytes);
+    }
+  }
+  if (!failed && (!cached.length || originals.length) && api.caseReceipt) {
     await api.caseReceipt(project.id,{
       owner:api.owner || '',project:project.id,manifestHash:manifest.hash,
       files:receiptFiles,recordIds:records.map(r=>r?.id).filter(id=>typeof id==='string').sort(),
       verifiedAt:Date.now(),path:[caseDir,recordDir,manifest.filename]
     });
+    if (originals.length) {
+      const verifyDisk=async items=>{
+        const current=await root.getDirectoryHandle(caseDir);
+        await readDiskCopy(await current.getDirectoryHandle(recordDir),manifest.filename,manifest.hash);
+        const rows=new Map(inventory.map(row=>[row.kind+'/'+row.hash,row]));
+        for (const item of items) {
+          assertActive(signal);
+          const row=rows.get(item.kind+'/'+item.hash);
+          if (!row || item.project!==project.id) throw new Error('保存目録と対象の原本が一致しません。');
+          await readDiskCopy(await current.getDirectoryHandle(row.folder),row.filename,row.hash,row.bytes);
+        }
+      };
+      const keep=async()=>{
+        for (const item of originals) await cache?.set(decisionKey(item),true);
+      };
+      review={project,originals,manifestHash:manifest.hash,verifyDisk,keep};
+    }
   }
-  return {failed,succeeded,caseDir,manifest:manifest.filename};
+  return {failed,succeeded,caseDir,manifest:manifest.filename,review};
 }
 
 export async function archiveAll(directory,api,options={}) {
@@ -260,18 +297,20 @@ export async function archiveAll(directory,api,options={}) {
   const root=await parent.getDirectoryHandle((owner?'アカウント':'端末専用')+'--'+accountKey,{create:true});
   const projects=await api.projects();
   if (!Array.isArray(projects)) throw Error('案件一覧を読み込めません。');
-  const errors=[],summary={total:projects.length,complete:0,files:0,errors};
+  const errors=[],summary={total:projects.length,complete:0,files:0,errors,reviews:[]};
   for (const project of projects) {
     assertActive(options.signal);
     try {
       const result=await archiveProject(root,project,api,{...options,errors});
       summary.files+=result.succeeded;
       if (!result.failed) summary.complete++;
+      if (result.review) summary.reviews.push(result.review);
     } catch (e) {
       assertActive(options.signal);
       errors.push((project.name || project.id)+'：'+description(e));
     }
   }
+  if (errors.length) summary.reviews=[];
   return summary;
 }
 
@@ -294,10 +333,50 @@ export function mountArchive(container,api) {
   note.setAttribute('role','status');
   note.style.whiteSpace='pre-wrap';
   panel.append(header,help,select,document.createTextNode(' '),run,note);
-  container.append(panel);
+  const reviews=document.createElement('div');
+  container.append(panel,reviews);
   const supported=typeof window.showDirectoryPicker==='function';
   const say=text=>{ if (!signal.aborted) note.textContent=text; };
   const controls=()=>{ select.disabled=!supported || !loaded || running || choosing; run.disabled=!supported || !loaded || !binding || running || choosing; };
+  function offerReviews(groups,selected) {
+    reviews.replaceChildren();
+    const names=new Map();
+    for (const {project} of groups) names.set(project.name,1+(names.get(project.name)||0));
+    for (const group of groups) {
+      const box=document.createElement('section'), heading=document.createElement('strong'), detail=document.createElement('p');
+      const keep=document.createElement('button'), discard=document.createElement('button');
+      box.className='archive-review';
+      const label=group.project.name+(names.get(group.project.name)>1?' · '+group.project.id.slice(0,6):'');
+      heading.textContent='「'+label+'」の原本を会社PCで照合しました';
+      detail.textContent=group.originals.length+'件の原本をクラウドに残しますか？ 会社PCの原本と同期用の軽い写真は残ります。';
+      keep.type=discard.type='button'; keep.textContent='残す'; discard.textContent='クラウドの原本を消す'; discard.className='secondary';
+      keep.onclick=()=>{box.remove();group.keep().catch(()=>{});say('「'+label+'」の原本をクラウドに残しました。');};
+      discard.onclick=async()=>{
+        if (running || choosing || signal.aborted || binding!==selected || !box.isConnected) return;
+        running=true;controls();
+        keep.disabled=discard.disabled=true;
+        const checkFolder=()=>{
+          assertActive(signal);
+          if (binding!==selected || !box.isConnected) throw new Error('保存先が変更されました。');
+        };
+        try {
+          const verifyDisk=async items=>{
+            checkFolder();
+            const current=await dbRead('bindings',owner);
+            if (!current || current.id!==selected.id) throw new Error('PCの保存先が変更されました。');
+            await group.verifyDisk(items);
+          };
+          detail.textContent='会社PCの原本とクラウドの軽い写真を再確認しています…';
+          const result=await api.releaseArchived(group.project,group.originals,group.manifestHash,verifyDisk,checkFolder);
+          checkFolder();
+          detail.textContent='クラウドの原本を'+result.completed+'件整理しました。会社PCの原本と軽い写真は残っています。';
+        } catch(e) { if (!signal.aborted) detail.textContent='整理を停止しました。'+description(e); }
+        finally { keep.remove();discard.remove();running=false;controls(); }
+      };
+      box.append(heading,detail,keep,document.createTextNode(' '),discard);
+      reviews.append(box);
+    }
+  }
   async function backup(manual) {
     if (!binding || running || choosing || signal.aborted) return;
     const selected=binding;
@@ -317,12 +396,14 @@ export function mountArchive(container,api) {
         say('PCの保存先にアクセスするには「今すぐ保存・照合」を押してください。');
         return;
       }
+      reviews.replaceChildren();
       const started=Date.now();
       selected.lastAttempt=started;
       await dbWrite('bindings',owner,selected).catch(()=>{});
       say('案件を確認しています…');
       const summary=await archiveAll(selected.handle,api,{signal,cache:makeCache(owner,selected.id),force:manual,progress:say});
       assertActive(signal);
+      if (api.releaseArchived) offerReviews(summary.reviews,selected);
       const head=nowText()+'　'+summary.total+'案件中 '+summary.complete+'案件を保管、ファイル '+summary.files+'件';
       say(summary.errors.length ? head+'\n'+summary.errors.join('\n') : head+'。');
       api.status?.(summary.errors.length ? 'PC保管に未完了の項目があります。' : 'PC保管が完了しました。');
@@ -366,6 +447,6 @@ export function mountArchive(container,api) {
     document.addEventListener('visibilitychange',()=>{ if (!document.hidden && loaded) backup(false); },{signal});
   } else say('会社PCのMicrosoft EdgeまたはGoogle Chromeで保存先を選べます。');
   return ()=>{
-    ac.abort(); clearInterval(timer); panel.remove(); binding=null;
+    ac.abort(); clearInterval(timer); panel.remove(); reviews.remove(); binding=null;
   };
 }

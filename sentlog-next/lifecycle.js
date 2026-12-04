@@ -212,33 +212,133 @@ async function removeApprovedCloudBytes(api, store, hashes) {
   return removed;
 }
 function assertOriginal(original,project) {
-  if (!['original','photo'].includes(original.kind)||original.project!==project||!pattern.test(original.hash))
+  if (!uuid.test(project) || !original || !['original','photo'].includes(original.kind) || original.project!==project || !pattern.test(original.hash) || !Number.isSafeInteger(original.bytes) || original.bytes<=0)
     throw new Error('対象の写真原本を特定できません。');
 }
 function confirmName(project, message) {
   if (!project?.name || !project?.id) throw new Error('対象の案件が開かれていません。');
   return window.prompt(message+'\n\n確認のため案件名「'+project.name+'」を入力してください。')===project.name;
 }
-export async function confirmCloudPurge({api,store,project,original=null}) {
-  if (original) assertOriginal(original,project.id);
+function requireOnline(api,store) {
   if (!api || !store.owner || !navigator.onLine) throw new Error('オンラインで対象のアカウントにログインしてください。');
-  const kind=original?.kind||'case', hash=original?.hash||'';
-  const existing=checked(await api.from('ark_retirements').select('manifest_hash').eq('owner_id',store.owner)
-    .eq('project_id',project.id).eq('kind',kind).eq('digest',hash).maybeSingle());
-  const receipt=await readVerifiedReceipt(api,store,project.id,existing?.manifest_hash,original);
-  if (!existing && !original) {
+}
+async function retirement(api,store,project,kind,digest) {
+  return checked(await api.from('ark_retirements').select('manifest_hash').eq('owner_id',store.owner)
+    .eq('project_id',project.id).eq('kind',kind).eq('digest',digest).maybeSingle());
+}
+async function recordRetirement(api,store,project,kind,digest,receipt) {
+  checked(await api.from('ark_retirements').upsert({owner_id:store.owner,project_id:project.id,kind,digest,
+    manifest_hash:receipt.manifestHash},{onConflict:'owner_id,project_id,kind,digest',ignoreDuplicates:true}));
+}
+export async function confirmCloudCasePurge({api,store,project}) {
+  requireOnline(api,store);
+  const existing=await retirement(api,store,project,'case','');
+  const receipt=await readVerifiedReceipt(api,store,project.id,existing?.manifest_hash);
+  if (!existing) {
     const [assets,records,queue]=await Promise.all([store.attachments(project.id),store.records(project.id),store.pending()]);
     if (!coverage(receipt,assets,records) || queue.some(e=>projectOf(e)===project.id))
       throw new Error('この端末にPC未照合または未送信のデータがあります。同期とPC保管を完了してください。');
   }
-  const action=original?'「'+original.name+'」の原本をSupabaseから削除します。':'この案件をSupabaseと同期した端末から削除します。未送信の記録がある端末ではPCへの保全が必要です。';
-  if (!confirmName(project,action+' PCの保管分は残ります。')) return {cancelled:true};
-  if (!existing) checked(await api.from('ark_retirements').upsert({owner_id:store.owner,project_id:project.id,kind,digest:hash,
-    manifest_hash:receipt.manifestHash},{onConflict:'owner_id,project_id,kind,digest',ignoreDuplicates:true}));
-  if (original) await store.setMeta(originalKey(project.id,kind,hash),{project:project.id,kind,hash,manifestHash:receipt.manifestHash});
-  else await reconcileCase(store,project.id,receipt);
-  const removedParts=await removeApprovedCloudBytes(api,store,original?[hash]:receipt.files.map(f=>f.hash));
-  return {cancelled:false,removedParts};
+  if (!confirmName(project,'この案件をSupabaseと同期した端末から削除します。未送信の記録がある端末ではPCへの保全が必要です。PCの保管分は残ります。')) return {cancelled:true};
+  if (!existing) await recordRetirement(api,store,project,'case','',receipt);
+  await reconcileCase(store,project.id,receipt);
+  return {cancelled:false,removedParts:await removeApprovedCloudBytes(api,store,receipt.files.map(f=>f.hash))};
+}
+
+function pairedPreview(records,project,original) {
+  const matches=records.filter(r=>r.project===project && r.payload?.type==='media' &&
+    r.payload.original?.kind===original.kind && r.payload.original.hash===original.hash);
+  const preview=matches[0]?.payload.preview;
+  if (!preview || preview.project!==project || preview.kind!=='preview' || !pattern.test(preview.hash) ||
+      preview.hash===original.hash || !Number.isSafeInteger(preview.bytes) || preview.bytes<=0 ||
+      matches.some(r=>r.payload.preview?.hash!==preview.hash || (r.payload.photoId || r.id)!==(matches[0].payload.photoId || matches[0].id))) return null;
+  return preview;
+}
+async function cloudSize(api,store,item) {
+  const row=checked(await api.from('ark_attachments').select('byte_count').eq('owner_id',store.owner)
+    .eq('project_id',item.project).eq('kind',item.kind).eq('digest',item.hash).maybeSingle());
+  if (!row) return null;
+  if (Number(row.byte_count)!==item.bytes) throw new Error('クラウドのファイルサイズが一致しません。');
+  return item.bytes;
+}
+export async function verifyCloudFile(api,store,item) {
+  if (await cloudSize(api,store,item)===null) throw new Error('クラウドに照合できる写真がありません。');
+  const chunks=[];
+  for (let i=0;i<Math.max(1,Math.ceil(item.bytes/PART));i++) {
+    chunks.push(checked(await api.storage.from('ark-files').download(store.owner+'/'+item.hash+'/'+i)));
+  }
+  const blob=new Blob(chunks);
+  if (blob.size!==item.bytes || await digestFile(blob)!==item.hash) throw new Error('クラウドの写真が原本と一致しません。');
+}
+export async function archivedCloudOriginals({api,store,project,originals}) {
+  requireOnline(api,store);
+  const records=await store.records(project.id), found=[];
+  const sizes=new Map();
+  let cursor=0;
+  for (;;) {
+    const rows=checked(await api.from('ark_attachments').select('kind,digest,byte_count,list_seq')
+      .eq('owner_id',store.owner).eq('project_id',project.id).gt('list_seq',cursor).order('list_seq').limit(200));
+    for (const row of rows) sizes.set(row.kind+'/'+row.digest,Number(row.byte_count));
+    if (rows.length<200) break;
+    cursor=Number(rows.at(-1).list_seq);
+  }
+  for (const original of originals) {
+    assertOriginal(original,project.id);
+    const preview=pairedPreview(records,project.id,original);
+    if (!preview || !sizes.has(fileKey(original)) || !sizes.has(fileKey(preview))) continue;
+    if (sizes.get(fileKey(original))!==original.bytes || sizes.get(fileKey(preview))!==preview.bytes)
+      throw new Error('クラウドの写真と対象ファイルのサイズが一致しません。');
+    found.push(original);
+  }
+  return found;
+}
+async function purgeCloudOriginal(api,store,project,original,receipt,checkActive) {
+  assertOriginal(original,project.id);
+  checkActive();
+  await recordRetirement(api,store,project,original.kind,original.hash,receipt);
+  await store.setMeta(originalKey(project.id,original.kind,original.hash),{project:project.id,kind:original.kind,hash:original.hash,manifestHash:receipt.manifestHash});
+  await removeApprovedCloudBytes(api,store,[original.hash]);
+}
+export async function reviewCloudOriginals({api,store,project,originals,manifestHash,approve,verifyDisk,checkActive}) {
+  requireOnline(api,store);
+  if (!originals?.length || !pattern.test(manifestHash)) throw new Error('PCで照合した写真原本がありません。');
+  for (const item of originals) assertOriginal(item,project.id);
+  const receipt=await readVerifiedReceipt(api,store,project.id,manifestHash);
+  const records=await store.records(project.id);
+  for (const item of originals) {
+    const preview=pairedPreview(records,project.id,item);
+    if (!preview || !coverage(receipt,[item,preview],[])) throw new Error('原本と軽量写真のPC保管を確認できません。');
+  }
+  checkActive();
+  if (await approve()!==true) return {cancelled:true};
+  // Validate the entire approved set before retiring the first original.
+  await verifyDisk(originals);
+  for (const item of originals) {
+    checkActive();
+    await verifyCloudFile(api,store,pairedPreview(records,project.id,item));
+    await verifyCloudFile(api,store,item);
+  }
+  let completed=0;
+  try {
+    for (const item of originals) {
+      await purgeCloudOriginal(api,store,project,item,receipt,checkActive);
+      completed++;
+    }
+  } catch(e) { throw new Error('クラウド整理を中断しました。完了を確認できた原本 '+completed+' / '+originals.length+' 件。'+e.message); }
+  return {cancelled:false,completed};
+}
+export async function confirmCloudOriginalPurge({api,store,project,original}) {
+  assertOriginal(original,project.id);
+  requireOnline(api,store);
+  const existing=await retirement(api,store,project,original.kind,original.hash);
+  const receipt=await readVerifiedReceipt(api,store,project.id,existing?.manifest_hash,original);
+  const preview=pairedPreview(await store.records(project.id),project.id,original);
+  if (!preview || !coverage(receipt,[original,preview],[])) throw new Error('原本と軽量写真のPC保管を確認できません。');
+  await verifyCloudFile(api,store,preview);
+  if (!confirmName(project,'「'+original.name+'」の原本をSupabaseから削除します。PCの保管分は残ります。')) return {cancelled:true};
+  if (existing) await removeApprovedCloudBytes(api,store,[original.hash]);
+  else await purgeCloudOriginal(api,store,project,original,receipt,()=>{});
+  return {cancelled:false};
 }
 export async function confirmLocalCasePurge({api,store,project}) {
   const retired=await store.meta(caseKey(project.id));
@@ -249,45 +349,64 @@ export async function confirmLocalCasePurge({api,store,project}) {
   if (result.held) throw new Error('PCに保管されていないデータをこの端末に残しました。再度PCへ保存・照合してください。');
   return {cancelled:false};
 }
+// A single IndexedDB transaction checks all current references and removes original bytes only.
+async function releaseDeviceBytes(store,project,originals,checkActive) {
+  const db=await store.open();
+  checkActive();
+  const tx=db.transaction(['attachments','records','files','queue','meta'],'readwrite'),done=finish(tx);
+  const files=tx.objectStore('files'), meta=tx.objectStore('meta');
+  const [keys,records,waiting,retired]=await Promise.all([
+    request(tx.objectStore('attachments').getAllKeys()),request(tx.objectStore('records').getAll()),
+    request(tx.objectStore('queue').getAll()),request(meta.get(caseKey(project.id)))]);
+  if (retired) { await done; throw new Error('対象の案件が変更されました。'); }
+  const plans=await Promise.all(originals.map(async item=>{
+    const preview=pairedPreview(records,project.id,item);
+    const attached=keys.some(([p,k,h])=>p===project.id && k===item.kind && h===item.hash);
+    const shared=keys.some(([p,k,h])=>h===item.hash && (p!==project.id || k!==item.kind)) ||
+      records.some(r=>r.payload?.type==='media' && (r.payload.preview?.hash===item.hash ||
+        (r.project!==project.id && r.payload.original?.hash===item.hash))) ||
+      waiting.some(e=>e.type==='attachment' && e.data.hash===item.hash);
+    const valid=preview && keys.some(([p,k,h])=>p===project.id && k==='preview' && h===preview.hash) &&
+      await request(files.count(preview.hash));
+    return {item,remove:attached && valid && !shared && await request(files.count(item.hash))};
+  }));
+  checkActive();
+  let completed=0;
+  for (const {item,remove} of plans) {
+    if (!remove) continue;
+    files.delete(item.hash);
+    meta.put({project:project.id,hash:item.hash,shared:false},'released/'+project.id+'/'+item.hash);
+    completed++;
+  }
+  await done;
+  return {cancelled:false,completed,kept:originals.length-completed};
+}
+export async function reviewDeviceOriginals({api,store,project,originals,approve,checkActive,allowArchived=false}) {
+  requireOnline(api,store);
+  if (!originals?.length) throw new Error('対象の写真原本を特定できません。');
+  for (const item of originals) assertOriginal(item,project.id);
+  checkActive();
+  if (await approve()!==true) return {cancelled:true};
+  const records=await store.records(project.id), verified=[];
+  for (const item of originals) {
+    checkActive();
+    const preview=pairedPreview(records,project.id,item);
+    if (!preview) continue;
+    const light=await store.fileFor(preview.hash);
+    if (!light || light.size!==preview.bytes || await digestFile(light)!==preview.hash) continue;
+    const retired=allowArchived && await store.meta(originalKey(project.id,item.kind,item.hash));
+    if (retired) await readVerifiedReceipt(api,store,project.id,retired.manifestHash,item);
+    else await verifyCloudFile(api,store,item);
+    verified.push(item);
+  }
+  const result=await releaseDeviceBytes(store,project,verified,checkActive);
+  result.kept=originals.length-result.completed;
+  return result;
+}
 export async function confirmLocalOriginalPurge({api,store,project,original}) {
   assertOriginal(original,project.id);
-  if (!api || !store.owner || !navigator.onLine) throw new Error('原本がクラウドに保存されたことをオンラインで確認してください。');
-  const row=checked(await api.from('ark_attachments').select('byte_count').eq('owner_id',store.owner)
-    .eq('project_id',project.id).eq('kind',original.kind).eq('digest',original.hash).maybeSingle());
-  if (row) {
-    // Always reread from the remote service. An IndexedDB cache hit is not a verification of remote persistence.
-    const n=Number(row.byte_count);
-    if (n!==original.bytes || !Number.isSafeInteger(n) || n<0) throw new Error('原本のサイズが一致しません。');
-    const chunks=[];
-    for(let i=0;i<Math.max(1,Math.ceil(n/PART));i++) chunks.push(checked(await api.storage.from('ark-files')
-      .download(store.owner+'/'+original.hash+'/'+i)));
-    const verified=new Blob(chunks);
-    if (verified.size!==n || await digestFile(verified)!==original.hash) throw new Error('クラウド原本の照合に失敗しました。');
-  } else {
-    // A PC-verified original already retired from cloud can still be safely released after a new local consent.
-    const retired=await store.meta(originalKey(project.id,original.kind,original.hash));
-    if (!retired) throw new Error('クラウドへの原本送信と照合を先に完了してください。');
-    await readVerifiedReceipt(api,store,project.id,retired.manifestHash,original);
-  }
-  if (!confirmName(project,'「'+original.name+'」の照合が完了しました。この端末からこの原本の保存分を削除します。')) return {cancelled:true};
-  const tx=(await store.open()).transaction(['attachments','records','files','queue','meta'],'readwrite'),done=finish(tx);
-  const waiting=await request(tx.objectStore('queue').getAll());
-  if (waiting.some(e=>e.type==='attachment' && e.data.hash===original.hash && e.data.project===project.id)) {
-    await done; throw new Error('この原本は送信待ちです。完了後に実行してください。');
-  }
-  // Keep the file index for later retrieval. Other attachment references protect identical bytes, including drawings/previews.
-  const keys=await request(tx.objectStore('attachments').getAllKeys());
-  const keysForHash=keys.filter(k=>k[2]===original.hash && !(k[0]===project.id && k[1]===original.kind));
-  const media=(await request(tx.objectStore('records').getAll())).filter(r=>r.payload?.type==='media');
-  const withinCase=new Set(media.filter(r=>r.project===project.id && r.payload.original?.hash===original.hash)
-    .map(r=>r.payload.photoId || r.id));
-  const peerMedia=withinCase.size>1 || media.some(r=>r.payload.preview?.hash===original.hash ||
-    (r.project!==project.id && r.payload.original?.hash===original.hash));
-  const shared=Boolean(keysForHash.length || peerMedia || waiting.some(e=>e.type==='attachment'&&e.data.hash===original.hash));
-  if (!shared) tx.objectStore('files').delete(original.hash);
-  tx.objectStore('meta').put({project:project.id,hash:original.hash,shared},'released/'+project.id+'/'+original.hash);
-  await done;
-  return {cancelled:false,shared};
+  return reviewDeviceOriginals({api,store,project,originals:[original],allowArchived:true,checkActive:()=>{},
+    approve:()=>confirmName(project,'「'+original.name+'」を照合し、この端末の原本を削除します。')});
 }
 
 // Explicit user action for a previous, separately confirmed cleanup interrupted by loss of network.

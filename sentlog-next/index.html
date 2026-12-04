@@ -36,6 +36,14 @@
       </form>
       <p id="auth-message" role="status"></p>
   </dialog>
+  <dialog id="original-review" aria-labelledby="original-review-title" aria-describedby="original-review-info">
+    <h2 id="original-review-title">この端末の原本を消しますか？</h2>
+    <p id="original-review-info"></p>
+    <form method="dialog" class="dialog-actions">
+      <button value="keep" id="keep-originals" autofocus>残す</button>
+      <button value="release" class="secondary">この端末の原本を消す</button>
+    </form>
+  </dialog>
   <dialog id="add-dialog" aria-labelledby="add-title">
     <h2 id="add-title">案件を追加</h2>
     <form id="project-form">

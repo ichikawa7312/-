@@ -3,10 +3,11 @@ import { auth, apiFor, client } from './account.js';
 import { syncData, obtainFile, downloadVerified } from './sync.js';
 
 import { createEditorSession, preferredDrawings, labelDrawing, storePhoto, projectFiles, record, materialize, getDeviceName } from './field-data.js';
+import { sendProjectOriginals } from './photo-transfer.js';
 import { mountArchive } from './pc-archive.js';
 
 import { getConflicts, resolveConflict } from './drawing-deltas.js';
-import { activeProjects, heldProjects, isRetired, resumeCloudCleanup, publishArchiveReceipt, confirmCloudPurge, confirmLocalCasePurge, confirmLocalOriginalPurge } from './lifecycle.js';
+import { activeProjects, heldProjects, isRetired, resumeCloudCleanup, publishArchiveReceipt, confirmCloudCasePurge, confirmCloudOriginalPurge, archivedCloudOriginals, reviewCloudOriginals, confirmLocalCasePurge, confirmLocalOriginalPurge } from './lifecycle.js';
 
 const byId = id => document.getElementById(id);
 const rememberedKey = 'arukulog-last-account';
@@ -126,39 +127,36 @@ function openAccount(project) {
   (user ? byId('account-close') : byId('email')).focus();
 }
 
+function chooseDeviceOriginals(project,count) {
+  const dialog=byId('original-review');
+  byId('original-review-title').textContent='この端末の原本を消しますか？';
+  byId('original-review-info').textContent='「'+project.name+'」の原本 '+count+'件をクラウドで照合しました。軽い写真はこの端末に、原本はクラウドに残ります。';
+  dialog.returnValue='keep';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='release'),{once:true});
+    dialog.showModal();
+    byId('keep-originals').focus();
+  });
+}
+
 async function sendOriginals(store,project) {
   if (!project || store !== local || busy) return;
   if (!store.owner) { openAccount(project); return; }
   if (!navigator.onLine) { reportCase(store,project,'原本の送信はオンラインで行ってください。',true); return; }
   lock(true);
   try {
-    reportCase(store,project,'この端末にある原本を確認中…');
-    const api = await apiFor(store.owner);
-    const files = (await store.attachments(project.id)).filter(a => a.kind === 'original' || a.kind === 'photo');
-    const pending = [];
-    for (const item of files) {
-      if (await store.hasFile(item.hash) && !(await store.meta('cloud/' + project.id + '/' + item.hash))) pending.push(item);
-    }
-    if (store !== local) return;
-    if (!pending.length) { reportCase(store,project,'この端末に未送信の原本はありません。'); return; }
-    if (!confirm('「' + project.name + '」の原本写真 ' + pending.length + '件を送信しますか？')) {
-      reportCase(store,project,''); return;
-    }
-    for (const [i,item] of pending.entries()) {
-      if (store !== local) return;
-      reportCase(store,project,'原本を送信・照合中 ' + (i+1) + ' / ' + pending.length);
-      await store.requestOriginal(item);
-      await syncData(api,store,project.id,editingProject,{onlyThisProject:true});
-      await downloadVerified(api,store,item);
-      await store.setMeta('cloud/' + project.id + '/' + item.hash,{hash:item.hash,bytes:item.bytes,when:Date.now()});
-    }
-    reportCase(store,project,pending.length + '件の原本写真を送信し、端末の原本との一致を確認しました。');
-  } catch(e) { reportCase(store,project,'送信・照合を完了できませんでした。' + explain(e),true); }
+    const api=await apiFor(store.owner);
+    const checkActive=()=>{ if (store!==local || !navigator.onLine) throw new Error('接続またはアカウントが変わりました。'); };
+    await sendProjectOriginals({api,store,project,editingProject,checkActive,
+      status:text=>reportCase(store,project,text),
+      approveSend:count=>confirm('「'+project.name+'」の原本写真 '+count+'件を送信しますか？'),
+      chooseRelease:count=>chooseDeviceOriginals(project,count)});
+  } catch(e) { reportCase(store,project,explain(e),true); }
   finally { lock(false); }
 }
 
 async function purgeProject(api,store,project) {
-  return store.owner ? confirmCloudPurge({api,store,project}) : confirmLocalCasePurge({api,store,project});
+  return store.owner ? confirmCloudCasePurge({api,store,project}) : confirmLocalCasePurge({api,store,project});
 }
 
 async function deleteListedProject(store,project) {
@@ -190,9 +188,10 @@ function showOriginalActions(store,project,assets) {
       try {
         const api = await apiFor(store.owner);
         if (store !== local || selected?.id !== project.id) return;
-        await job(api);
+        const result=await job(api);
         if (store !== local || selected?.id !== project.id) return;
         if (await isRetired(store,project.id)) await showHome(); else await showProject(project);
+        if (result?.kept) message('軽い写真または他の参照を保護するため、端末の原本を残しました。');
       } catch(e) {message(explain(e),true);}
       finally {lock(false);}
     };
@@ -203,7 +202,7 @@ function showOriginalActions(store,project,assets) {
   for (const [i,item] of originals.entries()) choose.add(new Option(item.name + ' · ' + item.hash.slice(0,8),i));
   section.append(choose);
   run('照合して端末の原本を削除',api => confirmLocalOriginalPurge({api,store,project,original:originals[choose.selectedIndex]}));
-  run('PC保管済みのクラウド原本を削除',api => confirmCloudPurge({api,store,project,original:originals[choose.selectedIndex]}));
+  run('PC保管済みのクラウド原本を削除',api => confirmCloudOriginalPurge({api,store,project,original:originals[choose.selectedIndex]}));
   panel.append(section);
 }
 
@@ -258,6 +257,18 @@ function archiveView() {
     },
     receipt:(project,item) => store.setMeta('pc/' + project + '/' + item.hash,{hash:item.hash,bytes:item.bytes,when:Date.now()}),
     caseReceipt:async (project,receipt) => publishArchiveReceipt(store.owner && navigator.onLine ? await apiFor(store.owner) : null,store,receipt),
+    cloudCandidates:async (project,items)=>{
+      if (store!==local || !store.owner || !navigator.onLine) return [];
+      return archivedCloudOriginals({api:await apiFor(store.owner),store,project,originals:items});
+    },
+    releaseArchived:async (project,originals,manifestHash,verifyDisk,checkFolder)=>{
+      const checkActive=()=>{
+        checkFolder();
+        if (local!==store || !navigator.onLine) throw new Error('接続またはアカウントが変わりました。');
+      };
+      return reviewCloudOriginals({api:await apiFor(store.owner),store,project,originals,manifestHash,
+        verifyDisk,checkActive,approve:()=>true}); // Invoked only by the explicit, project-scoped delete button.
+    },
     status:text => { if (local === store) message(text); }
   });
 }
@@ -508,6 +519,7 @@ async function chooseAccount(next) {
   byId('pdf-list').replaceChildren(); byId('photo-list').replaceChildren();
   byId('password').value = '';
   message(); message('',false,'auth-message'); accountView();
+  if (byId('original-review').open) byId('original-review').close('keep');
   archiveView(); subscribe(user?.id); await Promise.all([showHome(),importOptions(requestedId)]); schedule();
 }
 auth.onAuthStateChange((event,session) => {

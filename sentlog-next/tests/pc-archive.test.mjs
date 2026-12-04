@@ -113,3 +113,21 @@ const aborted=new AbortController();
 aborted.abort();
 await assert.rejects(archiveAll(root,api,{signal:aborted.signal}),{name:'AbortError'});
 console.log('PASS disk recovery, SHA256 verification, immutable corrupted file handling, duplicate prevention, account separation, case rename, incomplete receipts, Excel and JSON records');
+
+const reviewRoot=new Directory(), reviewCache=new Map();
+let cloudHasOriginal=false;
+const reviewApi={...api,cloudCandidates:async(project,assets)=>cloudHasOriginal?assets:[]};
+assert.deepEqual((await archiveAll(reviewRoot,reviewApi,{cache:reviewCache})).reviews,[]);
+cloudHasOriginal=true;
+const {reviews}=await archiveAll(reviewRoot,reviewApi,{cache:reviewCache});
+assert.equal(reviews.length,1); // uploaded after the PC already cached the matching original
+const review=reviews[0];
+assert.deepEqual(review.originals,[fixtures[0]]);
+await review.verifyDisk(review.originals);
+await review.keep();
+assert.deepEqual((await archiveAll(reviewRoot,reviewApi,{cache:reviewCache})).reviews,[]);
+const reread=(await archiveAll(reviewRoot,reviewApi,{force:true,cache:reviewCache})).reviews[0];
+reviewRoot.flatten().find(f=>f.path.includes('/写真/')).node.content=new Blob(['破損']);
+await assert.rejects(reread.verifyDisk(reread.originals),/内容が変わりました/);
+assert.deepEqual((await archiveAll(reviewRoot,{...reviewApi,list:missing.list},{force:true})).reviews,[]);
+console.log('PASS PC review uses the selected folder, identifies late cloud uploads, remembers keep, stops on stale disk and incomplete archives');
