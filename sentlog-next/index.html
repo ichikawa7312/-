@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#182b37">
+  <meta name="theme-color" content="#101213">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://jtxhetutjkvjkhplisaj.supabase.co wss://jtxhetutjkvjkhplisaj.supabase.co; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>アルクログ｜検証版</title>
   <link rel="icon" type="image/png" href="./arukulog-mark.png?v=fish">
+  <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
@@ -66,7 +67,7 @@
       <div class="section-head"><h2>写真</h2><label class="file-button">写真を追加<input id="photos" type="file" accept="image/*" multiple></label></div>
       <ul id="photo-list" class="rows" aria-label="写真一覧"></ul>
       <details id="media-options"><summary>写真原本の送信・保管</summary>
-        <button type="button" id="send-originals">この端末の原本を送信する</button>
+        <button type="button" id="send-originals">写真をクラウドへ</button>
         <div id="original-status" role="status"></div><div id="case-retirement"></div>
       </details>
     </section>

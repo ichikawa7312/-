@@ -1,0 +1,88 @@
+/* Loaded by the interactive editor. The export frame uses its own light document. */
+:root {
+  --bg: var(--page);
+  --panel: var(--surface);
+  --text: var(--ink);
+  --muted: var(--subtle);
+  --line: var(--edge);
+  --accent: var(--mint);
+  --danger: var(--danger-ink);
+  accent-color: var(--mint);
+}
+header { background: var(--bar); }
+.stage-wrap { background: var(--page); }
+/* Paper and marks are part of the drawing, including when copied for export. */
+.stage { color-scheme: light; color: #111827; }
+.background { background: white; }
+.toolbar, .modal-card, .mobile-handle, .sentlog-phone .mobile-handle,
+.sentlog-phone #pageControls.phone-page-controls { background: var(--surface); border-color: var(--edge); }
+button, .btn, .project, .photo-panel, .measure-box, .zoom-value, .setting-status,
+.manager-card, .manager-empty, .manager-drawing-thumb, .manager-badge, .pill, .sentlog-pdf-status {
+  background: var(--control); color: var(--ink); border-color: var(--edge);
+}
+input, select, textarea { background: var(--bar); color: var(--ink); border-color: var(--input-edge); }
+button.active, .manager-primary { background: var(--primary); color: var(--on-primary); border-color: var(--mint); }
+.empty, .manager-subbar, .sentlog-build { color: var(--subtle); }
+.empty b, .photo-title { color: var(--ink); }
+.loading { background: #101213d9; color: var(--ink); }
+.hint-box { background: #152b2b; color: var(--mint); border-color: #355951; }
+.warning-box { background: #362b19; color: var(--warning-ink); border-color: #775b30; }
+.error-banner { background: #3b2022; color: var(--danger-ink); border-color: #784348; }
+.photo-viewer-close { color: #111; }
+:focus-visible { outline: 3px solid var(--mint); outline-offset: 2px; }
+
+/* Some field tools install their own styles when first opened. Keep their chrome
+   consistent without changing canvas pixels, SVG annotations or photo content. */
+:is(.fr-mode-card, #fieldRecordPanel, .dn-card, .cw-card, .sl-display-filter-dialog,
+    .sl-memo-panel, .sl-drawing-export, .sl-dxf-card, .sl-dxf-raster-card,
+    .sl-trace-dialog, .sl-album-modal, .ledger-panel, form[role="dialog"]) {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  border-color: var(--edge) !important;
+}
+:is(.sl-memo-panel, .sl-display-filter-dialog, .sl-drawing-export, .sl-trace-dialog,
+    .sl-dxf-card, .sl-dxf-raster-card, .sl-album-modal, .ledger-panel, #fieldRecordPanel,
+    .fr-mode-card, .dn-card, .cw-card, form[role="dialog"])
+:is(label, summary, h2, h3, strong) { color: var(--ink) !important; }
+:is(.sl-memo-panel, .sl-display-filter-dialog, .sl-drawing-export, .sl-trace-dialog, .sl-dxf-card,
+    .sl-dxf-raster-card, .sl-album-modal, .ledger-panel, #fieldRecordPanel, .fr-mode-card,
+    .dn-card, .cw-card, form[role="dialog"])
+:is(p, small, .meta, .fr-help, .sl-filter-hint, .sl-album-sheet, .sl-album-note, .ledger-tensile-photo-order) {
+  color: var(--subtle) !important;
+}
+:is(.ledger-summary, .ledger-type-option, .ledger-tensile-note, .ledger-tensile-record,
+    .ledger-section-head, .ledger-item, .ledger-detail, .ledger-footer, .ledger-comment-review,
+    .ledger-visual3-fields, .ledger-visual3-field, .sl-album-photo, .sl-trace-settings,
+    .sl-trace-candidates-panel, .sl-trace-seedbar, .sl-trace-row, .sl-trace-status,
+    .sl-trace-placepanel, .cw-wheel-wrap, .sl-filter-group, .sl-export-list) {
+  background-color: var(--control) !important;
+  color: var(--ink) !important;
+  border-color: var(--edge) !important;
+}
+:is(.ledger-panel, .sl-memo-panel, .dn-card, .cw-card, .sl-dxf-card, .sl-dxf-raster-card,
+    .sl-trace-dialog, .sl-display-filter-dialog, .sl-drawing-export, form[role="dialog"])
+:is(input:not([type=color]):not([type=checkbox]):not([type=radio]), select, textarea) {
+  background: var(--bar) !important;
+  color: var(--ink) !important;
+  border-color: var(--input-edge) !important;
+}
+#sentlogDrawingToolbar :is(.sl-tool-button, .sl-memo-switch-row button, .sl-memo-tool),
+:is(.ledger-panel, .sl-memo-panel, .dn-card, .cw-card, .sl-dxf-card, .sl-dxf-raster-card,
+    .sl-trace-dialog, .sl-display-filter-dialog, .sl-drawing-export, form[role="dialog"]) button,
+:is(.sl-display-filter-open, .sl-trace-open) {
+  background-color: var(--control) !important;
+  border-color: var(--input-edge) !important;
+  color: var(--ink) !important;
+}
+#sentlogDrawingToolbar :is(button.active, button[aria-pressed=true]),
+:is(.ledger-type-option:has(input:checked), .sl-trace-dialog .selected,
+    .ledger-panel .ledger-export, .sl-memo-save, .sl-filter-primary,
+    .sl-trace-primary, #crackWidthSave, #crackWidthWheel [aria-selected=true], form[role=dialog] button[type=submit]) {
+  background-color: var(--primary) !important;
+  color: var(--on-primary) !important;
+  border-color: var(--mint) !important;
+}
+#crackWidthModal .cw-center { background: transparent; border-color: var(--mint); }
+:is(.sl-memo-panel, form[role=dialog]) [role=alert], .sl-memo-error, .sl-memo-panel .sl-memo-delete {
+  color: var(--danger-ink) !important;
+}

@@ -316,7 +316,7 @@
   function button(text,fn,cls=''){const b=element('button',cls,text);b.type='button';b.onclick=fn;return b;}
   function cleanPreview(){for(const u of previewUrls)URL.revokeObjectURL(u);previewUrls=[];}
   function close(){if(!modal)return;if(current?.exporting){status('Excel出力中は画面を閉じられません。');return;}if(current?.changed&&!confirm('保存していない台帳の編集内容があります。閉じますか？'))return;cleanPreview();if(current?.downloadUrl)URL.revokeObjectURL(current.downloadUrl);modal.remove();modal=null;current=null;}
-  function status(msg,bad=false){const el=modal?.querySelector('[data-ledger=status]');if(el){el.textContent=msg;el.style.color=bad?'#b91c1c':'#374151';}}
+  function status(msg,bad=false){const el=modal?.querySelector('[data-ledger=status]');if(el){el.textContent=msg;el.style.color=bad?'var(--danger-ink, #b91c1c)':'var(--subtle, #374151)';}}
   async function loadShared(drawingId,photoId){
     // Reads the shared IndexedDB copy; no writes and no sync commands.
     let data=null;try{data=await getDBFile('photo:'+drawingId+':'+photoId);}catch(e){console.warn('Photo ledger shared copy',e);}

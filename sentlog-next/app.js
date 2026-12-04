@@ -352,7 +352,7 @@ async function showHome() {
     };
     const actions = document.createElement('div'); actions.className = 'project-actions';
     const send = document.createElement('button'); send.type = 'button'; send.className = 'project-send';
-    send.textContent = '原本写真送信'; send.onclick = () => sendOriginals(store,item);
+    send.textContent = '写真をクラウドへ'; send.onclick = () => sendOriginals(store,item);
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'project-delete';
     remove.textContent = '削除'; remove.onclick = () => deleteListedProject(store,item);
     actions.setAttribute('role','group'); actions.setAttribute('aria-label',open.textContent + 'の操作');
