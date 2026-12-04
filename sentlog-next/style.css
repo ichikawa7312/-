@@ -14,3 +14,15 @@ button:disabled{opacity:.6}.file-button{position:relative;overflow:hidden;displa
 .section-head{justify-content:space-between;margin-top:22px}.back{background:transparent;color:#205a65;padding:0;text-decoration:underline}
 .rows{padding:0;list-style:none}.rows li{background:white;border-bottom:1px solid #d4dfe1;padding:8px 12px;overflow-wrap:anywhere}.rows button,.rows a{background:none;color:#174d58;text-align:left;min-height:44px;display:flex;align-items:center;padding:6px 0;width:100%;overflow-wrap:anywhere}.rows .empty{font-size:.95rem;color:#576973;padding:14px}
 #message{color:#174f58;white-space:pre-line}#message.error{color:#9c271e}
+
+[hidden]{display:none!important}
+.account-box{margin:0 0 24px;padding:14px 16px;background:#fff;border:1px solid #cbd8dc;border-radius:8px}
+.account-summary,.actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.account-summary>div{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}.account-box small{display:block;font-size:.88rem;color:#425c65;line-height:1.5;margin-top:3px}
+.secondary{background:#e4efef;color:#164e53}
+#auth-form{margin-top:14px;border:0;border-top:1px solid #cad7d8;padding:14px 0 0;border-radius:0}#auth-form input{width:100%;margin:0 0 12px}
+#auth-message:empty{display:none}#auth-message{color:#244b56;margin-bottom:0}#auth-message.error{color:#972b25}
+
+#import-panel{margin:0 0 16px;padding:12px;background:#eaf2f3;border-radius:6px}
+#import-panel summary{cursor:pointer;font-weight:650}#import-panel label{display:block;margin:10px 0 4px}
+#import-panel select{font:inherit;min-height:44px;max-width:100%;margin:0 8px 6px 0}

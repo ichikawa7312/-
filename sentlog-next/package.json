@@ -1,0 +1,16 @@
+{
+  "name": "arukulog-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:client": "esbuild client/supabase.js --bundle --format=esm --minify --legal-comments=eof --outfile=supabase-client.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "1.8.0",
+    "@supabase/supabase-js": "2.95.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.3",
+    "fake-indexeddb": "6.2.5"
+  }
+}
