@@ -30,7 +30,7 @@ async function operate(fn,cleaning=false){
  if(active)return;
  const owner=guard.read()?.user?.id;
  const controller=new AbortController();active={controller,owner,cleaning};render();
- try{await fn(api.storage(guard,owner,controller.signal),owner,controller.signal);}
+ try{await fn(api.storage(guard,owner,controller.signal,status),owner,controller.signal);}
  catch(error){status(error.name==='AbortError'?'中断しました。元データは保持されています。':String(error.message||error));}
  finally{controller.abort();active=null;render();}
 }
