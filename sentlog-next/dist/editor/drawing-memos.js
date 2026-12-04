@@ -92,7 +92,7 @@ const source=id=>state.shapes.find(s=>s.id===id&&isMemo(s)&&(s.page||1)===state.
 const current=()=>source(chosen);
 const pageScope=()=>activeDrawingId+':'+state.currentPage;
 function button(text,label,fn){const b=el('button',{type:'button','aria-label':label},text);b.onclick=fn;return b;}
-function closePanel(){if(panel){panel.remove();panel=null;}}
+function closePanel(){if(panel){panel.remove();panel=null;updateDeleteAction();}}
 function clearTransient(){gesture=null;chosen=null;closePanel();}
 function isCalibrated(){return D.calibrated(state.currentPage);}
 function dimensionText(s){
@@ -108,7 +108,17 @@ function commitChange(next){
   }else state.shapes[index]=next;
   selected=null;chosen=next.id;persist();render();return true;
 }
-function removeCurrent(){const s=current();if(!s)return;pushHistory();state.shapes=state.shapes.filter(x=>x.id!==s.id);clearTransient();persist();render();}
+function selectedMemo(){
+  if(!chosen||mode!=='memo'||!visible||gesture||exporting||currentView!=='editor'||scope!==pageScope())return null;
+  return current();
+}
+function removeMemo(id,at){
+  const memo=selectedMemo();
+  if(!memo||memo.id!==id||at!==pageScope()||loading.style.display==='grid')return;
+  pushHistory();
+  state.shapes=state.shapes.filter(shape=>shape!==memo);
+  clearTransient();persist();render();
+}
 function duplicateCurrent(){const s=current();if(!s)return;const n=translated(s,16/z(),16/z());n.id=uid();closePanel();commitChange(n);}
 function newMemo(type,points){
   return {id:uid(),page:state.currentPage,kind:type==='dimension'?'dimension':'memo',recordKind:type==='dimension'?'dimension-line':'drawing-memo',memoType:type,points:clone(points),...defaults,unit:1/z(),text:'',manualText:''};
@@ -138,6 +148,13 @@ for(const type of TYPES){
   b.append(icon,el('span',{},names[type]));memoTools.append(b);memoButtons.push(b);
 }
 switchRow.after(memoTools);
+// Anchor to the viewport edge without capturing drawing gestures or displacing the phone pager.
+const selectionActions=el('div',{class:'sl-memo-selection-actions',hidden:''});
+const deleteMemoButton=button('メモを削除','メモを削除',()=>{
+  if(!panel)removeMemo(chosen,scope);
+});
+selectionActions.append(deleteMemoButton);wrap.after(selectionActions);
+function updateDeleteAction(){selectionActions.hidden=!!panel||!selectedMemo();}
 const damageGroup=bar.querySelector('.sl-tool-group:not(.sl-tool-history)');
 const legacyDimension=bar.querySelector('[data-tool="dimension"]');if(legacyDimension)legacyDimension.hidden=true;
 function updateUI(){
@@ -148,6 +165,7 @@ function updateUI(){
   for(const b of [...bar.children])if(b.dataset?.fieldRecordTool||b.id==='fieldRecordBtn')b.hidden=mode==='memo';
   visibilityButton.textContent=visible?'メモ表示':'メモ非表示';visibilityButton.setAttribute('aria-pressed',String(visible));
   editButton.hidden=mode!=='memo';editButton.textContent=current()?'編集':'書式';
+  updateDeleteAction();
   for(const b of memoButtons){const active=tool==='memo-'+b.dataset.memoTool;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}
   const status=$('sentlogToolMode');if(status&&mode==='memo')status.textContent='メモ：'+(names[tool.replace('memo-','')]||'選択・移動');
 }
@@ -163,6 +181,9 @@ const style=el('style');style.textContent=`
 .sl-memo-tool svg,.sl-memo-tool span{pointer-events:none}.sl-memo-tool span{font-size:11px}
 #sentlogDrawingToolbar .sl-memo-tool.active{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
 .sl-memo-active #inspector{display:none!important}
+.sl-memo-selection-actions{position:relative;height:0;min-height:0;flex:0 0 0;z-index:4;pointer-events:none}
+.sl-memo-selection-actions[hidden]{display:none!important}
+.sl-memo-selection-actions button{position:absolute;right:calc(12px + var(--sl-safe-right,0px));bottom:12px;min-height:44px;padding:0 14px;pointer-events:auto;touch-action:manipulation;border:1px solid var(--input-edge,#94a3b8);border-radius:8px;background:var(--control,#fff);background-image:var(--button-face,none);color:var(--danger-ink,#a82020);font-weight:700;box-shadow:0 2px 6px #0005}
 .sentlog-phone .sl-memo-active .workspace{padding-bottom:var(--sl-safe-bottom,0px)}
 @media(min-width:901px){.sl-memo-active #editorView{grid-template-columns:240px minmax(0,1fr)}}
 .sl-memo-panel{position:fixed;z-index:1250;top:50%;left:50%;transform:translate(-50%,-50%);box-sizing:border-box;width:330px;max-width:calc(100vw - 20px);max-height:80dvh;overflow:auto;overscroll-behavior:contain;background:white;color:#172033;padding:14px;border:1px solid #94a3b8;border-radius:12px;box-shadow:0 10px 45px #0005;font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
@@ -177,7 +198,7 @@ const style=el('style');style.textContent=`
 function panelShell(title){
   closePanel();const form=el('form',{class:'sl-memo-panel',role:'dialog','aria-label':title});form.append(el('h2',{},title));
   form.addEventListener('pointerdown',e=>e.stopPropagation());form.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closePanel();}});
-  panel=form;document.body.append(form);return form;
+  panel=form;document.body.append(form);updateDeleteAction();return form;
 }
 function openEditor(item=null,fresh=false){
   if(exporting)return;
@@ -204,7 +225,7 @@ function openEditor(item=null,fresh=false){
   const error=el('div',{class:'sl-memo-error',role:'alert'});form.append(error);
   const actions=el('div',{class:'sl-memo-actions'}),save=el('button',{type:'submit',class:'sl-memo-save'},'確定');
   actions.append(save,button('閉じる','編集を閉じる',closePanel));form.append(actions);
-  if(item&&!fresh){const more=el('div',{class:'sl-memo-actions'}),del=button('削除','選択したメモを削除',removeCurrent);del.className='sl-memo-delete';more.append(button('複製','選択したメモを複製',duplicateCurrent),del);form.append(more);}
+  if(item&&!fresh){const more=el('div',{class:'sl-memo-actions'}),del=button('削除','選択したメモを削除',()=>removeMemo(id,at));del.className='sl-memo-delete';more.append(button('複製','選択したメモを複製',duplicateCurrent),del);form.append(more);}
   form.onsubmit=e=>{
     e.preventDefault();if(at!==pageScope()||item&&!fresh&&!source(id)){closePanel();return;}
     const next=item?clone(source(id)||draft):{...defaults};
