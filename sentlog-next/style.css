@@ -100,3 +100,6 @@ button:disabled,.rows button:disabled,.file-button:has(input:disabled){backgroun
 
 .archive-review{margin:.75rem 0;padding:1rem;background:var(--surface);border:1px solid var(--edge);border-radius:8px}
 .archive-review p,#original-review p{line-height:1.6}
+
+/* The full-screen drawing frame owns scrolling while a drawing is open. */
+body:has(#drawing-workbench:not([hidden]):not([inert])) {overflow:hidden;}

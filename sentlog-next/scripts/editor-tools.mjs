@@ -14,7 +14,7 @@ const orders = {
     'drawing-export-core', 'drawing-export', 'cad-reference-package', 'photo-ledger-stream',
     'photo-ledger', 'photo-ledger-damage', 'photo-ledger-visual3', 'photo-ledger-tensile',
     'display-filter-core', 'display-filter', 'auto-trace-core', 'auto-trace-album',
-    'auto-trace', 'photo-viewer', 'continuous-camera', 'field-controls',
+    'auto-trace', 'photo-viewer', 'continuous-camera', 'field-controls', 'phone-commands',
   ],
   export: [
     'pdf-quality', 'dimension-text', 'crack-width', 'field-records',

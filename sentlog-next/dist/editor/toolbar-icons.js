@@ -105,7 +105,7 @@
     if(focusItem.disabled)focusItem=items.find(x=>!x.b.disabled)?.b||items[0].b;
     for(const {b} of items){
       if(b.dataset.tool)b.setAttribute('aria-pressed',String(b.dataset.tool===tool&&b.classList.contains('active')));
-      b.tabIndex=b===focusItem&&!b.disabled?0:-1;
+      b.tabIndex=b.closest('dialog') ? 0 : b===focusItem&&!b.disabled?0:-1;
     }
     if(!editor)hide();
   }
@@ -194,9 +194,9 @@
     if(e.key==='Escape'&&(!tip.hidden||press)){cancel();hide();e.preventDefault();e.stopPropagation();}
   },true);
   bar.addEventListener('keydown',e=>{
-    const b=e.target.closest('button');if(!b)return;
+    const b=e.target.closest('button');if(!b||b.closest('dialog'))return;
     if(['ArrowRight','ArrowLeft','Home','End'].includes(e.key)){
-      e.preventDefault();const enabled=[...bar.querySelectorAll('button')].filter(x=>!x.disabled&&!x.hidden&&!x.closest('[hidden]')),i=enabled.indexOf(b);
+      e.preventDefault();const enabled=[...bar.querySelectorAll('button')].filter(x=>!x.disabled&&x.getClientRects().length&&!x.closest('dialog')),i=enabled.indexOf(b);
       const next=e.key==='Home'?0:e.key==='End'?enabled.length-1:(i+(e.key==='ArrowRight'?1:-1)+enabled.length)%enabled.length;
       enabled[next]?.focus();
     }else if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault();

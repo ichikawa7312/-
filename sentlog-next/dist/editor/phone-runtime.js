@@ -1,6 +1,6 @@
 (function () {
   'use strict';
-  const phone = /iPhone|iPod/i.test(navigator.userAgent) || (matchMedia('(max-width:480px) and (pointer:coarse)').matches && !/iPad/i.test(navigator.userAgent));
+  const phone = /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent) || (matchMedia('(max-width:480px) and (pointer:coarse)').matches && !/iPad/i.test(navigator.userAgent));
   if (phone) document.documentElement.classList.add('sentlog-phone');
   const header=document.querySelector('header');
   if (phone && header) {
