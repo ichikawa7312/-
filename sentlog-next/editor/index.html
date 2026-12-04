@@ -43,12 +43,11 @@
 </section>
 <div class="app hidden" id="editorView">
 <aside class="sidebar" id="sidebar">
-  <div class="section-title">図面</div>
   <div id="errorBanner" class="error-banner"></div>
   <div class="stack">
     <label class="btn sentlog-whole-replace" for="fileInput" title="PDF／図面全体を差し替えます">図面全体差替</label>
     <input id="fileInput" type="file" accept="application/pdf,image/png,image/jpeg,image/webp" hidden>
-    <div id="fileName" class="meta">未読込</div>
+    <span id="fileName" hidden></span>
     <div class="row" id="pageControls" style="display:none">
       <button id="prevPageBtn" class="small">前頁</button><div id="pageIndicator" class="page-indicator">1 / 1</div><button id="nextPageBtn" class="small">次頁</button>
     </div>
