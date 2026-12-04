@@ -60,6 +60,15 @@ class StorageHTTP(Handler):
                 server.files.pop(name, None)
             self.reply(200, [])
         elif self.command == 'GET':
+            if key.startswith('info/authenticated/' + BUCKET + '/'):
+                key = key.removeprefix('info/authenticated/' + BUCKET + '/')
+                assert key.startswith(OWNER + '/')
+                server.info_requests.append(key)
+                if key not in server.files:
+                    self.reply(404, {'message': 'Object not found'})
+                else:
+                    self.reply(200, {'size': len(server.files[key])})
+                return True
             key = key.removeprefix('authenticated/' + BUCKET + '/')
             assert key.startswith(OWNER + '/')
             if key == server.fail_get:
@@ -113,7 +122,7 @@ def session(page):
 def run(engine):
     server = ThreadingHTTPServer(('127.0.0.1', 0), StorageHTTP)
     server.origin = 'http://127.0.0.1:' + str(server.server_port)
-    server.files, server.uploads, server.downloads = {}, [], []
+    server.files, server.uploads, server.downloads, server.info_requests = {}, [], [], []
     server.interrupt, server.fail_get, server.fail_cleanup = True, None, False
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -153,6 +162,8 @@ def run(engine):
             mobile.locator('#send').click()
             assert 'クラウド退避が完了' in idle(mobile), mobile.locator('#status').text_content()
             assert server.uploads.count(first) == 1
+            assert first in server.info_requests
+            assert not any('/parts/' in k for k in server.files if '/ready/' in k)
             assert before == mobile.evaluate(READONLY)
             assert not await_opfs(mobile)
             ready_key = next(k for k in server.files if '/ready/' in k)
