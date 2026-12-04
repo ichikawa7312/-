@@ -6,11 +6,20 @@
   <meta name="theme-color" content="#182b37">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://jtxhetutjkvjkhplisaj.supabase.co wss://jtxhetutjkvjkhplisaj.supabase.co; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>アルクログ｜検証版</title>
+  <link rel="icon" type="image/png" href="./arukulog-mark.png">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
-  <header><div class="top"><strong>アルクログ</strong><span>検証版</span></div></header>
+  <header>
+    <div class="top">
+      <div class="brand">
+        <img class="brand-mark" src="./arukulog-mark.png" width="47" height="26" alt="">
+        <strong>アルクログ</strong>
+      </div>
+      <span class="edition">検証版</span>
+    </div>
+  </header>
   <main>
     <section class="account-box" aria-label="アカウントと同期">
       <div class="account-summary"><div><strong id="who">端末専用</strong><small id="sync-state" role="status">ログインすると、同じアカウントの端末間で共有できます。</small></div>
