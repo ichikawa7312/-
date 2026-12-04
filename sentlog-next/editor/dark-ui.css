@@ -92,16 +92,23 @@ button.active, .manager-primary { background: var(--primary); color: var(--on-pr
 }
 
 .damage-move-grips {
-  position:absolute; top:0; left:0; z-index:3; display:grid;
-  grid-template-columns:1fr 1fr; gap:3px; padding:4px;
-  background:var(--bar); color:var(--ink); border:1px solid var(--input-edge);
-  border-radius:10px; box-shadow:0 2px 7px #0005; pointer-events:none;
+  position:absolute; top:0; left:0; z-index:3; display:flex; pointer-events:none;
 }
-.damage-move-grips[hidden] { display:none; }
-.damage-move-grips span { grid-column:1/-1; text-align:center; font-size:12px; line-height:15px; }
+.damage-move-grips[hidden], .damage-move-hint:empty { display:none; }
 .damage-move-grips button {
-  min-width:76px; min-height:44px; padding:0 7px; font-size:14px; font-weight:700;
-  background-image:var(--button-face); border-radius:6px;
+  box-sizing:border-box; display:grid; place-items:center; width:44px; height:44px;
+  margin:0; padding:0; border:0; background:transparent; box-shadow:none;
   touch-action:none; pointer-events:auto; cursor:grab;
 }
+.damage-move-grips svg {
+  box-sizing:border-box; width:30px; height:30px; padding:5px; border:1px solid var(--input-edge);
+  border-radius:50%; color:var(--ink); background:var(--control); background-image:var(--button-face);
+  box-shadow:var(--button-raised); pointer-events:none;
+}
 .damage-move-grips button:active { cursor:grabbing; }
+.damage-move-grips button:active svg { box-shadow:var(--button-down); }
+.damage-move-hint {
+  position:absolute; bottom:8px; left:50%; transform:translateX(-50%); z-index:3;
+  pointer-events:none; white-space:nowrap; padding:4px 9px; border-radius:6px;
+  background:var(--bar); color:var(--ink); font-size:13px;
+}

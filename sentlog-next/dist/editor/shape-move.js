@@ -9,17 +9,32 @@
  const controls=document.createElement('div');
  controls.className='damage-move-grips';controls.hidden=true;
  controls.setAttribute('role','group');controls.setAttribute('aria-label','変状の移動');
- const hint=document.createElement('span');hint.textContent='つまんで移動';
- controls.append(hint);
- const labelGrip=makeGrip('文字だけ','名称と番号だけを移動');
- const wholeGrip=makeGrip('変状全体','図形と名称を一緒に移動');
+ const hint=document.createElement('div');
+ hint.className='damage-move-hint';hint.setAttribute('role','status');
+ let hintTimer=0;
+ const labelGrip=makeGrip('M5 7V4h14v3 M12 4v16 M8 20h8','名称と番号だけを移動');
+ const wholeGrip=makeGrip('M12 2v20 M2 12h20 M8.5 5.5 12 2l3.5 3.5 M8.5 18.5 12 22l3.5-3.5 M5.5 8.5 2 12l3.5 3.5 M18.5 8.5 22 12l-3.5 3.5','図形と名称を一緒に移動');
  wholeGrip.dataset.shapeMoveHandle='true';
- wrap.append(controls);
- function makeGrip(text,description){
+ wrap.append(controls,hint);
+ function makeGrip(path,description){
    const button=document.createElement('button');
-   button.type='button';button.textContent=text;button.title=description;
+   button.type='button';button.title=description;
    button.setAttribute('aria-label',description);
+   const icon=makeEl('svg',{viewBox:'0 0 24 24','aria-hidden':'true',focusable:'false'});
+   icon.append(makeEl('path',{d:path,fill:'none',stroke:'currentColor','stroke-width':2.1,
+     'stroke-linecap':'round','stroke-linejoin':'round'}));
+   button.append(icon);
+   button.addEventListener('click',event=>{if(event.detail===0&&validReady())showHint(button);});
    controls.append(button);return button;
+ }
+ function hideHint(){
+   if(hintTimer){clearTimeout(hintTimer);hintTimer=0;}
+   if(hint.textContent)hint.textContent='';
+ }
+ function showHint(grip){
+   hideHint();
+   hint.textContent='ドラッグで'+grip.title;
+   hintTimer=setTimeout(hideHint,2000);
  }
  function sourceShape(id){
    return state.shapes.find(s=>s.id===id && (s.page||1)===state.currentPage)||null;
@@ -63,11 +78,11 @@
  }
  // This overlay is outside the drawing SVG. It keeps a finger-sized target at every zoom.
  function positionControls(){
-   if(!ready){controls.hidden=true;return;}
+   if(!ready){controls.hidden=true;hideHint();return;}
    const {x,y}=ready.anchor,sx=x*scale+tx,sy=y*scale+ty;
    const width=wrap.clientWidth,height=wrap.clientHeight;
    controls.hidden=sx<0||sy<0||sx>width||sy>height;
-   if(controls.hidden)return;
+   if(controls.hidden){hideHint();return;}
    const w=controls.offsetWidth,h=controls.offsetHeight;
    const left=Math.max(4,Math.min(width-w-4,sx-w/2));
    const top=sy+h+28<=height-4?sy+28:Math.max(4,sy-h-28);
@@ -92,6 +107,7 @@
    hit.addEventListener('pointerdown',event=>{
      if(tool!=='pan'||gestureLock||activeTouches.size>1||
         (event.pointerType==='mouse'&&event.button!==0))return;
+     hideHint();
      ready={id,page:state.currentPage,drawingId:activeDrawingId,anchor:point(event)};
    },{capture:true});
  }
@@ -106,10 +122,12 @@
    if(!validReady()||drag||labelDrag||gestureLock||activeTouches.size>1||
       (event.pointerType==='mouse'&&event.button!==0))return;
    const shape=sourceShape(ready.id);
+   hideHint();
    event.preventDefault();event.stopPropagation();
    panStart=null;
    if(event.currentTarget===labelGrip){
      startLabelDrag(shape,event);
+     labelDrag.fromGrip=true;
    }else{
      drag={id:shape.id,shape,pointerId:event.pointerId,preview:damageDragPreview(shape,false),
        start:point(event),dx:0,dy:0,anchor:{...ready.anchor},page:state.currentPage,drawingId:activeDrawingId};
@@ -131,13 +149,16 @@
      if(event.pointerType==='touch')activeTouches.delete(event.pointerId);
      const canCommit=!cancelled&&!gestureLock&&activeTouches.size<=1;
      if(canCommit)updateDrag(event);
+     const tapped=canCommit&&validReady()&&Math.hypot(drag.dx,drag.dy)*scale<COMMIT_SLOP;
      stopDrag(canCommit);
+     if(tapped)showHint(wholeGrip);
      if(event.pointerType==='touch'&&!activeTouches.size)gestureLock=false;
      try{wrap.releasePointerCapture(event.pointerId)}catch{}
      return;
    }
    const label=labelDrag?.pointerId===event.pointerId?labelDrag:null;
    const result=originalFinish.call(this,event,cancelled);
+   if(label?.fromGrip&&!label.moved&&!cancelled&&!labelDrag&&validReady())showHint(labelGrip);
    if(label?.moved&&!cancelled&&ready?.id===label.id&&!labelDrag){
      ready.anchor=getLabelPos(label.shape);positionControls();
    }
