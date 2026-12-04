@@ -23,34 +23,27 @@
  }
  // Move only spatial coordinates. Photo IDs, number, type, memo and all
  // remaining shape metadata are deliberately left untouched.
- function setPosition(shape,original,dx,dy){
-   if(Array.isArray(original.points))
-     shape.points=original.points.map(p=>({...p,x:p.x+dx,y:p.y+dy}));
-   if(Number.isFinite(original.x))shape.x=original.x+dx;
-   if(Number.isFinite(original.y))shape.y=original.y+dy;
-   if(original.labelPos)shape.labelPos={...original.labelPos,
-     x:original.labelPos.x+dx,y:original.labelPos.y+dy};
-   else delete shape.labelPos;
+ function translateShape(shape,dx,dy){
+   if(Array.isArray(shape.points))shape.points=shape.points.map(p=>({...p,x:p.x+dx,y:p.y+dy}));
+   if(Number.isFinite(shape.x))shape.x+=dx;
+   if(Number.isFinite(shape.y))shape.y+=dy;
+   if(shape.labelPos)shape.labelPos={...shape.labelPos,x:shape.labelPos.x+dx,y:shape.labelPos.y+dy};
+ }
+ function updateDrag(event){
+   const p=point(event);
+   drag.dx=p.x-drag.start.x;drag.dy=p.y-drag.start.y;
+   drag.preview.move(drag.dx,drag.dy);
  }
  function stopDrag(commit){
    if(!drag)return;
    const d=drag;drag=null;
-   const valid=currentView==='editor'&&activeDrawingId===d.drawingId&&
-     state.currentPage===d.page&&sourceShape(d.id);
-   if(!valid)return;
-   const shape=sourceShape(d.id);
-   const moved=commit && Math.hypot(d.dx,d.dy)*Math.max(scale,.001)>=COMMIT_SLOP;
-   if(!moved){
-     setPosition(shape,d.original,0,0);
-     if(ready?.id===d.id)ready.anchor={...d.anchor};
-   }else{
-     const h=historyFor(d.page);
-     h.undo.push(d.before);
-     if(h.undo.length>80)h.undo.shift();
-     h.redo=[];
-     updateHistoryButtons();
-     persist();
-     updateMeasureResult();
+   d.preview.stop();
+   if(currentView!=='editor'||activeDrawingId!==d.drawingId||state.currentPage!==d.page)return;
+   if(commit&&selected===d.id&&sourceShape(d.id)===d.shape&&Math.hypot(d.dx,d.dy)*scale>=COMMIT_SLOP){
+     pushHistory(d.page);
+     translateShape(d.shape,d.dx,d.dy);
+     if(ready?.id===d.id)ready.anchor={x:d.anchor.x+d.dx,y:d.anchor.y+d.dy};
+     persist();updateMeasureResult();
    }
    render();
  }
@@ -108,19 +101,20 @@
      event.preventDefault();event.stopPropagation();
      stopHolding();
      const start=point(event);
-     drag={id:shape.id,pointerId:event.pointerId,original:cloneShapes(shape),
-       before:snapshotPage(),start,dx:0,dy:0,
+     drag={id:shape.id,shape,pointerId:event.pointerId,preview:damageDragPreview(shape,false),
+       start,dx:0,dy:0,
        anchor:{...ready.anchor},page:state.currentPage,drawingId:activeDrawingId};
      panStart=null;
      try{wrap.setPointerCapture(event.pointerId)}catch{}
    });
-   svg.appendChild(ring);svg.appendChild(arrows);svg.appendChild(handle);
+   for(const part of [ring,arrows,handle]){part.dataset.shapeMovePart='';svg.appendChild(part);}
  }
  const originalRender=render;
  render=function(){
    if(ready && !validReady())ready=null;
    const result=originalRender.apply(this,arguments);
    if(ready)drawHandle();
+   drag?.preview.refresh();
    return result;
  };
  const originalHit=bindHitTarget;
@@ -185,6 +179,7 @@
    if(drag?.pointerId===event.pointerId){
      if(event.pointerType==='touch')activeTouches.delete(event.pointerId);
      const canCommit=!cancelled&&!gestureLock&&activeTouches.size<=1;
+     if(canCommit)updateDrag(event);
      stopDrag(canCommit);
      if(event.pointerType==='touch'&&!activeTouches.size)gestureLock=false;
      try{wrap.releasePointerCapture(event.pointerId)}catch{}
@@ -203,13 +198,7 @@
    event.stopImmediatePropagation();
    if(currentView!=='editor'||activeDrawingId!==drag.drawingId||
       state.currentPage!==drag.page){stopDrag(false);ready=null;return;}
-   const shape=sourceShape(drag.id);
-   if(!shape){stopDrag(false);ready=null;return;}
-   const p=point(event);
-   drag.dx=p.x-drag.start.x;drag.dy=p.y-drag.start.y;
-   setPosition(shape,drag.original,drag.dx,drag.dy);
-   if(ready?.id===drag.id)ready.anchor={x:drag.anchor.x+drag.dx,y:drag.anchor.y+drag.dy};
-   render();
+   updateDrag(event);
  },{capture:true,passive:false});
  // The editor's original window listener already finishes touch gestures.
  // Mouse/pen can be released outside the stage when browser capture is lost.

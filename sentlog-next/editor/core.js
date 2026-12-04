@@ -329,8 +329,7 @@ function shapeAnchorPoint(s){
   return {x:s.x+s.w/2,y:s.y+s.h/2};
 }
 function getLabelPos(s){
-  const a=shapeAnchorPoint(s);
-  return s.labelPos?{x:s.labelPos.x,y:s.labelPos.y}:a;
+  return s.labelPos?{x:s.labelPos.x,y:s.labelPos.y}:shapeAnchorPoint(s);
 }
 function nearestPointOnSegment(p,a,b){
   const abx=b.x-a.x, aby=b.y-a.y;
@@ -369,10 +368,6 @@ function labelFontSize(){return Math.max(16,18/scale)}
 function labelMetrics(label){
   const fs=labelFontSize();
   return {fontSize:fs,width:Math.max(32,label.length*fs*0.72+16),height:fs+10};
-}
-function shouldDrawLeader(s){
-  const a=leaderAnchorPoint(s),lp=getLabelPos(s);
-  return Math.hypot(lp.x-a.x,lp.y-a.y)>(22/Math.max(scale,.001));
 }
 function drawLeaderMarker(anchor,labelPos,selectedNow){
   const marker=state.leaderMarker||'open-circle';
@@ -415,7 +410,85 @@ function bindHitTarget(hit,id){
     selectShape(id);
   });
 }
+function drawDamageLeader(host,s,lp,selectedNow){
+  const a=leaderAnchorPoint(s);
+  if(Math.hypot(lp.x-a.x,lp.y-a.y)<=22/Math.max(scale,.001))return;
+  const leader=makeEl('line',{
+    x1:a.x,y1:a.y,x2:lp.x,y2:lp.y,
+    stroke:selectedNow?'#2563eb':'#374151',
+    'stroke-width':0.6/Math.max(scale,.001)
+  });
+  leader.dataset.damageLabelId=s.id;leader.dataset.damageLabelRole='leader';
+  leader.style.pointerEvents='none';
+  host.appendChild(leader);
+  const markerEl=drawLeaderMarker(a,lp,selectedNow);
+  if(markerEl){markerEl.dataset.damageLabelId=s.id;markerEl.dataset.damageLabelRole='marker';markerEl.dataset.damageMarkerKind=state.leaderMarker||'open-circle';markerEl.style.pointerEvents='none';host.appendChild(markerEl)}
+}
+
+// Move only this record's rendered parts. Keep their original stacking order and rotated dimensions.
+function damageDragPreview(shape,labelOnly){
+  const id=CSS.escape(String(shape.id));
+  const labelAttrs=['damage-label-id','dxf-photo-count-id','shape-summary-id','crack-width-id','line-length-id','line-length-hit','label-hit-id'];
+  const attrs=labelOnly?labelAttrs:[...labelAttrs,'id','shape-dimension-id','shape-dimension-hit-id'];
+  const selector=attrs.map(attr=>'[data-'+attr+'="'+id+'"]').join(',');
+  let entries=[],leaderGroup=null,frame=0,dx=0,dy=0,active=true;
+  const origin=labelOnly?getLabelPos(shape):null;
+  function paint(){
+    frame=0;
+    if(!active||currentView!=='editor'||selected!==shape.id||(shape.page||1)!==state.currentPage)return;
+    if(!entries.length||!entries[0].node.isConnected){
+      const nodes=[...svg.querySelectorAll(selector)];
+      if(!labelOnly)nodes.push(...svg.querySelectorAll('[data-shape-move-part],[data-damage-selection]'));
+      entries=[];
+      leaderGroup=null;
+      for(const node of nodes){
+        if(labelOnly&&['leader','marker'].includes(node.dataset.damageLabelRole)){
+          node.style.visibility='hidden';
+          continue;
+        }
+        entries.push({node,base:node.getAttribute('transform')||''});
+        if(labelOnly&&node.dataset.damageLabelRole==='name'){
+          leaderGroup=makeEl('g',{'pointer-events':'none'});node.before(leaderGroup);
+        }
+      }
+    }
+    for(const {node,base} of entries)node.setAttribute('transform','translate('+dx+' '+dy+') '+base);
+    if(leaderGroup){
+      const labelPos={x:origin.x+dx,y:origin.y+dy};
+      leaderGroup.replaceChildren();
+      drawDamageLeader(leaderGroup,{...shape,labelPos},labelPos,true);
+      window.SentlogLabelColors?.paintNodes(leaderGroup,[shape],getProject(),window.SentlogDamageStyles?.getMode(),scale);
+    }
+  }
+  function schedule(){if(active&&!frame)frame=requestAnimationFrame(paint);}
+  return {
+    move(x,y){dx=x;dy=y;schedule();},
+    refresh:schedule,
+    stop(){active=false;cancelAnimationFrame(frame);}
+  };
+}
+function updateLabelDrag(event){
+  const d=labelDrag,p=point(event);
+  d.dx=p.x-d.start.x;d.dy=p.y-d.start.y;
+  if(!d.moved&&Math.hypot(d.dx,d.dy)*scale<=4)return;
+  d.moved=true;
+  if(!d.preview)d.preview=damageDragPreview(d.shape,true);
+  d.preview.move(d.dx,d.dy);
+}
+function finishLabelDrag(markEdited){
+  const d=labelDrag;labelDrag=null;
+  if(!d)return;
+  d.preview?.stop();
+  if(!d.moved||currentView!=='editor'||d.drawingId!==activeDrawingId||
+     (d.shape.page||1)!==state.currentPage||!state.shapes.includes(d.shape))return;
+  pushHistory();
+  d.shape.labelPos={x:d.origin.x+d.dx,y:d.origin.y+d.dy};
+  if(markEdited)d.shape.labelPosEditedAt=Math.max(Date.now(),Number(d.shape.labelPosEditedAt)||0)+1;
+  persist();render();
+}
+
 function bindLabelTarget(hit,id){
+  hit.dataset.labelHitId=id;
   hit.dataset.id=id;
   hit.style.cursor='grab';
   hit.addEventListener('pointerdown',ev=>{
@@ -424,11 +497,12 @@ function bindLabelTarget(hit,id){
     const s=state.shapes.find(x=>x.id===id);if(!s)return;
     selectShape(id);
     const p=point(ev), lp=getLabelPos(s);
-    labelDrag={id,pointerId:ev.pointerId,start:p,origin:lp,moved:false,historyPushed:false};
+    labelDrag={id,shape:s,drawingId:activeDrawingId,pointerId:ev.pointerId,start:p,origin:lp,dx:0,dy:0,moved:false,preview:null};
     try{$('stageWrap').setPointerCapture(ev.pointerId)}catch{}
   });
 }
 function render(){
+  labelDrag?.preview?.refresh();
   svg.innerHTML='';
   currentShapes().forEach(s=>{
     let el,hit;
@@ -456,19 +530,8 @@ function render(){
     }
     const label=autoLabelFor(s);
     if(label){
-      const a=leaderAnchorPoint(s), lp=getLabelPos(s), m=labelMetrics(label);
-      if(shouldDrawLeader(s)){
-        const leader=makeEl('line',{
-          x1:a.x,y1:a.y,x2:lp.x,y2:lp.y,
-          stroke:selectedNow?'#2563eb':'#374151',
-          'stroke-width':0.6/Math.max(scale,.001)
-        });
-        leader.dataset.damageLabelId=s.id;leader.dataset.damageLabelRole='leader';
-        leader.style.pointerEvents='none';
-        svg.appendChild(leader);
-        const markerEl=drawLeaderMarker(a,lp,selectedNow);
-        if(markerEl){markerEl.dataset.damageLabelId=s.id;markerEl.dataset.damageLabelRole='marker';markerEl.dataset.damageMarkerKind=state.leaderMarker||'open-circle';markerEl.style.pointerEvents='none';svg.appendChild(markerEl)}
-      }
+      const lp=getLabelPos(s), m=labelMetrics(label);
+      drawDamageLeader(svg,s,lp,selectedNow);
       const t=makeEl('text',{x:lp.x,y:lp.y,'font-size':m.fontSize,'text-anchor':'middle','dominant-baseline':'middle',fill:selectedNow?'#1d4ed8':'#111827','font-weight':'700','paint-order':'stroke','stroke':'#fff','stroke-width':4,'pointer-events':'none'});
       t.dataset.damageLabelId=s.id;t.dataset.damageLabelRole='name';t.textContent=label;svg.appendChild(t);
       if(tool==='pan'){
@@ -729,8 +792,8 @@ function polygonPointerRelease(e){
 // Keep each live contact until its own up/cancel event. A second finger is not stale data.
 let pinchFrame=0;
 function cancelPointerDraft(){
-  if(labelDrag?.historyPushed)persist();
-  labelDrag=null;drawing=null;polygonDraftCursor=null;polygonTouch=null;panStart=null;
+  finishLabelDrag(false);
+  drawing=null;polygonDraftCursor=null;polygonTouch=null;panStart=null;
 }
 function resetTouchGesture(){
   if(pinchFrame){cancelAnimationFrame(pinchFrame);pinchFrame=0;}
@@ -832,15 +895,7 @@ $('stageWrap').addEventListener('pointermove',e=>{
   if(!state.sourceType)return;
   if(gestureLock || (e.pointerType==='touch'&&!activeTouches.has(e.pointerId)))return;
   if(labelDrag && e.pointerId===labelDrag.pointerId){
-    const s=state.shapes.find(x=>x.id===labelDrag.id);
-    if(!s)return;
-    const p=point(e),dx=p.x-labelDrag.start.x,dy=p.y-labelDrag.start.y;
-    if(Math.hypot(dx,dy)>(4/Math.max(scale,.001))){
-      if(!labelDrag.historyPushed){pushHistory();labelDrag.historyPushed=true;}
-      labelDrag.moved=true;
-    }
-    s.labelPos={x:labelDrag.origin.x+dx,y:labelDrag.origin.y+dy};
-    render();
+    updateLabelDrag(e);
     return;
   }
   if(tool==='pan'&&panStart){const dx=e.clientX-panStart.x,dy=e.clientY-panStart.y;if(Math.hypot(dx,dy)>5)panStart.moved=true;tx=panStart.tx+dx;ty=panStart.ty+dy;applyTransform();return}
@@ -879,14 +934,8 @@ function finishPointer(e,cancelled=false){
     return;
   }
   if(labelDrag && e.pointerId===labelDrag.pointerId){
-    if(labelDrag.historyPushed){
-      const s=state.shapes.find(x=>x.id===labelDrag.id);
-      // Only an actual label drag creates a label edit timestamp. Undo, redo,
-      // or movement of the whole shape must restore snapshots exactly.
-      if(s&&!cancelled)s.labelPosEditedAt=Math.max(Date.now(),Number(s.labelPosEditedAt)||0)+1;
-      persist();
-    }
-    labelDrag=null;
+    if(!cancelled)updateLabelDrag(e);
+    finishLabelDrag(!cancelled);
     try{$('stageWrap').releasePointerCapture(e.pointerId)}catch{}
     return;
   }
