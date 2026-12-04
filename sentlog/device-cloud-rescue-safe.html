@@ -11,10 +11,10 @@ button{background:#135776;color:white;font-weight:650;cursor:pointer}button.alt{
 p{margin:6px 0}#status{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#135776}.hideSafe,#clean{display:none!important}
 </style>
 <script defer src="./cloud-check-auth.js"></script><script defer src="./device-backup-core.js"></script>
-<script defer src="./device-cloud-rescue.js"></script><script defer src="./device-cloud-rescue-safe-ui.js"></script>
+<script defer src="./device-cloud-rescue-safe-core.js"></script><script defer src="./device-cloud-rescue-safe-ui.js"></script>
 </head><body><main>
 <a href="./device-backup.html">バックアップに戻る</a><h1>PCへ安全に受信・途中再開</h1>
-<p>退避済みの端末のZIPを会社PCに保存・再開します。前回と同じフォルダーを選んでも、既存ZIPを初期化しません。</p><p>【重要】従来画面で保存中の場合は、その処理が終了するまで同時に操作しないでください。復元確認までクラウド中継分は削除しないでください。</p>
+<p>退避済みの端末のZIPを会社PCに保存・再開します。前回と同じフォルダーを選んでも、既存ZIPを初期化しません。取得が一時的に失敗した場合は最大10回再試行します。</p><p>【重要】従来画面で保存中の場合は、その処理が終了するまで同時に操作しないでください。復元確認までクラウド中継分は削除しないでください。</p>
 <section class="hideSafe"><h2>この端末から送る</h2><label for="device">端末名</label><input id="device" maxlength="64" placeholder="例：市川 iPhone">
 <button id="send">全データをPCに退避（開始・再開）</button>
 <p>送信中はこの画面を開いてください。中断後は同じ端末で再開できます。送信済みの内容は照合して再利用します。</p></section>
