@@ -65,7 +65,9 @@ class StorageHTTP(Handler):
                 assert key.startswith(OWNER + '/')
                 server.info_requests.append(key)
                 if key not in server.files:
-                    self.reply(404, {'message': 'Object not found'})
+                    # Production Storage returns HTTP 400, not 404, for missing
+                    # authenticated-info objects. This must trigger upload.
+                    self.reply(400, {'message': 'Object not found'})
                 else:
                     self.reply(200, {'size': len(server.files[key])})
                 return True
