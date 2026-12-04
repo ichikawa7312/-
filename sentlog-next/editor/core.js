@@ -128,7 +128,7 @@ function showDrawings(projectId){
   if(currentView==='editor'&&activeDrawingId){persist();window.SentlogRecords.unpinDrawing?.(activeDrawingId);}activeProjectId=projectId;activeDrawingId=null;currentView='drawings';hideAllViews();$('drawingsView').classList.remove('hidden');const p=getProject();setManagerHeader(p?.name||'案件',true);renderDrawings();
 }
 function showEditor(){
-  currentView='editor';hideAllViews();$('editorView').classList.remove('hidden');const p=getProject(),d=getDrawingMeta();setManagerHeader(`${p?.name||'案件'} / ${d?.name||'図面'}`,true);$('mobileSidebarBtn').classList.remove('hidden');$('projectNameView').textContent=p?.name||'案件';$('drawingNameView').textContent=d?.name||'図面';
+  currentView='editor';hideAllViews();$('editorView').classList.remove('hidden');const p=getProject(),d=getDrawingMeta();setManagerHeader(`${p?.name||'案件'} / ${d?.name||'図面'}`,true);$('mobileSidebarBtn').classList.remove('hidden');
 }
 let drawingOpenSequence=0;
 async function openDrawing(projectId,drawingId){
