@@ -109,15 +109,28 @@ async function tryMergeProject(cp,snap,{manual=false,review=null}={}){
 async function mergeSelectedProject(project,review=null){
   if(mergeBusy)return;
   mergeBusy=true;mergeNotice='現在の保存と同期が終わるのを待っています。';refreshMergePanel();
+  const owner=session?.user?.id,store=window.SentlogRecords;
   let done=false;
   try{
     await window.sentlogCloudIdle();
     await ensureSession();await archive.refresh();
     const cps=await rest('/rest/v1/sentlog_projects?client_key=eq.'+enc(project.client_key)+'&select=id,name,status,client_key');
     const cp=cps?.[0];
-    if(!cp||!archive.canSync(cp,null)||cp.status!=='active')throw Error('この案件は現在の同期対象ではありません。');
+    if(!cp||cp.id!==project.id||cp.client_key!==project.client_key||!archive.canSync(cp,null)||cp.status!=='active')throw Error('この案件は現在の同期対象ではありません。');
     const snapshots=await rest('/rest/v1/sentlog_project_snapshots?project_id=eq.'+enc(cp.id)+'&select=revision,payload,updated_at');
-    const result=await tryMergeProject(cp,snapshots?.[0],{manual:true,review});
+    let result;
+    try{
+      // Manual review runs with the sync workers idle. Their last round may
+      // have evicted both the drawing records and the sync baseline on iOS.
+      if(store.lazyStartup){
+        await store.settled();store.assertSafe();
+        if(!await store.ensureProjectLoaded(cp.client_key))throw Error('この端末に統合元の案件が見つかりません。');
+      }
+      if(!owner||session?.user?.id!==owner)throw Error('ログインが変更されました。現在のログインで再確認してください。');
+      result=await tryMergeProject(cp,snapshots?.[0],{manual:true,review});
+    }finally{
+      if(store.lazyStartup)store.evictProject(cp.client_key);
+    }
     mergeReview=result.review?{...result.review,project}:null;
     if(!result.applied)throw Error(result.reason);
     syncConflicts.delete(cp.client_key);done=true;

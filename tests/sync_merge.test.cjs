@@ -165,3 +165,43 @@ console.log('PASS verified PDF count: stale 1/7 reconciled, page-7 records retai
  assert(!M.onlyDisplayDifferences(l,deletion));assert(!M.merge(l,deletion).ok);
  console.log('PASS auto labelPos: last edit, legacy, independent memo, important conflicts kept safe');
 }
+
+// The manual review button can run after the background workers have
+// evicted this project's drawings from the mobile in-memory mirror.
+async function checkManualMergeLoading(){
+  const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+  const source=fs.readFileSync(path.join(__dirname,'../sentlog/sync-merge-runtime.txt'),'utf8');
+  const handler=source.slice(source.indexOf('async function mergeSelectedProject('),source.indexOf('function refreshMergePanel()'));
+  for(const scenario of ['cold','review','unreadable','missing','owner-changed','desktop']){
+    const cp={id:'remote-id',client_key:'local-id',status:'active'},steps=[];
+    const session={user:{id:'user-a'}};let warm=scenario==='desktop';
+    const store={lazyStartup:scenario!=='desktop',settled:async()=>{},assertSafe(){},
+      async ensureProjectLoaded(id){
+        assert.equal(id,cp.client_key);steps.push('load');
+        if(scenario==='unreadable')throw Error('unreadable');
+        if(scenario==='owner-changed')session.user.id='user-b';
+        warm=true;return scenario!=='missing';
+      },
+      evictProject(id){assert.equal(id,cp.client_key);steps.push('evict');warm=false;}
+    };
+    const context={window:{SentlogRecords:store,sentlogCloudIdle:async()=>{steps.push('idle');}},session,
+      ensureSession:async()=>{},archive:{refresh:async()=>{},canSync:()=>true},enc:encodeURIComponent,
+      rest:async url=>url.includes('snapshots')?[{revision:1}]:[cp],refreshMergePanel(){},
+      syncNow:async()=>steps.push('sync'),mergeBusy:false,syncConflicts:new Map(),mergeNotice:'',mergeReview:null,
+      tryMergeProject:async(project,snapshot,opts)=>{
+        steps.push('merge');assert(warm);assert.equal(opts.manual,true);
+        if(scenario==='review')return {applied:false,review:{choices:{}},reason:'review'};
+        return {applied:true};
+      }};
+    vm.runInNewContext(handler,context);await context.mergeSelectedProject(cp);
+    assert.equal(context.mergeBusy,false);
+    const success=scenario==='cold'||scenario==='desktop';
+    const expected=['idle',...(scenario==='desktop'?[]:['load']),...(success||scenario==='review'?['merge']:[]),
+      ...(scenario==='desktop'?[]:['evict']),...(success?['sync']:[])];
+    assert.deepEqual(steps,expected,scenario);
+    if(scenario==='review')assert(context.mergeReview);
+    if(!success)assert(context.mergeNotice);
+  }
+  console.log('PASS manual merge loads and releases only its exact mobile project, retains reviews and blocks unsafe writes');
+}
+checkManualMergeLoading().catch(error=>{console.error(error);process.exitCode=1;});
