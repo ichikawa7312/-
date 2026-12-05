@@ -201,11 +201,18 @@ PROOF = r"""async ({retained,ids})=>{
   const prior=__storageAudit.suspended;__storageAudit.suspended=true;
   try{
     const h=__operationHelpers,all=await h.snapshot(),main=all.databases.surveyFieldNoteDB.stores;
+    const db=await SentlogRecords.openFilesDatabase();let records;
+    try{
+      const tx=db.transaction('files','readonly'),done=h.completed(tx),store=tx.objectStore('files');
+      const reads=ids.map(id=>h.request(store.get('__sentlog_record__:surveyFieldNoteDrawingV1:'+id)));
+      const [values]=await Promise.all([Promise.all(reads),done]);
+      records=values.map((value,i)=>[ids[i],JSON.parse(value)]);
+    }finally{db.close();}
     return {originals:all.databases['sentlog-original-photos-v1'],
       liveFiles:main.files.rows.filter(([key])=>typeof key==='string'&&(key.startsWith('photo:')||key.startsWith('background:'))),
       cutoffFiles:main.sentlog_delta_control_v1.rows.filter(([key])=>typeof key==='string'&&key.startsWith('cutoff-file:')),
       retainedHistory:main.sentlog_delta_journal_v1.rows.filter(([key])=>retained.includes(key)),
-      records:ids.map(id=>[id,JSON.parse(SentlogRecords.getItem('surveyFieldNoteDrawingV1:'+id))]),
+      records,
       session:localStorage.getItem('sentlogCloudSessionV1'),device:localStorage.getItem('sentlogCloudDeviceV1')};
   }finally{__storageAudit.suspended=prior;}
 }"""
@@ -527,6 +534,16 @@ def main():
                 assert page.evaluate("__storageAudit.documentId")==original_document,"A normal touch action reloaded the page"
                 tap("#mobileHandle","close-details-after-reopen");tap("#navBackBtn","close-reopened-drawing");tap("#navBackBtn","finish-at-top")
                 evaluate_async(page,"async()=>{await SentlogRecords.settled();await sentlogCloudIdle();}",label="automatic sharing after editing")
+                # Restart rebuilds the in-memory modes one project per iPhone audit.
+                # Durable bindings must already own all projects, including those still queued.
+                scopes=[dict(local=cp["client_key"],project=cp["id"]) for cp in cps]
+                assert page.evaluate("""({scopes,owner,device})=>scopes.every(({local,project})=>{
+                    const b=SentlogRecords.deltaJournal.bindingStateFor(local);
+                    return b?.phase==='active'&&b.scope.projectId===project&&
+                      b.scope.ownerId===owner&&b.scope.deviceId===device&&sentlogDeltaOwnsProject(local);
+                })""",dict(scopes=scopes,owner=collaboration.OWNER,device=collaboration.B)),"Restart changed durable project ownership"
+                wait(lambda: page.evaluate("ids=>ids.every(id=>sentlogDeltaRuntime.isActive(id))",
+                    [cp["client_key"] for cp in cps]),"Automatic restart did not revisit every bound project",120)
                 wait(lambda: page.evaluate("Object.values(__normalResidency.factories).every(x=>x.live<=1)"),"Completed projects retained more than one heavy runtime",30)
                 assert page.evaluate("ids=>ids.every(id=>sentlogDeltaRuntime.isActive(id))",[cp["client_key"] for cp in cps]),"Parking changed project ownership/mode"
                 observed=page.evaluate("__normalResidency");report["observations"].append(dict(phase="idle-after-edit",**observed))
