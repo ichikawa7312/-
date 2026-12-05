@@ -24,9 +24,14 @@ async function json(path,body,validate){
 }
 async function inspect(){return json('/rest/v1/rpc/sentlog_pc_intake_receiver_v1',{p_action:'inspect'});}
 async function current(receiver){
- const session=await guard.ensure(),owner=session.user.id,generation=guard.generation(),savedPC=localStorage.getItem(pcKey);
- const alive=()=>{insist(guard.generation()===generation&&guard.read()?.user?.id===owner&&localStorage.getItem(pcKey)===savedPC&&!window.sentlogImporting,
-   'ログインまたは保存先が変わりました。再確認します。');return true;};
+ const session=await guard.ensure(),owner=session.user.id,savedPC=localStorage.getItem(pcKey);
+ const loginGeneration=guard.loginGeneration||guard.generation,generation=loginGeneration();
+ const alive=()=>{
+   insist(loginGeneration()===generation&&guard.read()?.user?.id===owner,'ログイン情報が切り替わりました。「閉じる」から同期を開き直してください。');
+   insist(localStorage.getItem(pcKey)===savedPC,'会社PCの登録が切り替わりました。「閉じる」から同期を開き直してください。');
+   insist(!window.sentlogImporting,'取り込み処理が終わってから、もう一度操作してください。');
+   return true;
+ };
  const mobile=/iPhone|iPod|iPad/i.test(navigator.userAgent)||/Mac/i.test(navigator.platform)&&navigator.maxTouchPoints>1;
  const pc=!mobile&&receiver===savedPC;
  insist(pc||mobile,'このPCは現場記録の受取先に指定されていません。');
