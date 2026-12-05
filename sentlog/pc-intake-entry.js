@@ -83,13 +83,19 @@ function createPanel(){
 }
 async function route(){
  const owner=guard.read()?.user?.id;if(!owner)return {kind:'login'};
- if(!navigator.onLine)return {kind:'offline'};
- const check=await inspect();insist(owner===guard.read()?.user?.id,'利用者が変わりました。');
+ const modeKey='sentlogPcIntakeMode:'+owner;
+ const localMode=()=>guard.read()?.user?.id===owner&&localStorage.getItem(modeKey)==='legacy'?
+   {kind:'legacy',owner,verified:false}:{kind:'offline'};
+ if(!navigator.onLine)return localMode();
+ let check;
+ try{check=await inspect();}catch(error){
+   const cached=localMode();if(cached.kind==='legacy')return cached;throw error;
+ }
+ insist(owner===guard.read()?.user?.id,'利用者が変わりました。');
  insist(check&&typeof check.active==='boolean'&&(check.receiver===null||typeof check.receiver==='string'),'同期先の応答を確認できません。');
- if(check.receiver&&check.active)localStorage.setItem('sentlogPcIntakeMode:'+owner,'1');
- else localStorage.removeItem('sentlogPcIntakeMode:'+owner);
+ localStorage.setItem(modeKey,check.receiver?'1':'legacy');
  if(check.receiver)return check.active?{kind:'intake',receiver:check.receiver}:{kind:'disabled'};
- return {kind:'legacy',owner};
+ return {kind:'legacy',owner,verified:true};
 }
 function loginForm(){
  const email=document.createElement('input');email.type='email';email.autocomplete='username';email.placeholder='メールアドレス';
@@ -109,7 +115,7 @@ async function render(){
  if(!guard.read()?.user?.id){status('ログインすると同期できます。');loginForm();return;}
  if(!navigator.onLine){status('オフラインです。端末に保存した書き込みは通信復帰後に送信します。');return;}
  const mode=await route();
- if(mode.kind==='legacy'){await legacy(mode.owner);return;}
+ if(mode.kind==='legacy'){await legacy(mode.owner,mode.verified);return;}
  if(mode.kind!=='intake'){status('受取先の会社PC登録を確認してください。');return;}
  const ctx=await current(mode.receiver);status(lastResult?.owner===ctx.owner?lastResult.message:(ctx.pc?'会社PCで現場端末から受信します。':'現場端末から会社PCへ送信します。'));
  const select=document.createElement('select');
@@ -133,15 +139,20 @@ async function render(){
  button(toolsBox,ctx.pc?'現場記録を受信':'この端末の記録を送信',()=>start(true));
  button(toolsBox,'ログアウト',async()=>{guard.set(null);lastResult=null;await render();});
 }
-async function legacy(owner){
+async function legacy(owner,verified){
  if(legacyOwner)return;
- legacyOwner=owner;verifiedAt=Date.now();
+ legacyOwner=owner;verifiedAt=verified?Date.now():0;
  window.sentlogLegacyScopeAllowed=()=>!retired&&guard.read()?.user?.id===legacyOwner&&Date.now()-verifiedAt<120000;
  const recheck=async()=>{
    if(checking||retired||document.hidden||!navigator.onLine)return;
    checking=(async()=>{
      const mode=await route();
-     if(mode.kind==='legacy'&&mode.owner===owner){verifiedAt=Date.now();return;}
+     if(mode.kind==='legacy'&&mode.owner===owner){
+       const resume=!verifiedAt&&mode.verified;verifiedAt=mode.verified?Date.now():0;
+       if(resume)void Promise.resolve(window.sentlogArchiveSync?.({force:true})).catch(()=>{});
+       return;
+     }
+     if(mode.kind==='offline'){verifiedAt=0;return;}
      retired=true;
      const notice=document.createElement('p');notice.setAttribute('role','status');
      notice.textContent='同期先が変わりました。編集中の内容を保存してセントログを開き直してください。';
@@ -170,7 +181,7 @@ async function start(manual=false){
  lastStart=Date.now();
  await exclusive(async()=>{
    const mode=await route();
-   if(mode.kind==='legacy')return legacy(mode.owner);
+   if(mode.kind==='legacy')return legacy(mode.owner,mode.verified);
    if(mode.kind!=='intake'){lastResult=null;if(dialog.open)await render();return;}
    if(document.hidden||window.sentlogImporting)return;
    const ctx=await current(mode.receiver);
