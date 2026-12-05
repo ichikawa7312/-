@@ -296,8 +296,22 @@
         const base=cleanRecord(normal.record);insist(base.collab&&C.equal(base,C.upgrade(base)),'BRIDGE_REPLAY_BASE','前回の保存結果の履歴を確認できません');
         const drawing=snapshotDrawings(before,includeRetained).find(d=>d.meta.id===entry.drawingId);drawing.state[entry.bucket]=drawing.state[entry.bucket].map(r=>r.id===entry.record.id?withLocalCache(base,r):r);
         const current=next.get(key);if(current){
-          const target=snapshotDrawings(after,includeRetained).find(d=>d.meta.id===current.drawingId),record=copy(current.record);
-          if(C.equal(record.collab,entry.record.collab))record.collab=copy(base.collab);
+          const target=snapshotDrawings(after,includeRetained).find(d=>d.meta.id===current.drawingId);
+          let record=copy(current.record);
+          if(C.equal(record.collab,entry.record.collab)){
+            // The previous durable receipt links this exact editor preimage to
+            // its normalized result. An untouched row is not a new edit to a
+            // peer's tombstone or an instruction to remove unseen photos.
+            const submitted=cleanRecord(record);
+            if(options.operation!=='restore'&&previous.bucket===entry.bucket&&entry.bucket===current.bucket&&!C.equal(base,rawBefore)){
+              if(C.equal(submitted,rawBefore))record=withLocalCache(base,record);
+              else{
+                if(C.equal(submitted.photos,rawBefore.photos))record.photos=withLocalCache(base,record).photos;
+                if(submitted.memo===rawBefore.memo)record.memo=base.memo;
+              }
+            }
+            record.collab=copy(base.collab);
+          }
           else {const merged=C.mergeRecords(base,C.upgrade(record));insist(merged.ok,'BRIDGE_REPLAY_BASE',merged.reason||'前回の入力と今回の操作を統合できません');record.collab=copy(merged.record.collab);}
           target.state[current.bucket]=target.state[current.bucket].map(r=>r.id===record.id?record:r);
         }
