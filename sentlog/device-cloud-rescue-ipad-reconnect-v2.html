@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src https://wiulvaqixphuobdielyy.supabase.co; script-src 'self'; worker-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>iPadバックアップ接続再試行版 v2｜セントログ</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:640px;padding:20px 16px 56px;font:16px/1.65 system-ui,sans-serif;color:#193247;background:#f5f8fa}
+h1{font-size:1.45rem}h2{font-size:1.1rem;margin-top:0}section{background:white;border:1px solid #ccd8dd;border-radius:12px;padding:16px;margin:14px 0}
+input,button,select{font:inherit;border:1px solid #98aab3;border-radius:7px;padding:10px;width:100%;margin:5px 0;min-height:44px}
+button{background:#135776;color:white;font-weight:650;cursor:pointer}button.alt{background:#fff;color:#17485d}button:disabled{opacity:.55}
+p{margin:6px 0}#status{white-space:pre-wrap;overflow-wrap:anywhere}a{color:#135776}
+</style>
+<script defer src="./cloud-check-auth.js"></script><script defer src="./device-backup-core.js"></script>
+<script defer src="./device-cloud-rescue-ipad-reconnect-v2.js"></script><script defer src="./device-cloud-rescue-ui.js"></script>
+</head><body><main>
+<a href="./device-cloud-rescue.html">通常のバックアップへ戻る</a>
+<p><a href="./idb-readonly-diagnostic.html">iPadの保存領域を読み取り専用で診断する</a></p><h1>iPadのデータを退避（接続再試行版 v2）</h1>
+<p><strong>2026年12月5日 修正：存在しないデータベースを再照合した際に発生したエラーを修正した v2 です。</strong></p><p>IndexedDBの接続が閉じた場合だけ、DB構造を照合して読み取り接続を最大2回開き直します。原本を変更・削除したり、読み取りに失敗した記録を飛ばしたりしません。</p><p>iPad市川のいつものセントログ内で開き、ほかのバックアップ画面と同時に実行しないでください。</p>
+<section><h2>この端末から送る</h2><label for="device">端末名</label><input id="device" maxlength="64" placeholder="例：市川 iPhone">
+<button id="send">全データをPCに退避（開始・再開）</button>
+<p>送信中はこの画面を開いてください。中断後は同じ端末で再開できます。送信済みの内容は照合して再利用します。</p></section>
+<section id="receive" hidden><h2>会社PCで受け取る</h2>
+<button id="list" class="alt">受け取れるバックアップを表示</button>
+<label for="archives" hidden id="choose-label">保存する端末</label><select id="archives" hidden></select>
+<button id="save" hidden>この端末のZIPをPCに保存</button>
+<button id="clean" class="alt" hidden>照合済みZIPのクラウド中継分を整理</button></section>
+<section><h2>進み具合</h2><p id="status" role="status" aria-live="polite">未実行</p>
+<button id="stop" class="alt" hidden>中断する</button></section>
+<p>保存途中の入力は対象外です。復元が確認できるまで、端末の初期化やアプリの削除はお待ちください。</p>
+</main></body></html>
