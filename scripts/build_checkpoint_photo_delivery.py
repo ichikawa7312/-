@@ -15,11 +15,20 @@ change("onclick=()=>{closeModal();syncNow({force:true})}", "onclick=()=>{void sy
 change("updateCloudUI();closeModal();syncNow();", "updateCloudUI();syncNow();")
 change('async function collaborationMetadataRound(ids,context){',
        (root / 'checkpoint-photo-delivery.txt').read_text()+'\nasync function collaborationMetadataRound(ids,context){')
+# A device still migrating may need checkpoint photos before it can open the
+# project. Already active replicas can exchange every drawing edit first.
+change('  for(const id of roundCandidates){', """  const activePhotoProjects=[];
+  for(const id of roundCandidates){""")
 change('    const previous=collaborationMetadataFailures.get(id);', """    if(cp&&lp){
-      try{await deliverCheckpointPhotos(cp,deviceId,context);}
-      catch(error){context.assertCurrent();console.warn('未送信写真の確認を保留',error?.code||error?.name);}
+      if(checkpointReplicaActive(cp,deviceId,context.owner))activePhotoProjects.push(cp);
+      else await checkCheckpointPhotos(cp,deviceId,context);
     }
     const previous=collaborationMetadataFailures.get(id);""")
+change('  for(const id of needsFiles)', """  for(const cp of activePhotoProjects){
+    context.assertCurrent();
+    await checkCheckpointPhotos(cp,deviceId,context);
+  }
+  for(const id of needsFiles)""")
 change('  sentlogDrawingReview.clear();sentlogDeltaApp.reset();','  checkpointPhotoPages.clear();sentlogDrawingReview.clear();sentlogDeltaApp.reset();')
 # A WebKit process killed during one project must not start with that same
 # candidate indefinitely on reload. The saved ID is only a scheduling hint.
@@ -73,13 +82,15 @@ for name in ('cloud-sync','record-store','delta-sync-migration-recovery','delta-
         raise ValueError('Inconsistent resources: '+name)
     module=root/(name+'.js')
     marker='v2.35' if name=='phone-runtime' else ('sentlog-235-' if name in updated else 'sentlog-233-')+name
+    if name=='cloud-sync':marker='sentlog-records-first-cloud-sync'
     if name!='phone-runtime':
         module.write_text('// '+marker+'\n'+module.read_text())
     index,n=re.subn(r"\['"+re.escape(found[0])+r"','[^']+'\]", "['"+found[0]+"','"+marker+"']",index)
     assert n==1
     version='20261203-drawing-candidates' if name in updated else '20261203-iphone-live-sync'
+    if name=='cloud-sync':version='20261205-records-first'
     index=index.replace(found[0],name+'.js?v='+version)
 (root/'index.html').write_text(index)
 worker=(root/'sw.js').read_text()
 assert worker.count("sentlog-pwa-v273")==1
-(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v277"))
+(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v278"))

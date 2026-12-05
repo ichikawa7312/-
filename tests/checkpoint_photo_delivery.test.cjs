@@ -32,6 +32,45 @@ function fixture(){
  }
  return {state,boot};
 }
+async function verifyRecordPriority(built){
+ const start=built.indexOf('async function collaborationMetadataRound(');
+ const end=built.indexOf('function collaborationCollectPhotos(',start);
+ assert(start>=0&&end>start);
+ const ids=['one','two'],projects=ids.map(id=>({id})),cloud=ids.map(id=>({id:'cloud-'+id,client_key:id,status:'active'}));
+ const bindings=new Map(ids.map(id=>[id,{phase:'active',scope:{ownerId:'a',deviceId:'dev',projectId:'cloud-'+id}}]));
+ const events=[];
+ let releasePhotos,enteredPhotos;
+ const hold=new Promise(resolve=>{releasePhotos=resolve;});
+ const entered=new Promise(resolve=>{enteredPhotos=resolve;});
+ const globals={syncing:true,workspace:()=>({projects}),archive:{includeLocal:()=>true,canSync:()=>true},
+  SentlogRecords:{settled:async()=>{},assertSafe(){},deltaJournal:{bindingStateFor:id=>bindings.get(id)}},
+  ensureDevice:async()=>'dev',ensureSession:async()=>{},collaborationRefreshArchive:async()=>{},
+  collaborationProjects:async()=>cloud,collaborationManualProjects:new Map(),collaborationMetadataFailures:new Map(),
+  collaborationFileFailures:new Map(),iphoneAutoSync:false,iphoneAuditRemainder:new Set(),readingProjectFiles:new Set(),
+  collaborationFilePreparation:new Set(['*']),refreshMergePanel(){},sentlogDeltaApp:{inspect:async()=>({enabled:true})},
+  async collaborationDeltaRound(cp){events.push('records:'+cp.client_key);return {revision:2,applied:true};},
+  async checkCheckpointPhotos(cp){events.push('photos:'+cp.client_key);enteredPhotos();await hold;}
+ };
+ globals.deliverCheckpointPhotos=globals.checkCheckpointPhotos;
+ globals.window=globals;
+ const activeCheck=runtime.slice(runtime.indexOf('function checkpointReplicaActive('),runtime.indexOf('async function checkCheckpointPhotos('));
+ const round=vm.runInNewContext(activeCheck+built.slice(start,end)+'\ncollaborationMetadataRound',globals);
+ const context={owner:'a',assertCurrent(){},report(){}};
+ const pending=round(ids,context);
+ // The old order enters this gate before either simulated device edit is exchanged.
+ await Promise.race([entered,pending.then(()=>{throw Error('Photo check did not run');})]);
+ assert.deepEqual(events,['records:one','records:two','photos:one']);
+ releasePhotos();
+ assert.equal((await pending).changed,2);
+ assert.deepEqual(events,['records:one','records:two','photos:one','photos:two']);
+ const active=bindings.get('one');
+ for(const binding of [{...active,phase:'staging'},
+   ...['ownerId','projectId','deviceId'].map(key=>({...active,scope:{...active.scope,[key]:'other'}}))]){
+  bindings.set('one',binding);events.length=0;
+  await round(ids,context);
+  assert.deepEqual(events,['photos:one','records:one','records:two','photos:two']);
+ }
+}
 (async()=>{
  const {state,boot}=fixture();for(const row of state.rows)state.files.set(row.client_key,blob);
  // Partial upload, process restart, then idempotent catch-up.
@@ -49,7 +88,7 @@ function fixture(){
  await assert.rejects(b.boot()());assert.equal(b.state.registered.size,0);
  const built=fs.readFileSync('sentlog/cloud-sync.js','utf8');
  assert(built.includes(runtime.trim()));
- assert(built.indexOf('await deliverCheckpointPhotos(cp,deviceId,context)')<built.indexOf("stage='保存方式の確認'"));
+ await verifyRecordPriority(built);
  assert(built.includes('withoutPhotos:window.sentlogDeltaOwnsProject(cloudProject.id)'));
  console.log('PASS 69 photos after restart, partial device, mismatch, drawing ownership, detached project, account switch and assembled sync entry');
 })().catch(error=>{console.error(error);process.exitCode=1;});

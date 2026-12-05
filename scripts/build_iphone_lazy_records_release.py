@@ -269,10 +269,6 @@ for file in (ROOT/'tests').iterdir():
              'service_workers="block", timeout=30000)')
         if value.count(old)!=1:raise RuntimeError('Native iOS test setup changed')
         value=value.replace(old,new)
-        before='const h=__operationHelpers,all=await h.snapshot(),main=all.databases.surveyFieldNoteDB.stores;'
-        after='const h=__operationHelpers;await SentlogRecords.ensureAllLoaded?.();const all=await h.snapshot(),main=all.databases.surveyFieldNoteDB.stores;'
-        if value.count(before)!=1:raise RuntimeError('Native preservation oracle changed')
-        value=value.replace(before,after)
         old_pending="const R=SentlogRecords,h=__operationHelpers,key='surveyFieldNoteDrawingV1:'+drawingId;"
         new_pending=old_pending+'\n  await R.ensureDrawingLoaded?.(drawingId);'
         if value.count(old_pending)!=1:raise RuntimeError('Pending-edit fixture changed')
