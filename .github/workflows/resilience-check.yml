@@ -1,5 +1,7 @@
 name: Sentlog safety checks (production-equivalent build)
 on:
+  push:
+    branches: ['fix/iphone-mixed-bound-project-scopes-20261130', 'fix/iphone-binding-scope-safety-20261130']
   pull_request:
     branches: [main]
 permissions:
@@ -43,3 +45,74 @@ jobs:
                   raise RuntimeError('Required safety check missing: '+item)
           subprocess.run(['bash','-e','-o','pipefail','-c',commands],check=True)
           PY
+      - name: Record the exact generated recovery candidate (no deployment)
+        if: >-
+          github.ref == 'refs/heads/fix/iphone-mixed-bound-project-scopes-20261130' ||
+          github.ref == 'refs/heads/fix/iphone-binding-scope-safety-20261130' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           (github.head_ref == 'fix/iphone-mixed-bound-project-scopes-20261130' ||
+            github.head_ref == 'fix/iphone-binding-scope-safety-20261130' ||
+            github.head_ref == 'test/iphone-recovery-main-integration-20261204'))
+        run: |
+          python3 tests/pages_artifact_readiness_test.py
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, zipfile
+          from pathlib import Path
+          head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
+          assert head == os.environ['GITHUB_SHA'], 'Wrong candidate checkout'
+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+          pr = event.get('pull_request') or {}
+          source_head = (pr.get('head') or {}).get('sha', head)
+          base_head = (pr.get('base') or {}).get('sha')
+          required = ['sentlog/index.html','sentlog/sw.js','sw.js',
+                      'sentlog/record-store.js','sentlog/cloud-sync.js',
+                      'sentlog/delta-sync-app-runtime.js','sentlog/delta-sync-transport.js',
+                      'sentlog/scope-recovery-evidence.js','sentlog/delta-sync-recovery-session.js',
+                      'sentlog/delta-sync-recovery-shadow.js','sentlog/delta-sync-recovery-cutover.js',
+                      'sentlog/delta-sync-recovery-ui.js','sentlog/device-scope-recovery.html',
+                      'sentlog/original-photo-store.js','sentlog/blob-sha256.js']
+          for name in required:
+              assert Path(name).is_file() and Path(name).stat().st_size > 0, name
+          names = sorted({Path('sw.js'), *[p for root in ('sentlog','sentlog-pc') for p in Path(root).rglob('*') if p.is_file() and not p.is_symlink()]})
+          rows = []
+          for p in names:
+              h = hashlib.sha256()
+              with p.open('rb') as f:
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      h.update(chunk)
+              rows.append({'path': p.as_posix(), 'bytes': p.stat().st_size, 'sha256': h.hexdigest()})
+          out = Path(os.environ['RUNNER_TEMP']) / 'scope-recovery-build-manifest.json'
+          out.write_text(json.dumps({'head':head,'source_head':source_head,'base_head':base_head,'event':os.environ['GITHUB_EVENT_NAME'],'run_id':os.environ['GITHUB_RUN_ID'],
+                        'run_attempt':os.environ['GITHUB_RUN_ATTEMPT'],
+                        'production_deployed':False,'physical_device_verified':False,'files':rows}, indent=2)+'\n')
+          # Archive the same exact generated paths, not a different test build.
+          # Static build evidence only; never publish or install this bundle.
+          archive = out.with_name('scope-recovery-build-bytes.zip')
+          with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+              for p in names:
+                  z.write(p, p.as_posix())
+          with zipfile.ZipFile(archive) as z:
+              assert sorted(z.namelist()) == sorted(row['path'] for row in rows), 'Candidate archive path mismatch'
+              for row in rows:
+                  with z.open(row['path']) as f:
+                      h = hashlib.file_digest(f, 'sha256').hexdigest()
+                  assert z.getinfo(row['path']).file_size == row['bytes'] and h == row['sha256'], 'Candidate archive byte mismatch: '+row['path']
+          print('Generated candidate fingerprints and verified static archive:',len(rows),head)
+          PY
+      - name: Upload candidate fingerprints and exact static build bytes (no deployment)
+        if: >-
+          github.ref == 'refs/heads/fix/iphone-mixed-bound-project-scopes-20261130' ||
+          github.ref == 'refs/heads/fix/iphone-binding-scope-safety-20261130' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           (github.head_ref == 'fix/iphone-mixed-bound-project-scopes-20261130' ||
+            github.head_ref == 'fix/iphone-binding-scope-safety-20261130' ||
+            github.head_ref == 'test/iphone-recovery-main-integration-20261204'))
+        uses: actions/upload-artifact@v4
+        with:
+          name: scope-recovery-build-manifest-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/scope-recovery-build-manifest.json
+            ${{ runner.temp }}/scope-recovery-build-bytes.zip
+          if-no-files-found: error

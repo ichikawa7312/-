@@ -1,5 +1,7 @@
 name: Sentlog delta-sync prototype safety tests
 on:
+  push:
+    branches: ['fix/iphone-mixed-bound-project-scopes-20261130']
   pull_request:
     paths:
       - 'sentlog/delta-sync-*.js'
@@ -30,6 +32,7 @@ on:
       - 'tests/file_database_compat.test.cjs'
       - 'sentlog/session-guard.js'
       - 'tests/delta_*'
+      - 'tools/iphone-scope-recovery-*.cjs'
       - 'tests/record_file_guard*'
       - 'tests/pdf_handover_guard.test.cjs'
       - 'tests/session_guard.test.cjs'
@@ -102,6 +105,8 @@ jobs:
         run: |
           export NODE_PATH="$RUNNER_TEMP/sentlog-prototype-deps/node_modules"
           node tests/delta_sync_protocol.test.cjs
+          node tests/delta_iphone_recovery_disk.test.cjs
+          node tests/delta_iphone_recovery_wal.test.cjs
           node tests/blob_sha256.test.cjs
           node tests/blob_hash_integration.test.cjs
           node tests/delta_sync_adversarial.test.cjs
@@ -140,6 +145,9 @@ jobs:
           node tests/delta_legacy_unicode_pglite.cjs
           node tests/delta_checkpoint_pglite.cjs
           node tests/delta_app_backend.test.cjs
+          node --test tests/delta_recovery_transport.test.cjs tests/delta_recovery_session.test.cjs tests/delta_recovery_batches.test.cjs tests/delta_recovery_shadow.test.cjs tests/delta_recovery_shadow_ledger.test.cjs tests/delta_recovery_cutover.test.cjs tests/delta_recovery_metadata_files.test.cjs tests/delta_recovery_ui.test.cjs
+          node tests/delta_recovery_app_e2e.cjs
+          node tests/delta_recovery_complete_app_e2e.cjs
           node tests/delta_release_pglite.cjs
           node tests/delta_receipt_cache_pglite.cjs
           node tests/delta_activation_performance_pglite.cjs
@@ -180,6 +188,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install Node 22 for the pinned recovery browser bundle
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install matching package for the bundled browser engines
         timeout-minutes: 10
         run: python -m pip install playwright==1.64.1
@@ -192,6 +204,12 @@ jobs:
       - name: Convert large protected files with bounded buffers and resume interrupted startup
         timeout-minutes: 3
         run: python tests/delta_cutoff_materialization_browser.py --browser ${{ matrix.browser }} --output release-diagnostics/delta-cutoff-materialization-${{ matrix.browser }}.json
+      - name: Exercise the actual recovery evidence and frozen journal in native browser storage
+        timeout-minutes: 4
+        run: |
+          npm ci --prefix tools/blob-hash-runtime --ignore-scripts --no-audit --no-fund
+          node tools/blob-hash-runtime/build-recovery-test.mjs "$RUNNER_TEMP/recovery-browser-bundle.js"
+          python tests/delta_iphone_recovery_browser.py --browser ${{ matrix.browser }} --bundle "$RUNNER_TEMP/recovery-browser-bundle.js" --output release-diagnostics/iphone-recovery-${{ matrix.browser }}.json
       - name: Verify photo bytes, atomic receipts and incomplete delivery
         timeout-minutes: 4
         run: python tests/delta_assets_browser.py --browser ${{ matrix.browser }} --output release-diagnostics/delta-assets-${{ matrix.browser }}.json
@@ -286,6 +304,15 @@ jobs:
         run: bash tests/delta_archive_races.sh
       - name: Verify certified snapshot and real archive races through separate connections
         run: bash tests/delta_checkpoint_races.sh
+      - name: Install pinned IndexedDB adapter for durable recovery SQL contract
+        run: npm install --prefix "$RUNNER_TEMP/sentlog-recovery-sql-deps" --ignore-scripts --no-audit --no-fund --save-exact fake-indexeddb@6.2.8
+      - name: Verify isolated old-device recovery transaction and owner-wide write races
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/sentlog-recovery-sql-deps/node_modules"
+          psql -v ON_ERROR_STOP=1 -f tests/delta_iphone_recovery_server.sql
+          psql -v ON_ERROR_STOP=1 -f tests/delta_device_scope_recovery_rpc.sql
+          node tests/delta_iphone_recovery_planner_sql.cjs
+          bash tests/delta_iphone_recovery_server_races.sh
 
   native-activation:
     runs-on: ubuntu-latest

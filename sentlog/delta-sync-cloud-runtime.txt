@@ -144,11 +144,28 @@ async function sentlogDeltaRecoverSharedOriginal(cp,item,options={}){
     throw Object.assign(Error('原本から再作成した画像が登録時の内容と一致しません。元画像・記録は変更せず保持しています'),{code:'ASSET_ORIGINAL_REENCODE_MISMATCH'});
   return rebuilt;
 }
+// A protected journal keeps the original registered device identity.
+// A read-only registration inventory cannot prove exclusive physical-device
+// ownership. Two independent iPhones can pass the same timestamp check.
+// Keep historic mismatches protected until scoped recovery verifies accepted
+// history and retains the original binding/WAL before handover.
+function sentlogScopedDeviceId(cp){
+  return localStorage.getItem(DEVICE_KEY);
+}
+async function sentlogAuthorizeScopedDevice(cp){
+  const current=sentlogScopedDeviceId(cp);
+  const binding=cp?.client_key?window.SentlogRecords?.deltaJournal?.bindingStateFor?.(cp.client_key):null;
+  if(!binding||binding.scope?.deviceId===current)return current;
+  window.sentlogDeviceRecoveryUI?.offer(cp);
+  throw Object.assign(Error('以前の端末登録を別のiPhoneが使用していないことを確認できません。この案件の同期を停止し、写真・記録・未送信の変更を保持しています。'),
+    {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+}
+
 const sentlogDeltaApp=window.SentlogDeltaAppRuntime.createRuntime({
   records:window.SentlogRecords,url:SUPABASE_URL,key:SUPABASE_KEY,session:()=>session,ensureSession,
   authGeneration:()=>sessionGuard.generation(),subscribeAuth:fn=>sessionGuard.subscribe(fn),
-  deviceId:()=>localStorage.getItem(DEVICE_KEY),
-  actor:()=>({deviceId:localStorage.getItem(DEVICE_KEY),deviceName:window.SentlogCollaborationDevice?.name||'この端末'}),
+  deviceId:sentlogScopedDeviceId,authorizeScope:sentlogAuthorizeScopedDevice,
+  actor:cp=>({deviceId:sentlogScopedDeviceId(cp),deviceName:window.SentlogCollaborationDevice?.name||'この端末'}),
   install:sentlogDeltaInstaller,readFile:dbGet,recoverShared:sentlogDeltaRecoverSharedOriginal,
   withFileLock:(key,fn)=>window.SentlogSyncTraffic.withFileLock(key,fn),
   onStatus:status=>{sentlogDeltaStatuses.set(status.localProjectId,status);
@@ -168,6 +185,14 @@ const sentlogDeltaApp=window.SentlogDeltaAppRuntime.createRuntime({
   }
 });
 window.sentlogDeltaRuntime=sentlogDeltaApp;
+window.sentlogDeviceRecoveryUI=window.SentlogDeltaRecoveryUI?.create({
+  runtime:sentlogDeltaApp,
+  currentContext:()=>({ownerId:session?.user?.id,deviceId:localStorage.getItem(DEVICE_KEY),
+    generation:sessionGuard.generation(),projectSelection:document.getElementById('sentlogSyncProjectSelect')?.value??null}),
+  readBinding:cp=>window.SentlogRecords?.deltaJournal?.bindingStateFor?.(cp.client_key),
+  projectName:cp=>workspace().projects.find(project=>project.id===cp.client_key)?.name||cp.name||'案件',
+  subscribeContext:fn=>sessionGuard.subscribe(fn)
+});
 window.sentlogDeltaOwnsProject=id=>{
   if(sentlogDeltaApp.isActive(id))return true;
   const journal=window.SentlogRecords.deltaJournal;

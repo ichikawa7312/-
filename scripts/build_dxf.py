@@ -64,7 +64,12 @@ for a in range(256):
    if len(s)==1:chars.add(ord(s))
   except UnicodeError:pass
 options=subset.Options();options.layout_features=[]
-f=TTFont(font);s=subset.Subsetter(options=options);s.populate(unicodes=chars);s.subset(f);f.flavor='woff';f.save(vendor/'dxf-font.woff')
+# Preserve the pinned source font timestamp so independently tested builds
+# produce the same WOFF bytes instead of embedding the runner's wall clock.
+f=TTFont(font,recalcTimestamp=False);source_modified=f['head'].modified
+s=subset.Subsetter(options=options);s.populate(unicodes=chars);s.subset(f);f.flavor='woff';f.save(vendor/'dxf-font.woff')
+with TTFont(vendor/'dxf-font.woff',recalcTimestamp=False) as generated:
+ if generated['head'].modified!=source_modified:raise RuntimeError('DXF font timestamp is not reproducible')
 licenses=[]
 for package in ('dxf-viewer','three','opentype.js','earcut','loglevel'):
  folder=tool/'node_modules'/package

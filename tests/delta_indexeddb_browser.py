@@ -435,7 +435,12 @@ def main():
             for name in reconcile_names:
                 print(f'PASS {args.browser} reconcile: {name}', flush=True)
             report['cases'].extend('reconcile: ' + name for name in reconcile_names)
-            bootstrap_names = page.evaluate('async engine => await runDeltaBootstrapCases(engine)', args.browser)
+            # Stream case boundaries immediately, even if evaluate never returns.
+            # Keep all assertions and the existing workflow deadline unchanged.
+            page.on('console', lambda message: print(message.text, flush=True)
+                    if message.text.startswith('DELTA_BOOTSTRAP_CASE ') else None)
+            print(f'START {args.browser} bootstrap', flush=True)
+            bootstrap_names = page.evaluate("async engine => await runDeltaBootstrapCases(engine, (phase,name) => console.info('DELTA_BOOTSTRAP_CASE '+JSON.stringify({phase,name})))", args.browser)
             for name in bootstrap_names:
                 print(f'PASS {args.browser} bootstrap: {name}', flush=True)
             report['cases'].extend('bootstrap: ' + name for name in bootstrap_names)

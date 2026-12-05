@@ -82,6 +82,8 @@ class Cloud(collaboration.Cloud):
         self.lost_acknowledgements = 0
         self.notification_deliveries = 0
         self.suspend_notifications = False
+        self.browser_events = []
+        self.report = {}
 
     @staticmethod
     def rows(values, query):
@@ -170,7 +172,32 @@ def make_page(engine, profile, cloud, device, number):
     context.route('**/*', lambda route: cloud.route(route, device))
     page = context.pages[0] if context.pages else context.new_page()
     errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
+    # Keep the strict pageerror assertion. Correlate uncaught errors with
+    # resource failures and the exact workload phase, including early reloads.
+    # All URLs and messages here belong to isolated synthetic profiles.
+    def evidence(kind, **detail):
+        entry = dict(device=device, kind=kind, phase=cloud.report.get('phase', 'setup'),
+                     elapsedSeconds=round(time.time()-cloud.report.get('startedAt', time.time()), 2),
+                     **detail)
+        cloud.browser_events.append(entry)
+        if len(cloud.browser_events)>200: del cloud.browser_events[:-200]
+        if kind=='pageerror':
+            print('HEAVY_SYNC PAGEERROR', json.dumps(entry, ensure_ascii=False), flush=True)
+    def page_error(error):
+        errors.append(str(error))
+        evidence('pageerror', message=str(error), stack=str(getattr(error,'stack','') or '')[:5000])
+    def console_message(message):
+        if message.type in ('error','warning'):
+            evidence('console', level=message.type, message=message.text[:1500],
+                     location=message.location)
+    def request_failed(request):
+        parsed=urlparse(request.url)
+        evidence('requestfailed', scheme=parsed.scheme, host=parsed.netloc,
+                 path=parsed.path[:500], resourceType=request.resource_type,
+                 method=request.method, failure=str(request.failure))
+    page.on('pageerror', page_error)
+    page.on('console', console_message)
+    page.on('requestfailed', request_failed)
     page.goto(cloud.origin+'/sentlog/', wait_until='domcontentloaded')
     ready(page)
     cloud.pages.append(page)
@@ -460,6 +487,7 @@ def capture_failure(cloud, report):
     if report.get('status') == 'passed':return
     # Synthetic browser-only evidence: never exports profile files or user content.
     report['browserPageErrors'] = [errors[-12:] for errors in cloud.page_errors]
+    report['browserEvents'] = cloud.browser_events[:]
     for index,page in enumerate(cloud.pages):
         if page.is_closed():continue
         try:
@@ -474,6 +502,8 @@ def capture_failure(cloud, report):
 
 
 def run(engine, cloud, report):
+    cloud.report=report
+    report['phase']='setup'
     with ExitStack() as stack:
         profiles=[Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='sentlog-heavy-sync-'))) for _ in DEVICES]
         clients=[]
@@ -503,6 +533,7 @@ def run(engine, cloud, report):
         encoded=base64.b64encode(base.photo_png()).decode('ascii')
         baseline=None
         for number,page in enumerate(pages):
+            report['phase']=f'baseline-setup-device-{number}'
             setup=dict(packs=packs() if baseline is None else baseline,encoded=encoded)
             page.evaluate(base.SETUP,setup)
             canonical=page.evaluate("""async()=>{
@@ -536,6 +567,7 @@ def run(engine, cloud, report):
         print('HEAVY_SYNC native baseline ready:',report['records'],'records in',DRAWINGS,'drawings,3 persistent contexts',flush=True)
 
         for round_index in range(ROUNDS):
+            report['phase']=f'offline-burst-{round_index+1}'
             started=time.monotonic();accepted_before=len(cloud.accepted)
             for device,page in zip(DEVICES,pages):offline(cloud,device,page,True)
             local_expected=[set(expected) for _ in pages]
@@ -576,6 +608,7 @@ def run(engine, cloud, report):
             print('HEAVY_SYNC offline round',round_index+1,'durable comments',len(expected)-1000,'photos',len(photos),flush=True)
 
             if round_index==1:
+                report['phase']='mid-round-offline-reload'
                 report.setdefault('snapshotObservationFences',[]).append(dict(device=DEVICES[0],phase='before-mid-round-reload',
                     counters=pages[0].evaluate('window.__heavySummaryObservation')))
                 pages[0].reload(wait_until='domcontentloaded');ready(pages[0])
@@ -584,6 +617,7 @@ def run(engine, cloud, report):
                 pages[0].evaluate('sentlogImporting=false')
                 pages[0].evaluate(OPEN,drawing_id(1))
                 report['offlineReloadNativeProof']=True
+            report['phase']=f'online-convergence-{round_index+1}'
             if round_index==0:cloud.hold_device=DEVICES[0]
             if round_index==1:cloud.drop_ack=DEVICES[1]
             for device,page in zip(DEVICES,pages):offline(cloud,device,page,False)
@@ -608,6 +642,7 @@ def run(engine, cloud, report):
             print('PASS heavy sync round',round_index+1,report['rounds'][-1],flush=True)
 
         assert cloud.lost_acknowledgements==1,'Dropped acknowledgement fault did not execute'
+        report['phase']='geometry-conflict-resolution'
         # Three disconnected moves of the same record preserve alternatives.
         for page in pages:page.evaluate(OPEN,base.DRAWING)
         geometries=[page.evaluate("SentlogRecordCollaboration.view(state.shapes.find(r=>r.id==='survey-b')).fields.geometry") for page in pages]
@@ -683,6 +718,7 @@ def run(engine, cloud, report):
         report['cancelledLateResponseProtected']=True
         delete_trace(a,report,'stop','cancelled-late-response-verified')
 
+        report['phase']='stale-notification-burst'
         before_echo=len(cloud.accepted)
         old_hints=list(reversed(cloud.stale_notifications))*10
         for page in pages:page.evaluate('values=>{for(const value of values)syntheticNotify(value);}',old_hints)
@@ -698,6 +734,7 @@ def run(engine, cloud, report):
         assert cloud.snapshots[base.CLOUD_QUIET]==quiet,'Unrelated project was changed by heavy scoped work'
 
         for number,(device,page) in enumerate(zip(DEVICES,pages)):
+            report['phase']=f'final-offline-reload-device-{number}'
             offline(cloud,device,page,True)
             report.setdefault('snapshotObservationFences',[]).append(dict(device=device,phase='before-final-reload',
                 counters=page.evaluate('window.__heavySummaryObservation')))

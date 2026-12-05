@@ -51,6 +51,7 @@ on:
       - 'tests/pdf_recovery_budget.test.cjs'
       - 'tests/pdf_handover_guard.test.cjs'
       - 'tests/delta_capacity_app_flow.py'
+      - 'tests/archive_refresh_race_release.test.cjs'
       - 'tests/collaboration_ui.py'
       - 'tests/edit_sync_ui.py'
       - 'docs/sentlog-delta-*.sql'
@@ -96,6 +97,8 @@ jobs:
           assert 'python3 scripts/build_delta_sync.py' in commands
           subprocess.run(['bash','-e','-o','pipefail','-c','\n'.join(commands)],check=True)
           PY
+      - name: Verify archive refresh against concurrent finalization in the production build
+        run: node tests/archive_refresh_race_release.test.cjs
       - name: Install pinned browser and SQL adapters
         run: |
           python -m pip install playwright==1.57.0 pillow==11.3.0

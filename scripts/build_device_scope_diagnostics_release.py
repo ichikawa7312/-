@@ -12,9 +12,9 @@ INDEX=ROOT/'sentlog/index.html'
 CLOUD=ROOT/'sentlog/cloud-sync.js'
 SW=ROOT/'sentlog/sw.js'
 REPORT=ROOT/'sentlog/device-scope-recovery.html'
-TOKEN='20261130-device-scope-details-231'
+TOKEN='20261130-iphone-scope-restore-233'
 OLD_CACHE='sentlog-pwa-v271'
-NEW_CACHE='sentlog-pwa-v273'
+NEW_CACHE='sentlog-pwa-v275'
 OLD_URL='cloud-sync.js?v=20261129-iphone-idle-budget-229'
 NEW_URL='cloud-sync.js?v='+TOKEN
 
@@ -81,3 +81,17 @@ for path,value in pending.items():path.write_text(value,encoding='utf-8')
 subprocess.run(['node','--check',str(CLOUD)],cwd=ROOT,check=True)
 subprocess.run(['node','tests/device_scope_diagnostics.test.cjs'],cwd=ROOT,check=True)
 print('PASS v2.31: in-PWA, strictly read-only registered-device diagnostic, exact cloud URL and versioned service worker')
+# Apply the final guarded photo receiver after the diagnostic's own regression.
+subprocess.run(['python3','scripts/build_legacy_photo_lifecycle.py'],cwd=ROOT,check=True)
+
+# Keep historical archive/management SHA guards intact. Apply this layout-only
+# change after the canonical builders have verified their original baselines.
+PHONE=ROOT/'sentlog/phone-runtime.js'
+phone=PHONE.read_text(encoding='utf-8')
+old_header="  if (phone && header) {\n    const measure = () => document.documentElement.style.setProperty('--sl-header-height', header.getBoundingClientRect().height + 'px');\n    measure();\n    if ('ResizeObserver' in window) new ResizeObserver(measure).observe(header);\n  }\n"
+new_header="  if (phone && header) {\n    const rootStyle = document.documentElement.style;\n    const measure = () => {\n      const next = header.getBoundingClientRect().height + 'px';\n      if (rootStyle.getPropertyValue('--sl-header-height') !== next)\n        rootStyle.setProperty('--sl-header-height', next);\n    };\n    measure();\n    // Do not write layout-dependent styles during ResizeObserver delivery.\n    // Camera rotation and PDF layout can otherwise trigger nested resize delivery.\n    let measureFrame = null;\n    const scheduleMeasure = () => {\n      if (measureFrame !== null) return;\n      measureFrame = requestAnimationFrame(() => {\n        measureFrame = null;\n        measure();\n      });\n    };\n    if ('ResizeObserver' in window) new ResizeObserver(scheduleMeasure).observe(header);\n  }\n"
+if phone.count(old_header)!=1 or new_header in phone:
+    raise RuntimeError('Unexpected final phone header resize integration point')
+PHONE.write_text(phone.replace(old_header,new_header,1),encoding='utf-8')
+subprocess.run(['node','--check',str(PHONE)],cwd=ROOT,check=True)
+subprocess.run(['node','tests/iphone_header_resize_generated.test.cjs'],cwd=ROOT,check=True)

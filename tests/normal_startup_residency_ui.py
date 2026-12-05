@@ -201,11 +201,29 @@ PROOF = r"""async ({retained,ids})=>{
   const prior=__storageAudit.suspended;__storageAudit.suspended=true;
   try{
     const h=__operationHelpers,all=await h.snapshot(),main=all.databases.surveyFieldNoteDB.stores;
+    // Cold drawings are intentionally absent from the bounded synchronous
+    // editor mirror. Verify their durable bytes without hydrating or pinning
+    // them, and require consistency with the independent native snapshot.
+    const keys=ids.map(id=>'__sentlog_record__:surveyFieldNoteDrawingV1:'+id);
+    const db=await h.request(indexedDB.open('surveyFieldNoteDB'));
+    let values;
+    try{
+      const tx=db.transaction('files','readonly'),done=h.completed(tx),store=tx.objectStore('files');
+      [values]=await Promise.all([Promise.all(keys.map(key=>h.request(store.get(key)))),done]);
+    }finally{db.close();}
+    const fileHashes=new Map(main.files.rows),records=[];
+    for(let i=0;i<keys.length;i++){
+      const key=keys[i],raw=values[i];
+      if(typeof raw!=='string'||!fileHashes.has(key))throw Error('Missing durable drawing: '+key);
+      if(await h.fingerprint(raw,'surveyFieldNoteDB/files/'+key)!==fileHashes.get(key))
+        throw Error('Durable drawing changed during preservation proof: '+key);
+      records.push([ids[i],JSON.parse(raw)]);
+    }
     return {originals:all.databases['sentlog-original-photos-v1'],
       liveFiles:main.files.rows.filter(([key])=>typeof key==='string'&&(key.startsWith('photo:')||key.startsWith('background:'))),
       cutoffFiles:main.sentlog_delta_control_v1.rows.filter(([key])=>typeof key==='string'&&key.startsWith('cutoff-file:')),
       retainedHistory:main.sentlog_delta_journal_v1.rows.filter(([key])=>retained.includes(key)),
-      records:ids.map(id=>[id,JSON.parse(SentlogRecords.getItem('surveyFieldNoteDrawingV1:'+id))]),
+      records,
       session:localStorage.getItem('sentlogCloudSessionV1'),device:localStorage.getItem('sentlogCloudDeviceV1')};
   }finally{__storageAudit.suspended=prior;}
 }"""
@@ -527,8 +545,30 @@ def main():
                 assert page.evaluate("__storageAudit.documentId")==original_document,"A normal touch action reloaded the page"
                 tap("#mobileHandle","close-details-after-reopen");tap("#navBackBtn","close-reopened-drawing");tap("#navBackBtn","finish-at-top")
                 evaluate_async(page,"async()=>{await SentlogRecords.settled();await sentlogCloudIdle();}",label="automatic sharing after editing")
+                # A paced iPhone audit has a deliberate 1.8s inter-project
+                # timer. A worker becoming idle is not the end of the audit.
+                # Do not force synchronization or bypass the natural scheduler.
+                # Independently require every exact durable binding throughout
+                # this wait, and verify distinct replica coverage, not a count
+                # that can be inflated by reopening the same project.
+                expected_scopes=[dict(local=cp["client_key"],ownerId=collaboration.OWNER,
+                    projectId=cp["id"],deviceId=collaboration.B) for cp in cps]
+                def ownership_and_coverage():
+                    state=page.evaluate("""expected=>expected.map(({local,...scope})=>{
+                        const b=SentlogRecords.deltaJournal.bindingStateFor(local);
+                        return {local,phase:b?.phase||null,scope:b?.scope||null,
+                            matches:!!b&&Object.keys(scope).every(k=>b.scope?.[k]===scope[k]),
+                            runtimeActive:sentlogDeltaRuntime.isActive(local)};
+                    })""",expected_scopes)
+                    report["finalProjectOwnership"]=state
+                    assert all(s["phase"]=="active" and s["matches"] for s in state),("Durable project ownership/mode changed",state)
+                    observed=page.evaluate("__normalResidency")
+                    covered={e.get("project") for e in observed["events"] if e["kind"]=="replica" and e["event"]=="create"}
+                    report["finalReplicaCoverage"]=sorted(v for v in covered if v)
+                    return all(s["runtimeActive"] for s in state) and {cp["id"] for cp in cps}<=covered
+                wait(ownership_and_coverage,"Paced automatic audit did not activate and exercise every exact project after restart",120)
                 wait(lambda: page.evaluate("Object.values(__normalResidency.factories).every(x=>x.live<=1)"),"Completed projects retained more than one heavy runtime",30)
-                assert page.evaluate("ids=>ids.every(id=>sentlogDeltaRuntime.isActive(id))",[cp["client_key"] for cp in cps]),"Parking changed project ownership/mode"
+                assert ownership_and_coverage(),"Parking changed project ownership/mode"
                 observed=page.evaluate("__normalResidency");report["observations"].append(dict(phase="idle-after-edit",**observed))
                 assert observed["factories"].get("replica",{}).get("created",0)>=PROJECTS,"The fixture did not exercise every real project replica"
                 touches=[e for e in observed["touch"] if e["type"]=="touchstart"]

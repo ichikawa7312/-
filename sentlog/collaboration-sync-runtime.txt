@@ -111,8 +111,62 @@ const collaborationFilePreparation=new Set(),collaborationForcedProjects=new Set
 // JS task. Queue only project IDs; do not cache photos, raw drawing JSON,
 // snapshots or original bytes. All skipped IDs remain eligible for file sync.
 const iphoneAutoSync=/iPhone|iPod/i.test(String(navigator.userAgent||''));
+// Restart guard: only tiny scheduling markers, never record data or credentials.
+// A missing finally after a WebKit termination is NOT proof of a crash.
+// Treat it conservatively as a bounded cooldown, not a successful sync.
+// The marker also fences overlapping browser pages sharing the same storage.
+function createIphoneSyncRestartGuard({enabled,storage,now=()=>Date.now(),nonce=()=>String(now())+':'+Math.random().toString(36).slice(2)}){
+  const prefix='sentlogIphoneSyncInterruptedV1:';
+  const valid=s=>typeof s==='string'&&s.length>0&&s.length<=512;
+  const read=(db,key)=>{try{return JSON.parse(db.getItem(key)||'null')}catch{return null;}};
+  const write=(db,key,value)=>{try{db.setItem(key,JSON.stringify(value));return true;}catch{return false;}};
+  const cooldown=until=>Object.assign(Error('前回の同期が終了していない可能性があります。この案件の再試行を一時的に待機します。写真・図面・変更履歴は保持しています。'),{code:'COLLAB_IPHONE_RESTART_COOLDOWN',retryAt:until});
+  function begin({owner,device,project,phase}){
+    if(!enabled||![owner,device,project].every(valid)||!['metadata','files'].includes(phase))return null;
+    let db;try{db=storage();}catch{return null;}if(!db)return null;
+    const key=prefix+JSON.stringify([owner,device,project,phase]),t=now();
+    const previous=read(db,key);
+    const recent=previous&&valid(previous.token)&&Number.isSafeInteger(previous.started)&&
+      previous.started<=t&&t-previous.started<86400000&&Number.isInteger(previous.attempt)&&previous.attempt>=0&&previous.attempt<=3;
+    let attempt=0;
+    if(recent){
+      attempt=previous.attempt;
+      if(previous.state==='running'){
+        attempt=Math.min(3,attempt+1);
+        const until=t+[0,120000,600000,1800000][attempt];
+        // Keep the old token: a genuinely still-running page can clear its
+        // own marker on completion. Do not steal its data or infer a failure.
+        write(db,key,{...previous,state:'waiting',attempt,until});
+        throw cooldown(until);
+      }
+      if(previous.state==='waiting'&&Number.isSafeInteger(previous.until)&&previous.until>t&&previous.until-t<=1800000)
+        throw cooldown(previous.until);
+    }
+    const token=nonce();
+    return write(db,key,{state:'running',token,started:t,attempt})?{db,key,token}:null;
+  }
+  function finish(ticket){
+    if(!ticket)return;
+    // Old page completion must never erase a newer attempt's marker.
+    if(read(ticket.db,ticket.key)?.token===ticket.token)try{ticket.db.removeItem(ticket.key);}catch{}
+  }
+  return {begin,finish};
+}
+window.SentlogIphoneSyncRestartGuard=createIphoneSyncRestartGuard({enabled:iphoneAutoSync,storage:()=>window.localStorage});
+
 const iphoneAuditRemainder=new Set();
 let iphoneAuditTimer=null;
+// A quarantined registration needs explicit repair, not another full audit.
+// Keep the diagnostic and worker retry state intact; only exclude it from
+// the iPhone's idle-audit cadence. Other errors and runnable projects still
+// prevent a quiet period, and manual/scoped/foreground work is unchanged.
+function collaborationAuditHasOutstanding(){
+  const maps=[collaborationMetadataFailures,collaborationFileFailures];
+  const quarantined=error=>iphoneAutoSync&&error?.code==='COLLAB_PROJECT_BINDING_PROTECTED'&&error.retryAt===Infinity;
+  const isQuarantined=id=>id!=='*'&&maps.some(map=>quarantined(map.get(id)));
+  return maps.some(map=>[...map].some(([id,error])=>id==='*'||!quarantined(error)))||
+    [collaborationMetadataWorker,collaborationFileWorker].some(worker=>worker.pending.some(id=>!isQuarantined(id)));
+}
 function scheduleIphoneAuditContinuation(){
   if(!iphoneAutoSync||iphoneAuditTimer!==null||!iphoneAuditRemainder.size||!collaborationAvailable())return;
   const owner=session?.user?.id;
@@ -148,6 +202,22 @@ async function collaborationEnsureDevice(){
     collaborationAssertOwner(owner);
     if(row&&row.active!==true)throw Error('この端末登録は停止中です。「設定 → 登録端末」で再開してください。');
     if(!row){
+      // A missing localStorage device marker must never silently create a new
+      // server identity while this PWA still holds protected edit journals.
+      // A fresh PWA without bindings can register normally.
+      // The cached binding list is authoritative only after the journal
+      // database finished initializing. A login/startup race must not create
+      // a new identity while legacy WAL is still loading.
+      if(window.SentlogRecords?.ready!==true)
+        throw Object.assign(Error('端末内の保存履歴の読み込みが完了していません。新しい端末登録はせず記録を保持しました。'),
+          {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
+      const savedBindings=window.SentlogRecords.deltaJournal?.listBindingStatesSync?.();
+      if(!Array.isArray(savedBindings))
+        throw Object.assign(Error('端末内の変更履歴を安全に確認できないため、新規端末登録を中止しました。記録は保持しています。'),
+          {code:'COLLAB_DEVICE_BINDING_UNKNOWN',retryable:false});
+      if(savedBindings.length>0)
+        throw Object.assign(Error('以前の端末登録に保存した記録があります。新しい端末IDは作成せず保護しました。端末登録の照合を確認してください。'),
+          {code:'COLLAB_DEVICE_BINDING_PROTECTED',retryable:false});
       id=await rest('/rest/v1/rpc/sentlog_register_device',{method:'POST',
         body:JSON.stringify({p_device_name:deviceName(),p_device_type:deviceType()})});
       collaborationAssertOwner(owner);if(typeof id==='string')id=id.replace(/^"|"$/g,'');
@@ -380,7 +450,7 @@ function collaborationProjectFailure(id,name,stage,error){
   const retryable=error?.retryable!==false&&error?.name!=='SyntaxError';
   const detail=error?.message||String(error),reason=String(error?.code)==='57014'||/statement timeout/i.test(detail)?'サーバーの処理が時間切れになりました。端末の記録を保持して再試行します。':detail;
   return {projectId:id,projectName:name||'案件',stage,code:String(error?.code||''),status:Number(error?.status)||0,
-    message:(name||'案件')+'：'+stage+' — '+reason,detail,at:Date.now(),retryable,retryAt:retryable?Date.now()+30000:Infinity};
+    message:(name||'案件')+'：'+stage+' — '+reason,detail,at:Date.now(),retryable,retryAt:retryable?Math.max(Date.now()+30000,error?.code==='COLLAB_IPHONE_RESTART_COOLDOWN'&&Number.isSafeInteger(error.retryAt)?error.retryAt:0):Infinity};
 }
 function collaborationFailureMessage(){
   return [...collaborationMetadataFailures.values(),...collaborationFileFailures.values()].slice(0,3).map(e=>e.message).join(' / ');
@@ -412,8 +482,15 @@ async function collaborationMetadataRound(ids,context){
   // Only an unattended wildcard audit is paced. Manual/forced and explicitly
   // targeted multi-project operations retain their original completion contract.
   const iphoneBackgroundWildcard=iphoneAutoSync&&ids.includes('*')&&!context.force;
-  const roundCandidates=iphoneBackgroundWildcard?candidates.slice(0,1):candidates;
-  if(iphoneBackgroundWildcard)for(const id of candidates.slice(1))iphoneAuditRemainder.add(id);
+  // A project requiring an explicit repair must not be selected again every
+  // five seconds by the unattended audit. Keep its failure and WAL intact;
+  // another project may continue, and explicit scoped/forced sync can retry.
+  const permanent=(id)=>[collaborationMetadataFailures,collaborationFileFailures].some(map=>
+    map.get(id)?.retryAt===Infinity);
+  const auditCandidates=iphoneBackgroundWildcard?candidates.filter(id=>!permanent(id)):candidates;
+  if(iphoneBackgroundWildcard)for(const id of candidates)if(permanent(id))iphoneAuditRemainder.delete(id);
+  const roundCandidates=iphoneBackgroundWildcard?auditCandidates.slice(0,1):auditCandidates;
+  if(iphoneBackgroundWildcard)for(const id of auditCandidates.slice(1))iphoneAuditRemainder.add(id);
   const defer=(id,cp,retry)=>{deferred.add(id);if(cp)blocked.add(cp.id);retryById[id]=retry??Date.now()+800;};
   for(const id of roundCandidates){
     iphoneAuditRemainder.delete(id);
@@ -422,7 +499,28 @@ async function collaborationMetadataRound(ids,context){
     if(cp&&!archive.canSync(cp,manual))continue;
     const previous=collaborationMetadataFailures.get(id);
     if(previous&&previous.retryAt>Date.now()&&!context.force){failed.add(id);defer(id,cp,previous.retryAt);continue;}
+    let restartTicket=null;
     try{
+      // Protected WAL is scoped to the registered owner/project/device.
+      // Never attempt a remote pull, edit replay or asset upload under a
+      // different registration. Preserve this project's files and edits.
+      const protectedBinding=window.SentlogRecords?.deltaJournal?.bindingStateFor?.(id);
+      if(protectedBinding){
+        stage='端末登録の照合';
+        if(!cp||protectedBinding.scope?.ownerId!==context.owner||protectedBinding.scope?.projectId!==cp.id)
+          throw Object.assign(Error('保護済み変更履歴の利用者と案件が異なります。記録を保持して同期を中止しました。'),
+            {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+        if(protectedBinding.scope.deviceId!==deviceId){
+          // Only the complete, compiled delta runtime can authorize an
+          // old project device. Standalone/legacy builds stay fail-closed.
+          if(typeof sentlogAuthorizeScopedDevice!=='function')
+            throw Object.assign(Error('旧端末登録を確認する機能がありません。履歴を保持しています。'),
+              {code:'COLLAB_PROJECT_BINDING_PROTECTED',retryable:false});
+          await sentlogAuthorizeScopedDevice(cp);context.assertCurrent();
+        }
+      }
+      // Fence protected scopes before materializing or normalizing local records.
+      restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:deviceId,project:id,phase:'metadata'});
       if(lp){collaborationNormalizeStored([id],context);await collaborationCheckSharedState(context);}
       if(!cp&&lp){stage='案件の登録';cp=await collaborationEnsureProject(lp,context);context.assertCurrent();byLocal.set(id,cp);}
       if(!cp||!archive.canSync(cp,manual))continue;
@@ -452,7 +550,7 @@ async function collaborationMetadataRound(ids,context){
         collaborationMetadataFailures.delete(id);recoveringFiles+=error.remaining;defer(id,cp);continue;
       }
       const failure=collaborationProjectFailure(id,lp?.name||cp?.name,stage,error);collaborationMetadataFailures.set(id,failure);failed.add(id);defer(id,cp,failure.retryAt);
-    }finally{window.SentlogRecords?.evictProject?.(id);}
+    }finally{window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}
   }
   for(const id of needsFiles)if(!collaborationFilePreparation.has('*')&&!collaborationFilePreparation.has(id))collaborationFileWorker.request([id]);
   // Realtime-only metadata rounds have no parent file worker to continue the
@@ -527,8 +625,9 @@ async function collaborationFileRound(ids,context){
       const priorFailure=collaborationFileFailures.get(id);
       if(priorFailure&&priorFailure.retryAt>Date.now()&&!force){deferred.add(id);failed.add(id);retryById[id]=priorFailure.retryAt;continue;}
       const lp=workspace().projects.find(p=>p.id===id);if(!lp)continue;
-      let stage='図面・写真の受信';
+      let stage='図面・写真の受信',restartTicket=null;
       try{
+        restartTicket=window.SentlogIphoneSyncRestartGuard?.begin({owner:context.owner,device:metadata.deviceId,project:id,phase:'files'});
         context.assertCurrent();const cycleAssets=new Map();files+=await pullProjectAssets(cp,metadata.deviceId,cycleAssets);context.assertCurrent();
         if(cp.status==='archived'){collaborationFileFailures.delete(id);continue;}
         const knownAssets=new Map((cycleAssets.get(cp.id)||[]).map(a=>[a.client_key,a]));
@@ -546,7 +645,7 @@ async function collaborationFileRound(ids,context){
       }catch(error){
         await collaborationCheckSharedState(context,error);deferred.add(id);failed.add(id);
         const failure=collaborationProjectFailure(id,lp.name||cp.name,stage,error);collaborationFileFailures.set(id,failure);retryById[id]=failure.retryAt;
-      }finally{window.SentlogRecords?.evictProject?.(id);}
+      }finally{window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);}
     }
     await window.SentlogRecords.settled();window.SentlogRecords.assertSafe();context.assertCurrent();
     if(ids.includes('*')&&!deferred.size)collaborationFileFailures.delete('*');
@@ -563,8 +662,7 @@ async function collaborationFileRound(ids,context){
     // next one; browser garbage collection gets a task boundary between them.
     scheduleIphoneAuditContinuation();
     if(iphoneAutoSync&&!iphoneAuditRemainder.size&&iphoneAuditTimer===null&&
-       !collaborationMetadataWorker.pending.length&&!collaborationFileWorker.pending.length&&
-       !collaborationMetadataFailures.size&&!collaborationFileFailures.size)
+       !collaborationAuditHasOutstanding())
       collaborationQuietAuditUntil=Date.now()+90000;
   }
 }
@@ -589,8 +687,7 @@ async function collaborationSyncNow(options={}){
     scheduleIphoneAuditContinuation();
     return {started:false,reason:'iphone-audit-in-progress'};
   }
-  const hasOutstanding=collaborationMetadataFailures.size||collaborationFileFailures.size||
-    collaborationMetadataWorker.pending.length||collaborationFileWorker.pending.length;
+  const hasOutstanding=collaborationAuditHasOutstanding();
   if(quietAudit&&!hasOutstanding&&Date.now()<collaborationQuietAuditUntil)
     return {started:false,retryAt:collaborationQuietAuditUntil};
   if(!options.force&&(collaborationFileWorker.running||Date.now()<syncNotBefore||Date.now()<collaborationFileWorker.globalRetryAt))return {started:false,retryAt:Math.max(syncNotBefore,collaborationFileWorker.globalRetryAt)};

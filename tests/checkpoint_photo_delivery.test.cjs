@@ -9,7 +9,7 @@ const makeRow=i=>({client_key:'photo:sheet:p'+String(i).padStart(2,'0'),drawing_
   photo_id:'p'+String(i).padStart(2,'0'),record_id:'damage',record_label:'変状',mime_type:blob.type,byte_size:blob.size,sha256:hash});
 function fixture(){
  const state={owner:'a',files:new Map(),registered:new Set(),rows:Array.from({length:69},(_,i)=>makeRow(i)),
-  projects:[{id:'project',drawings:[{id:'sheet'}]}],active:true,binding:null,readHook:null};
+  projects:[{id:'project',drawings:[{id:'sheet'}]}],active:true,binding:null,readHook:null,restCalls:0};
  const storage=new Map([['device','dev']]),ctx={owner:'a',force:true,assertCurrent:()=>assert.equal(state.owner,'a')};
  const transport={createTransport:()=>({close(){},async uploadPhoto(item,file,{validate}){
   validate();if(createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex')!==item.sha256)throw Error('mismatch');
@@ -23,7 +23,7 @@ function fixture(){
    SentlogRecords:{deltaJournal:{bindingStateFor:()=>state.binding},assertSafe(){},writerState:()=>({exclusive:true,pending:0,failed:false})},
    SentlogSyncTraffic:{withFileLock:(_,fn)=>fn()},SentlogDeltaAssetTransport:transport,
    async dbGet(k){state.readHook?.();return state.files.get(k);},async sentlogDeltaRecoverSharedOriginal(){},
-   async rest(path,opts,validate){validate();const q=JSON.parse(opts.body);assert.equal(q.p_device_id,'dev');assert.equal(q.p_project_id,'cloud');
+   async rest(path,opts,validate){validate();state.restCalls++;const q=JSON.parse(opts.body);assert.equal(q.p_device_id,'dev');assert.equal(q.p_project_id,'cloud');
     return state.rows.filter(r=>r.client_key>q.p_after&&!state.registered.has(r.client_key)).slice(0,q.p_limit);}
   };
   globals.window=globals;
@@ -49,7 +49,17 @@ function fixture(){
  await assert.rejects(b.boot()());assert.equal(b.state.registered.size,0);
  const built=fs.readFileSync('sentlog/cloud-sync.js','utf8');
  assert(built.includes(runtime.trim()));
- assert(built.indexOf('await deliverCheckpointPhotos(cp,deviceId,context)')<built.indexOf("stage='保存方式の確認'"));
+ const old=fixture();old.state.binding={phase:'active',scope:{ownerId:'a',projectId:'cloud',deviceId:'old-dev'}};
+ old.state.files.set(old.state.rows[0].client_key,blob);
+ await assert.rejects(old.boot()());assert.equal(old.state.restCalls,0);assert.equal(old.state.registered.size,0);
+ const current=fixture();current.state.binding={phase:'active',scope:{ownerId:'a',projectId:'cloud',deviceId:'dev'}};
+ current.state.files.set(current.state.rows[0].client_key,blob);
+ await current.boot()();assert.equal(current.state.registered.size,1);
+ const metadata=built.slice(built.indexOf('async function collaborationMetadataRound(ids,context){'),built.indexOf('function collaborationCollectPhotos'));
+ const protect=metadata.indexOf('await sentlogAuthorizeScopedDevice(cp);'),repair=metadata.indexOf('await deliverCheckpointPhotos(cp,deviceId,context)'),mode=metadata.indexOf("stage='保存方式の確認'");
+ assert(protect>=0&&protect<repair&&repair<mode,'checkpoint repair must follow the protected-device guard');
+ assert(metadata.includes('if(!readingProjectFiles.has(id))window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);'));
+ assert(built.includes('readingProjectFiles.delete(id);window.SentlogRecords?.evictProject?.(id);window.SentlogIphoneSyncRestartGuard?.finish(restartTicket);'));
  assert(built.includes('withoutPhotos:window.sentlogDeltaOwnsProject(cloudProject.id)'));
  console.log('PASS 69 photos after restart, partial device, mismatch, drawing ownership, detached project, account switch and assembled sync entry');
 })().catch(error=>{console.error(error);process.exitCode=1;});

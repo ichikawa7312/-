@@ -19,7 +19,7 @@ async function deliverCheckpointPhotos(cp,deviceId,context){
        !archive.canSync(cp,null)||!archive.includeLocal(cp.client_key,null))throw Error('写真の送信対象が変わりました。');
     const binding=window.SentlogRecords.deltaJournal.bindingStateFor(cp.client_key);
     if(binding&&(binding.phase==='detached'||binding.scope.ownerId!==scope.ownerId||
-       binding.scope.projectId!==cp.id))throw Error('写真の案件・利用者を照合できません。');
+       binding.scope.projectId!==cp.id||binding.scope.deviceId!==scope.deviceId))throw Error('写真の案件・利用者・端末登録を照合できません。');
     window.SentlogRecords.assertSafe();return true;
   }
   const validateDrawing=id=>{

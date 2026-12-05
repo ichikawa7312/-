@@ -357,6 +357,8 @@ jobs:
           node tests/collaboration_sync.test.cjs
           python3 scripts/build_device_scope_diagnostics_release.py
           node tests/device_scope_diagnostics.test.cjs
+          node tests/iphone_binding_scope_guard.test.cjs
+          node tests/iphone_bound_project_scope_resume.test.cjs
           python3 scripts/build_inapp_device_backup_entry.py
           node --check sentlog/app-settings.js
           python3 scripts/build_checkpoint_photo_delivery.py
@@ -426,6 +428,8 @@ jobs:
                   'delta-sync-app-bridge.js','delta-sync-assets.js','delta-sync-asset-transport.js',
                   'delta-sync-asset-runtime.js','delta-sync-app-journal.js','delta-sync-app-migration.js','delta-sync-migration-recovery.js',
                   'delta-sync-app-runtime.js','delta-sync-metadata-ui.js','delta-sync-capacity.js','delta-sync-capacity-gc.js',
+                  'scope-recovery-evidence.js','delta-sync-recovery-session.js','delta-sync-recovery-shadow.js',
+                  'delta-sync-recovery-cutover.js','delta-sync-recovery-ui.js',
                   'delta-sync-drawing-review.js','sync-status.js','sync-work-status.js']
           names+=['app-settings.js','device-backup.html','device-backup-core.js','device-backup-ui.js',
                   'device-backup-worker.js','device-backup-download/sw.js',

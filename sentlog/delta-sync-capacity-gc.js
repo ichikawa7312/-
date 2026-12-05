@@ -5,9 +5,8 @@
  */
 (function(root){
   'use strict';
-  const req=name=>typeof module==='object'&&module.exports?require('./'+name+'.js'):null;
-  const Migration=root.SentlogDeltaMigration||req('delta-sync-migration');
-  const Assets=root.SentlogDeltaAssets||req('delta-sync-assets');
+  const Migration=root.SentlogDeltaMigration||(typeof module==='object'&&module.exports?require('./delta-sync-migration.js'):null);
+  const Assets=root.SentlogDeltaAssets||(typeof module==='object'&&module.exports?require('./delta-sync-assets.js'):null);
   const copy=value=>root.structuredClone(value),object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
   const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
   const fail=(code,message)=>Object.assign(Error(message),{code});

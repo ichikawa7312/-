@@ -138,7 +138,8 @@ def synthetic_pack():
 
 def setup(page, cloud):
     result = page.evaluate(review.SETUP, dict(pack=synthetic_pack(), scope=review.SCOPE))
-    asset = review.seed_server(cloud, result['pack'], review.one_page_pdf())
+    asset = review.seed_server(cloud, result['pack'], review.one_page_pdf(),
+                               'synthetic-review.pdf', 'application/pdf')
     cutoff = page.evaluate(review.CUTOFF, dict(scope=review.SCOPE, localProjectId=LOCAL))
     assert cutoff['serverRevision'] == 1 and not cutoff['files'], cutoff
     page.reload(wait_until='domcontentloaded')

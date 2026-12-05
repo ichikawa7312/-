@@ -80,6 +80,7 @@ function fixture({races=1,error=STALE,httpStatus=409,publishedHead}={}){
   const helper=makeFixture(createRequire(fixturePath),integratedRuntime,(context,state)=>{
     h=state;context.session={user:{id:OWNER},access_token:'fixture-access-token'};
     context.localStorage.setItem('device',DEVICE);
+    context.ensureDevice=async()=>DEVICE;
     const cp={id:PROJECT,client_key:'p1',name:'現場',status:'active'};
     h.cloudProjects=new Map([[PROJECT,cp]]);context.knownCloudProjects=new Map([[PROJECT,cp]]);
     h.restHook=async(route,options)=>route.includes('sentlog_devices')?
