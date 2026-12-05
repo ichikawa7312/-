@@ -5,8 +5,7 @@ const guard=window.SentlogSessionGuard.create({baseUrl:origin,apiKey:key,key:'se
 const R=window.SentlogPcIntakeRecords,round=window.SentlogPcIntakeRound;
 const deviceKey='sentlogCloudDeviceV1',pcKey='sentlogPcWebDeviceV1';
 const insist=(ok,message)=>{if(!ok)throw Error(message);};
-let legacyOwner='',verifiedAt=0,retired=false,checking=null,flight=null,lastStart=0,lastResult=null,dialog,summary,toolsBox;
-const get=id=>document.getElementById(id);
+let legacyOwner='',verifiedAt=0,retired=false,checking=null,flight=null,lastStart=0,lastResult=null,dialog,trigger,summary,toolsBox;
 window.sentlogPcIntakeLocalEdits=()=>{const owner=guard.read()?.user?.id;return !!owner&&!legacyOwner&&localStorage.getItem('sentlogPcIntakeMode:'+owner)==='1';};
 function status(message){if(summary)summary.textContent=message;}
 async function request(path,options={},validate=()=>{}){
@@ -73,18 +72,20 @@ function button(host,label,fn){
  host.append(b);return b;
 }
 function createPanel(){
- const opener=button(document.querySelector('header'),'同期',()=>{dialog.showModal();void render().catch(e=>status(e.message));});
- opener.id='sentlogPcIntakeStatus';
- dialog=document.createElement('dialog');dialog.style.cssText='width:min(490px,92vw);max-height:85vh;border:1px solid #bbc5d0;border-radius:12px;padding:18px;color:#1f2937';
+ trigger=button(document.querySelector('header'),'同期',()=>{dialog.showModal();void render().catch(e=>status(e.message));});
+ trigger.id='sentlogCloudStatus';trigger.dataset.sentlogPcIntakeStatus='1';trigger.setAttribute('aria-haspopup','dialog');
+ trigger.setAttribute('aria-controls','sentlogCloudModal');
+ dialog=document.createElement('dialog');dialog.id='sentlogCloudModal';dialog.style.cssText='width:min(490px,92vw);max-height:85vh;border:1px solid #bbc5d0;border-radius:12px;padding:18px;color:#1f2937';
  const heading=document.createElement('h2');heading.textContent='セントログ同期';dialog.append(heading);
  summary=document.createElement('p');summary.setAttribute('role','status');summary.style.whiteSpace='pre-line';
  toolsBox=document.createElement('section');toolsBox.style.cssText='display:grid;gap:8px';
- dialog.append(summary,toolsBox);button(dialog,'閉じる',()=>dialog.close());document.body.append(dialog);
+ dialog.append(summary,toolsBox);button(dialog,'閉じる',()=>dialog.close()).id='sentlogCloudClose';document.body.append(dialog);
 }
 async function route(){
  const owner=guard.read()?.user?.id;if(!owner)return {kind:'login'};
  if(!navigator.onLine)return {kind:'offline'};
  const check=await inspect();insist(owner===guard.read()?.user?.id,'利用者が変わりました。');
+ insist(check&&typeof check.active==='boolean'&&(check.receiver===null||typeof check.receiver==='string'),'同期先の応答を確認できません。');
  if(check.receiver&&check.active)localStorage.setItem('sentlogPcIntakeMode:'+owner,'1');
  else localStorage.removeItem('sentlogPcIntakeMode:'+owner);
  if(check.receiver)return check.active?{kind:'intake',receiver:check.receiver}:{kind:'disabled'};
@@ -153,9 +154,10 @@ async function legacy(owner){
  setInterval(()=>{void recheck();},60000);
  // Existing accounts retain their full editor and sync controls until they select a company PC.
  // A new receiver claim starts on the next launch, after the current editor has saved.
+ trigger.removeAttribute('id');dialog.removeAttribute('id');dialog.querySelector('#sentlogCloudClose')?.removeAttribute('id');
  await import('./cloud-sync.js?v=20261205-merge-wait');
  await Promise.all([import('./pdf-recovery.js?v=20261127-pdf-save-failure-gate-211'),import('./peer-photo-recovery.js?v=20261129-iphone-sync-225'),import('./photo-recovery.js?v=20261129-iphone-sync-225')]);
- get('sentlogPcIntakeStatus')?.remove();dialog?.close();dialog?.remove();
+ trigger.remove();dialog?.close();dialog?.remove();
 }
 async function exclusive(work){
  if(flight){await flight;}
@@ -164,12 +166,13 @@ async function exclusive(work){
  try{return await task;}finally{if(flight===task)flight=null;}
 }
 async function start(manual=false){
- if(legacyOwner||flight||document.hidden||window.sentlogImporting||!manual&&Date.now()-lastStart<30000)return;
+ if(legacyOwner||flight||!manual&&Date.now()-lastStart<30000)return;
  lastStart=Date.now();
  await exclusive(async()=>{
    const mode=await route();
    if(mode.kind==='legacy')return legacy(mode.owner);
    if(mode.kind!=='intake'){lastResult=null;if(dialog.open)await render();return;}
+   if(document.hidden||window.sentlogImporting)return;
    const ctx=await current(mode.receiver);
    const result=await round.run(ctx,msg=>status(msg));
    const message=(ctx.pc?'会社PCへ反映':'会社PCに向けて送信')+'　記録 '+result.records+'件、写真 '+result.photos+'件。'+

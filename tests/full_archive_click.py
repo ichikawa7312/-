@@ -43,7 +43,10 @@ try:
                 calls.append({'path':path,'method':request.method,'body':body})
                 if request.method=='OPTIONS':
                     request_route.fulfill(status=204,headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*','Access-Control-Allow-Methods':'*'});return
-                if path.endswith('/rpc/sentlog_archive_v1'):
+                if path.endswith('/rpc/sentlog_pc_intake_receiver_v1'):
+                    assert json.loads(request_route.request.post_data) == {'p_action': 'inspect'}
+                    result={'receiver':None,'active':False}
+                elif path.endswith('/rpc/sentlog_archive_v1'):
                     action=body['p_action']
                     if action=='list':result=[control]
                     elif action=='begin':control.update(checking=True,job_id=job['id']);result=job
