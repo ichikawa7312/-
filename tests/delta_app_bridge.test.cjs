@@ -287,6 +287,47 @@ await test('a divergent baseline or unknown received drawing blocks all changes 
     await assert.rejects(()=>env.bridge.commit(p),e=>e.code==='BRIDGE_REVIEW');assert.equal(env.writes,0);env.close();
   }
 });
+await test('offline tablet replay keeps peer photos and tombstones when a different line is added',async()=>{
+  const before=initial(),baseline=copy(before),base=baseline.drawings[0].state;
+  const received=C.addPhoto(row(baseline),{id:'phone-photo',name:'iPhone.jpg'},options('phone-photo'));
+  base.shapes[0]=received;
+  const memo=base.shapes.pop(),edited=C.applyLocalEdit(memo,{...memo,text:'他端末で変更済み'},options('phone-text'));
+  const tomb=C.markDeleted(edited,{...options('phone-delete'),expectedToken:C.revisionToken(edited),revisionId:'phone-delete'});
+  base.collabDeletedRecords.push(tomb);
+  const after=copy(before),line={id:'ipad-line',page:1,memoType:'line',points:[{x:1,y:2},{x:5,y:8}],photos:[]};
+  after.drawings[0].state.shapes.push(line);
+  const env=environment(baseline);
+  const replay=()=>env.bridge.prepare({before,after,operation:'edit',replay:true,
+    replayBaseline:{before,after:baseline},...options('tablet')});
+  const plan=await replay();
+  assert.deepEqual(issues(plan),[]);
+  const saved=await env.bridge.commit(plan);
+  assert.equal(saved.projection.drawings[0].state.shapes.some(r=>r.id===line.id),true);
+  assert.deepEqual(row(saved.projection).photos,received.photos);
+  assert(C.isDeleted(row(saved.projection,'memo-1')));
+  assert.equal(env.current().outbox.length,1);
+  await env.bridge.commit(await replay());
+  assert.equal(env.current().outbox.length,1);
+  env.close();
+});
+await test('a tablet geometry edit retains an unseen photo but a genuine untracked removal still needs review',async()=>{
+  const before=initial(),baseline=copy(before),after=copy(before),photo={id:'phone-photo',name:'iPhone.jpg'};
+  baseline.drawings[0].state.shapes[0]=C.addPhoto(row(baseline),photo,options('photo'));
+  row(after).point={x:55,y:66};
+  const env=environment(baseline);
+  const replay=submit=>env.bridge.prepare({before,after:submit,operation:'edit',replay:true,
+    replayBaseline:{before,after:baseline},...options('geometry')});
+  const edited=await replay(after);
+  assert.deepEqual(issues(edited),[]);
+  const result=await env.bridge.commit(edited);
+  assert.deepEqual(row(result.projection).point,row(after).point);
+  assert.deepEqual(row(result.projection).photos,row(baseline).photos);
+  const removal=copy(before);row(removal).photos=[];
+  const blocked=await replay(removal);
+  assert(issues(blocked).includes('BRIDGE_PHOTO_REMOVAL'));
+  await assert.rejects(()=>env.bridge.commit(blocked),e=>e.code==='BRIDGE_REVIEW');
+  env.close();
+});
 await test('a missing tombstone blocks a mixed draft instead of committing only its other valid edit',async()=>{
   const before=initial(),after=copy(before),env=environment(before);after.drawings[0].state.shapes=after.drawings[0].state.shapes.filter(r=>r.id!=='record-1');
   row(after,'memo-1').text='残す入力';const p=await draft(env,before,after);assert.equal(p.changes.length,1);assert(issues(p).includes('BRIDGE_RECORD_REMOVAL'));
