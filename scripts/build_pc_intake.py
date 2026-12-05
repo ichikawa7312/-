@@ -2,7 +2,7 @@
 from pathlib import Path
 
 root = Path('sentlog')
-tag = '20261206-intake-refresh'
+tag = '20261206-pc-receive'
 files = ['pc-intake-records.js', 'pc-intake-files.js', 'pc-intake-round.js', 'pc-intake-batch.js', 'pc-intake-entry.js']
 
 def replace(path, old, new, count=1):
@@ -22,11 +22,11 @@ replace(root/'index.html', ''.join(script(name, True) for name in prior),
 replace(root/'index.html', "['cloud-sync.js?v=20261205-merge-wait'",
         ''.join(f"['{name}?v={tag}','{marker}']," for name,marker in zip(files,['SentlogPcIntakeRecords','SentlogPcIntakeFiles','SentlogPcIntakeRound','SentlogPcIntakeBatch','sentlogPcIntakeStatus']))+
         "['cloud-sync.js?v=20261205-merge-wait'")
-replace(root/'phone-runtime.js','v2.38','v2.42',4)
-replace(root/'index.html','v2.38','v2.42')
+replace(root/'phone-runtime.js','v2.38','v2.43',4)
+replace(root/'index.html','v2.38','v2.43')
 replace(root/'index.html','session-guard.js?v=20261121-heavy-sync','session-guard.js?v='+tag,2)
 replace(root/'index.html','phone-runtime.js?v=20261205-merge-wait','phone-runtime.js?v='+tag,2)
-replace(root/'sw.js',"'sentlog-pwa-v281'","'sentlog-pwa-v285'")
+replace(root/'sw.js',"'sentlog-pwa-v281'","'sentlog-pwa-v286'")
 replace(root/'sw.js','const FILES=[','const FILES=['+','.join(repr(name) for name in files)+',')
 pc=Path('sentlog-pc/index.html')
 replace(pc,'<button id="permissionBtn">保存許可を確認</button>',

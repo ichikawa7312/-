@@ -231,9 +231,31 @@ def main():
             assert office.evaluate("JSON.parse(SentlogRecords.getItem(drawingStorageKey('east'))).shapes.find(r=>r.id==='iphone-east').memo") == '以前の登録で書いた線'
             assert office.evaluate("SentlogPcIntakeRecords.workspace().projects.length") == 1
             assert office.locator('dialog input[type=checkbox]').count() == 2
+            # An already-running full receive must yield to the explicit selection.
+            receive = office.get_by_text('現場記録を受信', exact=True)
+            office.wait_for_function("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='現場記録を受信').disabled")
+            replay = next(e for e in relay.offers if e['received'] and e['drawing_key']=='east')
+            replay['received'] = False
+            office.evaluate('''()=>{
+              const fetchNow=window.fetch;
+              window.fetch=async (url,options)=>{
+                if(String(url).endsWith('/rpc/sentlog_pc_batch_v1')&&JSON.parse(options.body).p_action==='list'){
+                  window.fetch=fetchNow;
+                  await new Promise(resolve=>window.releaseList=resolve);
+                }
+                return fetchNow(url,options);
+              };
+            }''')
+            receive.click()
+            office.wait_for_function("typeof releaseList==='function'")
             office.get_by_text('すべて選択', exact=True).click()
             office.get_by_text('選んだ案件・図面を追加', exact=True).click()
+            office.wait_for_function("document.querySelector('dialog [role=status]').textContent.includes('2件を受け付け')")
+            office.evaluate("releaseList()")
             office.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('2件追加')")
+            assert not replay['received'], 'An explicit addition must go before the rest of the full receive'
+            receive.click()
+            office.wait_for_function("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='現場記録を受信').disabled")
             assert all(e['received'] for e in relay.offers)
             office.reload()
             office.wait_for_selector('[data-sentlog-pc-intake-status]')

@@ -63,6 +63,14 @@
    }finally{db.close();}
  }
  async function diskPhoto(target,info,blob,validate){
+   try{await saveDiskPhoto(target,info,blob,validate);}
+   catch(error){
+     validate();
+     if(error.name==='NotFoundError')throw Error('会社PCで写真ファイルまたは保存先フォルダーを開けません。元の保存先に接続できるか確認してください。');
+     throw error;
+   }
+ }
+ async function saveDiskPhoto(target,info,blob,validate){
    let dir=await folder();
    const drawing=await fingerprint(target.drawingId,validate),photo=await fingerprint(info.id,validate);
    for(const name of ['現場端末から受信',target.projectId,drawing]){validate();dir=await dir.getDirectoryHandle(name,{create:true});}
