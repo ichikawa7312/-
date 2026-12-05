@@ -28,7 +28,7 @@ async function deliverCheckpointPhotos(cp,deviceId,context){
     return owners.length===1&&owners[0].id===cp.client_key;
   };
   page.next=Date.now()+60000;checkpointPhotoPages.set(ticket,page);
-  validate();
+  validate();context.report?.('未送信写真の確認',cp.client_key);
   const rows=await rest('/rest/v1/rpc/sentlog_missing_shared_photos_v1',{method:'POST',
     headers:{'x-client-info':'sentlog-sync/2.33 page-'+Math.trunc(globalThis.performance?.timeOrigin||0).toString(36)},
     body:JSON.stringify({p_project_id:cp.id,p_device_id:deviceId,p_after:page.after,p_limit:8})},validate);
@@ -67,4 +67,16 @@ async function deliverCheckpointPhotos(cp,deviceId,context){
     if(rows.length<8)advance('');
     page.next=Date.now()+(rows.length===8?3000:60000);
   }finally{transport.close();}
+}
+
+function checkpointReplicaActive(cp,deviceId,owner){
+  try{
+    const binding=window.SentlogRecords.deltaJournal.bindingStateFor?.(cp.client_key);
+    return binding?.phase==='active'&&binding.scope?.ownerId===owner&&
+      binding.scope.projectId===cp.id&&binding.scope.deviceId===deviceId;
+  }catch{return false;}
+}
+async function checkCheckpointPhotos(cp,deviceId,context){
+  try{await deliverCheckpointPhotos(cp,deviceId,context);}
+  catch(error){context.assertCurrent();console.warn('未送信写真の確認を保留',error?.code||error?.name);}
 }
