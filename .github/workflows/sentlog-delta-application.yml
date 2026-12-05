@@ -139,6 +139,9 @@ jobs:
         run: python tests/photo_grid_layout_ui.py --engine ${{ matrix.engine }} --built-root . --report /tmp/sentlog-delta-app-photo-grid/${{ matrix.engine }}.json
       - name: Verify individual synchronization through real workers and native save waits
         run: NODE_PATH="$RUNNER_TEMP/sentlog-app-test-deps/node_modules" python tests/individual_sync_app.py --engine ${{ matrix.engine }} --built-root .
+      - name: Verify device-wide sending and PC review after both field devices close
+        if: matrix.engine == 'chromium'
+        run: python tests/pc_batch_ui.py --built-root .
       - name: Verify two actual applications with native storage and real SQL
         run: NODE_PATH="$RUNNER_TEMP/sentlog-app-test-deps/node_modules" python tests/delta_app_ui.py --engine ${{ matrix.engine }} --built-root .
       - uses: actions/upload-artifact@v4

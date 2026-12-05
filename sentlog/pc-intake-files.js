@@ -66,7 +66,7 @@
    let dir=await folder();
    const drawing=await fingerprint(target.drawingId,validate),photo=await fingerprint(info.id,validate);
    for(const name of ['現場端末から受信',target.projectId,drawing]){validate();dir=await dir.getDirectoryHandle(name,{create:true});}
-   const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif'}[info.mime];insist(ext,'写真形式を確認できません。');
+   const ext={'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/heic':'heic','image/heif':'heif','image/gif':'gif','image/avif':'avif','image/tiff':'tif','image/bmp':'bmp'}[info.mime]||'bin';
    const name=photo+'-'+info.sha256+'.'+ext;validate();
    const file=await dir.getFileHandle(name,{create:true}),existing=await file.getFile();
    if(!existing.size){

@@ -13,7 +13,7 @@
    return x;
  };
  function frame(state){
-   insist(state?.sourceType==='pdf','元のPDF図面を確認できません。');
+   insist(state&&['pdf','image','dxf',null,''].includes(state.sourceType),'図面形式を確認できません。');
    return {pageCount:Number(state.pageCount)||1,pageRotations:clone(state.pageRotations||{}),
     pageSettings:clone(state.pageSettings||{}),width:Number(state.width)||1200,height:Number(state.height)||800};
  }
@@ -57,7 +57,7 @@
     'この案件には別のログイン先・案件・端末登録の変更履歴があります。元の保存先に保持しています。');
  }
  function workspace(){return JSON.parse(root.SentlogRecords.getItem(WS)||'{"projects":[]}');}
- async function commit(target,edit,ctx){
+ async function commit(target,edit,ctx,options={}){
    const validate=ctx.validate;
    const store=root.SentlogRecords;
    await store.settled();store.assertSafe();
@@ -77,6 +77,7 @@
    });
    let item=drawings.find(d=>d.meta.id===target.drawingId);
    if(!item){
+     insist(!options.requireExisting,'この図面はPCにありません。確認一覧から追加してください。');
      const raw=store.getItem(prefix+target.drawingId)??null;
      insist(raw===null,'同じ図面IDの記録が既に端末にあります。');
      expected.push([prefix+target.drawingId,null]);
@@ -84,9 +85,11 @@
      const meta={id:target.drawingId,name:s.name,sourceType:'pdf',fileName:s.fileName,pageCount:s.frame.pageCount,shapeCount:0,createdAt:Date.now()};
      item={meta,state:{project:project.name,sourceType:'pdf',fileName:s.fileName,...clone(s.frame),currentPage:1,
        shapes:[],nextGlobalNo:1,typeCounters:{},pdfPageInfo:{},leaderMarker:'open-circle'}};
-     drawings.push(item);project.drawings.push(meta);
+     if(options.seed){item.meta=clone(options.seed.meta);item.state=clone(options.seed.state);}
+     drawings.push(item);project.drawings.push(item.meta);
    }
    insist(!item.meta.deletedAt&&item.state,'削除済みの図面です。');
+   insist(item.state.sourceType===(options.seed?options.seed.state.sourceType:'pdf'),'図面形式が異なります。');
    checkFrame(item.state,target.sheet);
    const changed=edit(item.state,item.meta);
    if(!changed&&prior?.drawings?.some(d=>d.id===target.drawingId))return;
@@ -100,6 +103,18 @@
    insist(result.applied,'編集または保存が進行中です。次回に反映します。');
    await store.settled();store.assertSafe();validate();
  }
- const api={records,cleanRecord,frame,checkFrame,combine,renumber,binding,workspace,commit,prefix};
+ async function addEmpty(target,ctx){
+   const store=root.SentlogRecords;await store.settled();store.assertSafe();ctx.validate();
+   const raw=store.getItem(WS)??null,ws=workspace();
+   const previous=ws.projects.find(p=>p.id===target.projectKey);
+   if(previous){insist(!previous.deletedAt,'削除済みの案件です。');return;}
+   const expected=[[WS,raw]],project={id:target.projectKey,name:target.projectName,createdAt:Date.now(),drawings:[]};
+   const result=await root.sentlogSyncView.mergeCommit({id:target.projectId,client_key:target.projectKey},
+     {payload:{project,drawings:[]}},'null',{expectedRecords:expected,extraWrites:[],deltaProjection:{
+       companyIntake:true,localProjectId:target.projectKey,drawingId:null,expectedRecords:expected,
+       scope:{ownerId:ctx.owner,projectId:target.projectId,deviceId:ctx.editorDevice},validate:ctx.validate}});
+   insist(result.applied,'編集中のため、案件の追加を保留しました。');await store.settled();store.assertSafe();ctx.validate();
+ }
+ const api={records,cleanRecord,frame,checkFrame,combine,renumber,binding,workspace,commit,addEmpty,prefix};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogPcIntakeRecords=api;
 })(typeof window==='undefined'?globalThis:window);
