@@ -4,14 +4,16 @@
 if(!root.document)return;
 const doc=root.document,$=id=>doc.getElementById(id);
 
-let job=null,done=null,downloaded=false,preparing=false,peerUI=null;
+let job=null,done=null,downloaded=false,preparing=false,peerUI=null,downloadFrame=null;
 const start=$('start'),stop=$('stop'),save=$('download'),confirm=$('confirm'),status=$('status'),details=$('details');
+const direct=$('direct-save'),directHelp=$('direct-help');
 const text=n=>new Intl.NumberFormat('ja-JP').format(n);
 const bytes=n=>Number.isFinite(n)?(n/1024/1024).toFixed(1)+' MiB':'未確認';
 const STREAM_BASE='./device-backup-download/';
 // On iOS an app-launched target=_blank download can move to Safari, which has a
 // different PWA service-worker/storage partition. The ZIP producer then waits
-// indefinitely for a consumer. Use the existing OPFS staging writer instead.
+// indefinitely for a consumer. Keep the normal OPFS path, and offer an explicit
+// same-document stream that never opens a second top-level window.
 // iPadOS desktop UA is MacIntel with touch input.
 function isAppleMobile(){
  const nav=root.navigator||{};
@@ -42,9 +44,15 @@ async function readyScopedWorker(){
 // Keep desktop pre-registration for immediate streamed downloads, but never
 // register the cross-context ZIP worker on an Apple mobile device.
 let swInit=isAppleMobile()?null:readyScopedWorker();
-async function streamDownload(fileName){
+function refreshDirect(){
+ if(direct)direct.disabled=!!(job||done||preparing||peerUI?.active());
+}
+function clearDownloadFrame(){
+ if(downloadFrame){downloadFrame.remove();downloadFrame=null;}
+}
+async function streamDownload(fileName,sameContext=false){
  const worker=await (swInit||(swInit=readyScopedWorker()));
- if(!worker)return null;
+ if(!worker){scopedWorker=null;swInit=null;return null;}
  const token=root.crypto?.randomUUID?.();
  if(!token)throw Error('ダウンロードの識別番号を生成できません');
  const control=new MessageChannel(),stream=new MessageChannel();
@@ -58,17 +66,22 @@ async function streamDownload(fileName){
   worker.postMessage({type:'sentlog-zip-open',token,filename:fileName},
    [control.port2,stream.port1]);
   await acknowledgement;
-  const link=doc.createElement('a');
-  link.href=STREAM_BASE+'receive.html?token='+encodeURIComponent(token);
-  // Do NOT set HTML 'download': Chromium/WebKit can bypass Service Worker
-  // fetch interception for download-attributed anchors. Content-Disposition
-  // on the streamed Response supplies the ZIP filename.
-  // A separate browsing context keeps the source page and worker alive.
-  link.target='_blank';link.rel='noopener';
-  link.style.display='none';
-  doc.body.append(link);link.click();link.remove();
+  const url=STREAM_BASE+'receive.html?token='+encodeURIComponent(token);
+  // The mobile opt-in stays inside the original PWA document. The fixed
+  // same-origin path carries only a random one-use token; no record data.
+  // Content-Disposition is provided by the existing narrowly scoped SW.
+  if(sameContext){
+   const frame=doc.createElement('iframe');
+   frame.title='ZIP保存';frame.style.display='none';frame.src=url;
+   downloadFrame=frame;doc.body.append(frame);
+  }else{
+   const link=doc.createElement('a');link.href=url;
+   // No HTML download attribute: it can bypass SW fetch interception.
+   link.target='_blank';link.rel='noopener';link.style.display='none';
+   doc.body.append(link);link.click();link.remove();
+  }
   return stream.port2;
- }catch(error){stream.port2.close();throw error;}
+ }catch(error){stream.port2.close();clearDownloadFrame();throw error;}
  finally{control.port1.close();}
 }
 
@@ -93,8 +106,9 @@ function cleanupUrl(){
  done=null;downloaded=false;save.hidden=true;confirm.hidden=true;save.removeAttribute('href');
 }
 function failed(message){
+ clearDownloadFrame();
  status.textContent='ZIP作成を完了できませんでした：'+message+'\n元データは削除・変更していません。';
- start.disabled=false;stop.hidden=true;stop.disabled=false;peerUI?.refresh();
+ start.disabled=false;stop.hidden=true;stop.disabled=false;peerUI?.refresh();refreshDirect();
 }
 function workerMessage(msg){
  if((job?.worker||done?.worker)!==msg.currentTarget)return;
@@ -141,12 +155,15 @@ function workerMessage(msg){
  else if(data.type==='removed'){
   const w=done?.worker;cleanupUrl();w?.terminate();start.disabled=false;
   status.textContent='作業用ZIPを整理しました。元の記録・写真・同期履歴には触れていません。端末初期化はまだ禁止です。';
+  refreshDirect();
  }
 }
-async function begin(){
+async function begin(directMode=false){
  if(job||done||preparing)return;
- preparing=true;start.disabled=true;
- const peerMode=!!peerUI?.active();peerUI?.refresh();
+ const peerMode=!!peerUI?.active();
+ if(directMode&&(!isAppleMobile()||peerMode))return;
+ preparing=true;start.disabled=true;refreshDirect();
+ peerUI?.refresh();
  let worker=null,streamPort=null;
  try{
   if(typeof root.Worker!=='function'||!root.indexedDB)throw Error('この端末では独立したZIP作成を利用できません');
@@ -158,6 +175,11 @@ async function begin(){
   const filename='セントログ_'+safe+'_端末保全_'+new Date().toISOString().replace(/[:.]/g,'-')+'.zip';
   const ios=isAppleMobile();
   if(peerMode){streamPort=peerUI.takePort();}
+  else if(directMode){
+   status.textContent='ZIPの直接保存先を準備しています。';
+   streamPort=await streamDownload(filename,true);
+   if(!streamPort)throw Error('直接保存を利用できません。作業用ZIPは作成していません');
+  }
   else if(!ios&&typeof root.showSaveFilePicker==='function'){
    try{saveHandle=await root.showSaveFilePicker({suggestedName:filename,types:[{description:'ZIP',accept:{'application/zip':['.zip']}}]});}
    catch(error){if(error?.name==='AbortError'){start.disabled=false;return;}throw error;}
@@ -165,27 +187,31 @@ async function begin(){
    // Desktop streaming does not rely on iOS cross-PWA new-window downloads.
    streamPort=await streamDownload(filename);
   }
-  // iOS uses the worker's bounded OPFS staging path (or a strictly size-limited
-  // memory fallback when OPFS is unavailable). Never reintroduce multiple ZIPs,
+  // The ordinary iOS path retains OPFS (or its bounded memory fallback).
+  // The explicit direct path always has a stream or throws before starting.
+  // Never reintroduce multiple ZIPs,
   // discard the originals or silently retry via a different PWA storage scope.
   cleanupUrl();start.disabled=true;stop.hidden=false;stop.disabled=false;details.textContent='';
-  status.textContent=peerMode?'PCへの直接保存を開始します。端末内に作業用ZIPは作りません。':ios?'iPhone/iPadの保存領域から1つのZIPを準備しています。完成後、ZIPの保存を確認してください。':'読み取りを開始します。';
+  status.textContent=peerMode?'PCへの直接保存を開始します。端末内に作業用ZIPは作りません。':directMode?'一時ZIPを作らず、1つのZIPをブラウザーへ送信します。':ios?'iPhone/iPadの保存領域から1つのZIPを準備しています。完成後、ZIPの保存を確認してください。':'読み取りを開始します。';
   worker=new Worker('./device-backup-worker.js',{name:'sentlog-device-backup'});
   job={worker,snap,peer:peerMode};worker.addEventListener('message',workerMessage);
   worker.onerror=()=>{if(job?.worker===worker){job=null;worker.terminate();if(peerMode)peerUI?.fail();failed('バックアップ用処理を実行できませんでした');}};
   worker.postMessage({type:'start',deviceLabel:label,saveHandle,streamPort,
    localStorage:snap.list,excludedLocalCount:snap.excluded},streamPort?[streamPort]:[]);
  }catch(error){worker?.terminate();try{streamPort?.close();}catch{}job=null;if(peerMode)peerUI?.fail();failed(error?.message||String(error));}
- finally{preparing=false;peerUI?.refresh();}
+ finally{preparing=false;peerUI?.refresh();refreshDirect();}
 }
-start.addEventListener('click',begin);
+start.addEventListener('click',()=>void begin());
+if(direct){direct.hidden=!isAppleMobile();direct.addEventListener('click',()=>void begin(true));}
+if(directHelp)directHelp.hidden=!isAppleMobile();
 stop.addEventListener('click',()=>{if(!job)return;stop.disabled=true;status.textContent='中止しています。元データは残します。';job.worker.postMessage({type:'stop'});});
 save.addEventListener('click',()=>{downloaded=true;confirm.disabled=false;status.textContent='保存したZIPが「ファイル」等の保存先に存在することを確認してください。確認前に作業用ZIPを整理しないでください。';});
 confirm.addEventListener('click',()=>{
  if(!done||(done.method==='opfs'||done.method==='memory')&&!downloaded)return;
  if(!root.confirm('ZIPを別の場所に保存できたことを確認しましたか？\nこの操作は作業用ZIPのみを整理します。元データは削除しません。'))return;
  if(done.method==='opfs'||done.method==='memory'){confirm.disabled=true;done.worker.postMessage({type:'remove'});}
- else{const w=done.worker;cleanupUrl();w.terminate();start.disabled=false;peerUI?.refresh();status.textContent='保存先への書き出しを確認しました。端末初期化はまだ禁止です。';}
+ else{const w=done.worker;cleanupUrl();clearDownloadFrame();w.terminate();start.disabled=false;peerUI?.refresh();refreshDirect();status.textContent='保存先への書き出しを確認しました。端末初期化はまだ禁止です。';}
 });
-peerUI=root.SentlogBackupPeerUI?.init({available:()=>!job&&!done&&!preparing,enableStart:enabled=>{start.disabled=!enabled;}})||null;
+peerUI=root.SentlogBackupPeerUI?.init({available:()=>!job&&!done&&!preparing,enableStart:enabled=>{start.disabled=!enabled;refreshDirect();}})||null;
+refreshDirect();
 })(typeof globalThis!=='undefined'?globalThis:window);
