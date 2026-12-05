@@ -19,11 +19,14 @@
  }
  async function boundProject(ctx,key){
    const binding=await work().deltaJournal.readBindingState(key);ctx.validate();
-   if(!binding)return key;
+   if(!binding)return {projectId:key,bindingId:null};
+   if(!ctx.pc)R.fieldExportScope(binding,{projectKey:key,projectId:binding.scope.projectId},ctx);
    const rows=await ctx.findProject(key);
    check(rows.length===1,'以前の案件の登録先を確認できません。端末の記録は保持しています。');
-   await R.binding({projectKey:key,projectId:rows[0].id},ctx.owner,ctx.editorDevice);ctx.validate();
-   return rows[0].id;
+   const target={projectKey:key,projectId:rows[0].id};
+   if(ctx.pc)await R.binding(target,ctx.owner,ctx.editorDevice);
+   else R.fieldExportScope(binding,target,ctx);
+   ctx.validate();return {projectId:target.projectId,bindingId:binding.id};
  }
  async function location(ctx,projectKey,drawingId){
    return {projectId:await F.fingerprint(['device-batch',projectKey],ctx.validate),drawingId};
@@ -40,7 +43,12 @@
    }};
  }
  async function sendSheet(ctx,pid,did,progress){
-   await work().settled();work().assertSafe();await boundProject(ctx,pid);
+   await work().settled();work().assertSafe();const source=await boundProject(ctx,pid);
+   async function checkSource(){
+     const saved=await work().deltaJournal.readBindingState(pid);
+     const bindingId=R.fieldExportScope(saved,{projectKey:pid,projectId:source.projectId},ctx);
+     check(bindingId===source.bindingId,'送信中に案件の登録が変わりました。もう一度送信してください。');
+   }
    const p=R.workspace().projects.find(p=>p.id===pid&&!p.deletedAt);
    check(p,'案件が変更されました。もう一度一括送信してください。');
    const meta=did?p.drawings.find(d=>d.id===did&&!d.deletedAt):null;
@@ -50,7 +58,7 @@
    const packet={projectKey:pid,projectName:p.name,drawingId:did,meta:null,state:null,base:null,files:[],rasters:[],unavailable:[]};
    async function stage(kind,id,blob){
      const entry=ref(kind,id,blob,await F.digest(blob,ctx.validate));
-     await cache.upload(target,entry,blob);return entry;
+     await checkSource();await cache.upload(target,entry,blob);return entry;
    }
    let raw;
    if(meta){
@@ -93,14 +101,22 @@
    ctx.validate();
    if(meta)check(work().getItem(R.prefix+did)===raw,'送信中に図面が編集されました。次回、最新の内容を送信します。');
    const blob=textFile(packet),digest=await F.digest(blob,ctx.validate);
+   await checkSource();
    if(head.digest!==digest){
-     await cache.upload(target,manifestRef(digest,blob.size),blob);
+     await cache.upload(target,manifestRef(digest,blob.size),blob);await checkSource();
      await ctx.batch('offer',{projectKey:pid,drawingId:did,projectName:p.name,drawingName:meta?.name||'',digest,bytes:blob.size,parent:head.seq});
    }
    return packet.unavailable.length;
  }
  function savedJob(ctx){
    const raw=localStorage.getItem(localKey(ctx,'job'));return raw?JSON.parse(raw):null;
+ }
+ function lastReport(ctx){
+   ctx.validate();return localStorage.getItem(localKey(ctx,'lastReport'))||'';
+ }
+ function itemLabel(projects,[pid,did]){
+   const p=projects.get(pid),d=p?.drawings.find(x=>x.id===did);
+   return [p?.name||pid,d?.name||did].filter(Boolean).join(' ／ ');
  }
  async function sendAll(ctx,notify,resume=false){
    check(!ctx.pc,'現場端末で操作してください。');
@@ -109,21 +125,28 @@
    if(!resume){
      const todo=inventory();job={todo,done:0,missing:0,total:todo.length};localStorage.setItem(key,JSON.stringify(job));
    }
-   const problems=[];const todo=job.todo.slice();
+   const projects=new Map(R.workspace().projects.map(p=>[p.id,p]));
+   const problems=new Map();job.photoGaps||=[];const todo=job.todo.slice();
    for(const entry of todo){
-     const [pid,did]=entry,p=R.workspace().projects.find(x=>x.id===pid),d=p?.drawings.find(x=>x.id===did);
-     const label=[p?.name||pid,d?.name].filter(Boolean).join(' ／ ');
+     const [pid,did]=entry,label=itemLabel(projects,entry);
      const progress=extra=>notify('一括送信 '+job.done+' ／ '+job.total+'　'+label+(extra?'　'+extra:''));
      try{
-       ctx.validate();progress('');job.missing+=await sendSheet(ctx,pid,did,progress);
+       ctx.validate();progress('');const missing=await sendSheet(ctx,pid,did,progress);job.missing+=missing;
+       if(missing)job.photoGaps.push({label,count:missing});
        job.todo=job.todo.filter(x=>x[0]!==pid||x[1]!==did);job.done++;
-     }catch(e){ctx.validate();problems.push(label+'　'+e.message);if(!navigator.onLine)break;}
+     }catch(e){ctx.validate();problems.set(JSON.stringify(entry),e.message);if(!navigator.onLine)break;}
      finally{work().evictProject?.(pid);}
      ctx.validate();localStorage.setItem(key,JSON.stringify(job));
    }
    const message='会社PC向けの一括送信 '+job.done+' ／ '+job.total+'。'+(job.todo.length?' 保留 '+job.todo.length+'件。':' 送信が完了しました。会社PCで受信できます。')+
-     (job.missing?' この端末に写真の実体がない参照 '+job.missing+'件。':'')+(problems.length?'\n'+problems.slice(0,5).join('\n'):'');
-   if(!job.todo.length)localStorage.removeItem(key);notify(message);return message;
+     (job.missing?' この端末に写真の実体がない参照 '+job.missing+'件。':'');
+   const lines=job.todo.map(entry=>itemLabel(projects,entry)+'　'+(problems.get(JSON.stringify(entry))||'今回は未確認です。'));
+   const gaps=job.photoGaps.map(({label,count})=>label+'　写真本体なし '+count+'件');
+   const report=[message,...lines,...gaps].join('\n');
+   localStorage.setItem(localKey(ctx,'lastReport'),report);
+   if(!job.todo.length)localStorage.removeItem(key);
+   const preview=[message,...lines.slice(0,5)].join('\n');
+   notify(preview);return preview;
  }
  function presence(pid,did){
    const ws=R.workspace(),p=ws.projects.find(v=>v.id===pid);
@@ -144,7 +167,7 @@
    if(!exists&&!approved)return false;
    const storageTarget={...await location(ctx,pid,did),projectKey:pid};
    const packet=await readPacket(ctx,storageTarget,e.digest,e.bytes);
-   const target={projectId:await boundProject(ctx,pid),projectKey:pid,projectName:packet.projectName,drawingId:did};
+   const target={projectId:(await boundProject(ctx,pid)).projectId,projectKey:pid,projectName:packet.projectName,drawingId:did};
    if(!did){if(!exists)await R.addEmpty(target,ctx);}
    else{
      check(packet.meta?.id===did&&packet.state,'受信図面を確認できません。');
@@ -229,6 +252,6 @@
    }
    return {waiting,received,errors};
  }
- const api={inventory,savedJob,sendAll,accept,inbox};
+ const api={inventory,savedJob,lastReport,sendAll,accept,inbox};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogPcIntakeBatch=api;
 })(typeof window==='undefined'?globalThis:window);

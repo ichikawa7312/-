@@ -69,13 +69,16 @@
    return t;
  }
  async function prepare(ctx,t){
-   await ownerCheck(ctx,t);
+   const readScope=async()=>R.fieldExportScope(await root.SentlogRecords.deltaJournal.readBindingState(t.projectKey),t,ctx);
+   const bindingId=ctx.pc?await ownerCheck(ctx,t):await readScope();
    const store=root.SentlogRecords;ctx.validate();
    const project=R.workspace().projects.find(p=>p.id===t.projectKey&&!p.deletedAt);
    if(!project?.drawings.some(d=>d.id===t.drawingId&&!d.deletedAt))return null;
    await store.ensureDrawingLoaded(t.drawingId);await verifiedPdf(ctx,t);
    const state=JSON.parse(store.getItem(R.prefix+t.drawingId)||'null');
-   R.checkFrame(state,t.sheet);return state;
+   R.checkFrame(state,t.sheet);
+   if(!ctx.pc)insist(await readScope()===bindingId,'読み込み中に案件の登録が変わりました。もう一度送信してください。');
+   return state;
  }
  async function sendRecords(ctx,t,state,issue){
    const all=R.records(state);

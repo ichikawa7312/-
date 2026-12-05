@@ -5,11 +5,13 @@ import json
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import sync_playwright
 
 OWNER = '10000000-0000-4000-8000-000000000001'
 PC = '10000000-0000-4000-8000-000000000002'
+PROJECT = '10000000-0000-4000-8000-000000000003'
+OLD_DEVICE = '20000000-0000-4000-8000-000000000099'
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -42,6 +44,11 @@ class Relay:
             return send(dict(receiver=PC, active=True))
         if path.endswith('sentlog_devices'):
             return send([dict(id=device, owner_id=OWNER, active=True)])
+        if path.endswith('sentlog_projects'):
+            query = parse_qs(urlparse(req.url).query)
+            assert query['owner_id'] == ['eq.'+OWNER]
+            key = query['client_key'][0].removeprefix('eq.')
+            return send([dict(client_key=key, id=PROJECT, status='active')])
         if path.endswith('sentlog_pc_intake_v1'):
             assert req.post_data_json['p_action'] in ('catalog', 'pending', 'pendingPhotos')
             return send([])
@@ -146,6 +153,15 @@ def main():
                 p.evaluate(SEED, dict(role=role))
                 pages.append(p)
             office, ipad, iphone = pages
+            prior = iphone.evaluate('''async ([ownerId,projectId,deviceId])=>{
+              const s=SentlogRecords,j=s.deltaJournal,scope={ownerId,projectId,deviceId},localProjectId='known';
+              const staged=await j.begin({scope,localProjectId,actor:{deviceId,deviceName:'以前のiPhone登録'},serverRevision:1});
+              await j.activate({scope,localProjectId,baselineId:'old-baseline',baselineSnapshot:staged.snapshot});
+              const key=drawingStorageKey('east'),state=JSON.parse(s.getItem(key));
+              state.shapes[0].memo='以前の登録で書いた線';state.shapes[0].photos=[{id:'missing',name:'以前の現場写真'}];s.setItem(key,JSON.stringify(state));await s.flush();
+              return [await j.readBindingState(localProjectId),await j.pending({scope,localProjectId})];
+            }''', [OWNER, PROJECT, OLD_DEVICE])
+            assert prior[1]['durableCount'] > 0, 'Expected a native pending edit under the old registration'
             for field in (ipad, iphone):
                 field.locator('[data-sentlog-pc-intake-status]').click()
                 if field is ipad:
@@ -162,11 +178,48 @@ def main():
                 field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
                 field.wait_for_function("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='この端末の全案件を会社PCへ送信').disabled")
                 assert len(relay.offers) == before
+                if field is iphone:
+                    field.locator('summary', has_text='前回の一括送信結果').click()
+                    field.wait_for_function("document.querySelector('[data-batch-report]').textContent.includes('1 ／ 1')")
+                    assert '現場 ／ 東側　写真本体なし 1件' in field.locator('[data-batch-report]').inner_text()
+                    after = field.evaluate('''async ([ownerId,projectId,deviceId])=>{
+                      const j=SentlogRecords.deltaJournal;
+                      return [await j.readBindingState('known'),await j.pending({scope:{ownerId,projectId,deviceId},localProjectId:'known'})];
+                    }''', [OWNER, PROJECT, OLD_DEVICE])
+                    assert prior == after, 'Read-only sending must preserve the old binding and pending rows'
+                    # Different owners/projects and unavailable PDF originals remain visible after a restart.
+                    field.evaluate("""async ([ownerId,projectId,deviceId])=>{
+                      const s=SentlogRecords,j=s.deltaJournal,ws=SentlogPcIntakeRecords.workspace();
+                      const drawings=Array.from({length:6},(_,i)=>({id:'no-source-'+i,name:'元図面'+i,sourceType:'pdf',createdAt:1}));
+                      ws.projects.push({id:'no-source',name:'不足',drawings,createdAt:1});
+                      for(const id of ['other-owner','other-project'])ws.projects.push({id,name:id,drawings:[],createdAt:1});
+                      s.batch([[WORKSPACE_KEY,JSON.stringify(ws)],...drawings.map(d=>[drawingStorageKey(d.id),
+                        JSON.stringify({...freshDrawingState('不足'),sourceType:'pdf',shapes:[]})])]);
+                      await s.settled();
+                      for(const localProjectId of ['other-owner','other-project']){
+                        const scope={ownerId,projectId,deviceId};
+                        if(localProjectId==='other-owner')scope.ownerId='10000000-0000-4000-8000-000000000088';
+                        else scope.projectId='10000000-0000-4000-8000-000000000077';
+                        await j.begin({scope,localProjectId,actor:{deviceId,deviceName:'旧登録'},serverRevision:1});
+                      }
+                    }""", [OWNER, PROJECT, OLD_DEVICE])
+                    before_parts = len(relay.parts)
+                    field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
+                    field.wait_for_function("document.querySelector('[data-batch-report]').textContent.includes('保留 8件')")
+                    field.reload()
+                    field.locator('[data-sentlog-pc-intake-status]').click()
+                    field.locator('summary', has_text='前回の一括送信結果').click()
+                    field.wait_for_function("document.querySelector('[data-batch-report]').textContent.includes('保留 8件')")
+                    report = field.locator('[data-batch-report]').inner_text()
+                    assert all('元図面'+str(i) in report for i in range(6)), report
+                    assert '保存時のログイン先が違う' in report and '案件登録が一致しない' in report, report
+                    assert len(relay.offers) == before and len(relay.parts) == before_parts
                 field.context.close()
             assert len(relay.offers) == 4
             office.locator('[data-sentlog-pc-intake-status]').click()
             office.get_by_text('現場記録を受信', exact=True).click()
             office.wait_for_function("JSON.parse(SentlogRecords.getItem(drawingStorageKey('east'))).shapes.length===3")
+            assert office.evaluate("JSON.parse(SentlogRecords.getItem(drawingStorageKey('east'))).shapes.find(r=>r.id==='iphone-east').memo") == '以前の登録で書いた線'
             assert office.evaluate("SentlogPcIntakeRecords.workspace().projects.length") == 1
             assert office.locator('dialog input[type=checkbox]').count() == 2
             office.get_by_text('すべて選択', exact=True).click()

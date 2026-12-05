@@ -60,7 +60,7 @@ async function current(receiver){
      const file=await window.SentlogActiveMediaRestore.readOriginal(await window.SentlogPcIntakeFiles.folder(),receipt);validate();
      return window.SentlogPcIntakeFiles.putOnce('background:'+t.drawingId,{size:row.byte_size,sha256:row.sha256},()=>file,validate);
    },
-   findProject:id=>json('/rest/v1/sentlog_projects?client_key=eq.'+encodeURIComponent(id)+'&select=id,client_key,status',undefined,validate),
+   findProject:id=>json('/rest/v1/sentlog_projects?client_key=eq.'+encodeURIComponent(id)+'&owner_id=eq.'+encodeURIComponent(owner)+'&select=id,client_key,status',undefined,validate),
    createProject:async p=>{
      const r=await request('/rest/v1/sentlog_projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner_id:owner,client_key:p.id,name:p.name,status:'active'})},validate);
      insist(r.ok||r.status===409,'会社PCの案件を登録できません。');
@@ -114,7 +114,11 @@ function loginForm(){
 async function runBatch(ctx,resume=false){
  const go=()=>batch.sendAll(ctx,status,resume);
  const message=navigator.locks?.request?await navigator.locks.request('sentlog-device-batch:'+ctx.owner+':'+ctx.editorDevice,go):await go();
- if(message){lastResult={owner:ctx.owner,message};status(message);}
+ if(message){
+   lastResult={owner:ctx.owner,message};status(message);
+   const report=toolsBox?.querySelector('details[open] [data-batch-report]');
+   if(report)report.textContent=batch.lastReport(ctx);
+ }
  return message;
 }
 async function reviewList(ctx,box){
@@ -151,7 +155,13 @@ async function render(){
  if(mode.kind!=='intake'){status('受取先の会社PC登録を確認してください。');return;}
  const ctx=await current(mode.receiver);status(lastResult?.owner===ctx.owner?lastResult.message:(ctx.pc?'会社PCで現場端末から受信します。':'現場端末から会社PCへ送信します。'));
  const select=document.createElement('select'),review=document.createElement('section');
- if(!ctx.pc)button(toolsBox,'この端末の全案件を会社PCへ送信',()=>exclusive(()=>runBatch(ctx)));
+ if(!ctx.pc){
+   button(toolsBox,'この端末の全案件を会社PCへ送信',()=>exclusive(()=>runBatch(ctx)));
+   const details=document.createElement('details'),title=document.createElement('summary'),report=document.createElement('p');
+   title.textContent='前回の一括送信結果';report.style.whiteSpace='pre-wrap';details.append(title,report);toolsBox.append(details);
+   details.ontoggle=()=>{if(details.open)report.textContent=batch.lastReport(ctx)||'この端末の一括送信結果はまだありません。';};
+   report.dataset.batchReport='1';
+ }
  if(ctx.pc){
    for(const p of R.workspace().projects||[])for(const d of p.drawings||[]){
      if(p.deletedAt||d.deletedAt||d.sourceType!=='pdf'&&!/\.pdf$/i.test(d.fileName||''))continue;
