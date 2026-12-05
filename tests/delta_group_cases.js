@@ -79,6 +79,24 @@
     async function test(name,fn){try{await fn();results.push(name);onPass(name);}catch(cause){throw new Error(name+': '+cause.message,{cause});}}
     function whole(snapshot,target){return C.isDeleted(snapshot.records[key('source')])===!!snapshot.records[key(target.id,'d2')];}
 
+    await test('two offline field devices send their lines and only the PC requests incoming records',async()=>{
+      const remote=server(),a=client('iPad',remote,undefined,{direction:'send-only'}),b=client('iPhone',remote,undefined,{direction:'send-only'}),pc=client('PC',remote);
+      async function draw(c,id,ax){const shape=C.upgrade({id,kind:'memo',recordKind:'drawing-memo',memoType:'line',page:1,points:[{x:ax,y:1},{x:ax+1,y:2}],photos:[]});
+        await c.replica.change(change(null,shape,'create:'+id));
+      }
+      try{
+        a.transport.flag.online=b.transport.flag.online=false;
+        await draw(a,'tablet-line',3);await draw(b,'phone-line',8);
+        await a.replica.sync();await b.replica.sync();equal(remote.head,0);
+        a.transport.flag.online=b.transport.flag.online=true;
+        await a.replica.sync();await b.replica.sync();equal(remote.head,2);
+        await a.replica.sync();await b.replica.sync();equal(remote.head,2);
+        assert(!a.store.current().records[key('phone-line')]);assert(!b.store.current().records[key('tablet-line')]);
+        await pc.replica.sync();const saved=pc.store.current();
+        assert(saved.records[key('tablet-line')]);assert(saved.records[key('phone-line')]);equal(saved.cursor,2);
+        assert(remote.calls.lists.length>0&&remote.calls.lists.every(c=>c.device==='PC'));
+      }finally{a.close();b.close();pc.close();}
+    });
     await test('one durable group sends and receives a move with one cursor jump and no intermediate projection',async()=>{
       const remote=server(),a=client('A',remote),b=client('B',remote),operation=move();
       const saved=await a.replica.changeGroup(operation);equal(saved.pending,1);equal(a.store.writes,1);
