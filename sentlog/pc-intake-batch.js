@@ -161,12 +161,25 @@
    check(packet.projectKey===t.projectKey&&packet.drawingId===t.drawingId,'送信元の案件・図面IDが一致しません。');
    return packet;
  }
- async function accept(ctx,e,approved){
+ async function accept(ctx,e,approved,{progress=()=>{},pause=()=>false}={}){
+   let stage='';
+   const report=value=>{stage=value;progress(value);};
+   try{return await receive(ctx,e,approved,report,pause);}
+   catch(err){
+     ctx.validate();
+     if(err.name==='NotFoundError'||err.name==='NotReadableError')
+       throw Error(stage+'でPC内のファイルを読み取れませんでした。受取確認は保留です。');
+     throw err;
+   }
+ }
+ async function receive(ctx,e,approved,progress,pause){
    check(ctx.pc,'会社PCで受け取ってください。');
    const pid=e.project_key,did=e.drawing_key,exists=presence(pid,did);
    if(!exists&&!approved)return false;
+   progress('図面の記録を取得中');
    const storageTarget={...await location(ctx,pid,did),projectKey:pid};
    const packet=await readPacket(ctx,storageTarget,e.digest,e.bytes);
+   progress('PCの保存記録と照合中');
    const target={projectId:(await boundProject(ctx,pid)).projectId,projectKey:pid,projectName:packet.projectName,drawingId:did};
    if(!did){if(!exists)await R.addEmpty(target,ctx);}
    else{
@@ -180,6 +193,7 @@
      }
      const get=info=>F.relay(ctx,storageTarget,info),baseKey='background:'+did;
      if(packet.base){
+       progress('元図面を確認中');
        check(packet.base.kind==='bulk-base'&&packet.base.id==='','元図面の識別情報が一致しません。');
        if(exists){await F.verify(await F.local(baseKey),packet.base,ctx.validate);}
        else await F.putOnce(baseKey,packet.base,()=>get(packet.base),ctx.validate);
@@ -187,6 +201,7 @@
      const prior=e.prior_digest?await readPacket(ctx,storageTarget,e.prior_digest,e.prior_bytes):null;
      const old=new Map(R.records(prior?.state||{}).map(v=>[v.id,v]));
      const rows=R.records(state),seed={meta:packet.meta,state:{...state,shapes:[],collabDeletedRecords:[]}};
+     progress('図面の書き込みを保存中');
      await R.commit(target,(dest,meta)=>{
        let changed=false;for(const record of rows)if(R.combine(dest,record,old.get(record.id)))changed=true;
        if(state.autoTracePhotos?.length){
@@ -204,7 +219,9 @@
        check(raster.kind==='bulk-raster'&&typeof raster.id==='string'&&raster.id,'DXFの参照画像を確認できません。');
        await F.putOnce('dxf-raster:'+did+':'+raster.id,raster,()=>get(raster),ctx.validate);
      }
-     for(const f of packet.files){
+     for(const [index,f] of packet.files.entries()){
+       if(pause())return false;
+       progress('写真 '+(index+1)+' ／ '+packet.files.length+' を保存中');
        check(typeof f.id==='string'&&f.id,'写真IDを確認できません。');
        if(f.shared){
          check(f.shared.id===f.id&&f.shared.kind==='bulk-photo','共有写真の識別情報が異なります。');
@@ -235,17 +252,21 @@
      }
      root.sentlogSyncView?.photoReceived?.(did);
    }
-   ctx.validate();await ctx.batch('ack',{seq:e.seq,digest:e.digest});return true;
+   progress('PCでの保存完了を確認中');ctx.validate();await ctx.batch('ack',{seq:e.seq,digest:e.digest});return true;
  }
- async function inbox(ctx,apply){
+ async function inbox(ctx,apply,{progress=()=>{},pause=()=>false}={}){
    const waiting=[],errors=[];let received=0,after=0;
    for(;;){
      const rows=await ctx.batch('list',{after});check(Array.isArray(rows),'受信一覧を確認できません。');
      for(const e of rows){
+       if(pause())return {waiting,received,errors,paused:true};
        check(Number.isSafeInteger(e.seq)&&e.seq>after,'受信順序が一致しません。');after=e.seq;
        try{
          if(!presence(e.project_key,e.drawing_key))waiting.push(e);
-         else if(apply&&await accept(ctx,e,false))received++;
+         else if(apply){
+           const report=stage=>progress([e.project_name,e.drawing_name].filter(Boolean).join(' ／ ')+'　'+stage,received);
+           if(await accept(ctx,e,false,{progress:report,pause}))received++;
+         }
        }catch(err){ctx.validate();errors.push(e.project_name+' ／ '+e.drawing_name+'　'+err.message);}
      }
      if(rows.length<50)break;

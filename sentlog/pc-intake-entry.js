@@ -6,16 +6,25 @@ const R=window.SentlogPcIntakeRecords,round=window.SentlogPcIntakeRound,batch=wi
 const deviceKey='sentlogCloudDeviceV1',pcKey='sentlogPcWebDeviceV1';
 const insist=(ok,message)=>{if(!ok)throw Error(message);};
 let legacyOwner='',verifiedAt=0,retired=false,checking=null,flight=null,lastStart=0,lastResult=null,dialog,trigger,summary,toolsBox;
+let selectedRequests=0,liveProgress=null;
 window.sentlogPcIntakeLocalEdits=()=>{const owner=guard.read()?.user?.id;return !!owner&&!legacyOwner&&localStorage.getItem('sentlogPcIntakeMode:'+owner)==='1';};
 function status(message){if(summary)summary.textContent=message;}
 async function request(path,options={},validate=()=>{}){
  const session=await guard.ensure();validate();
  const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),30000);
  try{
-   const r=await fetch(origin+path,{...options,signal:ctl.signal,cache:'no-store',
-     headers:{apikey:key,Authorization:'Bearer '+session.access_token,...options.headers}});
-   // Consume with the deadline still active, including a stalled response body.
-   const value=await r.blob();validate();return new Response(value.size?value:null,{status:r.status,headers:r.headers});
+   let response,value;
+   try{
+     response=await fetch(origin+path,{...options,signal:ctl.signal,cache:'no-store',
+       headers:{apikey:key,Authorization:'Bearer '+session.access_token,...options.headers}});
+     value=await response.blob();
+   }catch(e){
+     validate();
+     if(ctl.signal.aborted)throw Error('通信が30秒以内に完了しませんでした。');
+     if(e instanceof TypeError)throw Error('クラウドに接続できませんでした。');
+     throw e;
+   }
+   validate();return new Response(value.size?value:null,{status:response.status,headers:response.headers});
  }finally{clearTimeout(timer);}
 }
 async function json(path,body,validate){
@@ -139,17 +148,28 @@ async function reviewList(ctx,box){
    box.append(label);choices.push({input,item});
  }
  button(box,'すべて選択',()=>{for(const c of choices)c.input.checked=true;});
- button(box,'選んだ案件・図面を追加',()=>exclusive(async()=>{
+ button(box,'選んだ案件・図面を追加',async()=>{
+   ctx.validate();
    const chosen=choices.filter(c=>c.input.checked);insist(chosen.length,'追加する案件・図面を選んでください。');
-   const errors=[];let count=0;
-   for(const {item} of chosen){
-     try{await batch.accept(ctx,item,true);count++;}
-     catch(e){ctx.validate();errors.push(item.project_name+' ／ '+item.drawing_name+'　'+e.message);}
-   }
-   await reviewList(ctx,box);
-   const message='会社PCに '+count+'件追加しました。'+(errors.length?'\n'+errors.join('\n'):'');
-   lastResult={owner:ctx.owner,message};status(message);
- }));
+   selectedRequests++;
+   const show=message=>{liveProgress={owner:ctx.owner,message};status(message);};
+   try{
+     show('選んだ図面 '+chosen.length+'件を受け付けました。'+(flight?'現在の保存が終わると追加を開始します。':''));
+     await exclusive(async()=>{
+       ctx.validate();const errors=[];let count=0;
+       for(const [index,{item}] of chosen.entries()){
+         const name=[item.project_name,item.drawing_name].filter(Boolean).join(' ／ ');
+         const report=stage=>show('選んだ図面 '+(index+1)+' ／ '+chosen.length+'　'+name+'　'+stage);
+         try{if(await batch.accept(ctx,item,true,{progress:report}))count++;}
+         catch(e){ctx.validate();errors.push(name+'　'+e.message);}
+       }
+       let message='会社PCに '+count+'件追加しました。'+(errors.length?'\n'+errors.join('\n'):'');
+       status(message);
+       try{await reviewList(ctx,box);}catch(e){ctx.validate();message+='\n追加候補一覧の更新　'+e.message;}
+       lastResult={owner:ctx.owner,message};status(message);
+     });
+   }finally{selectedRequests--;if(!selectedRequests)liveProgress=null;}
+ });
 }
 async function render(){
  toolsBox.replaceChildren();
@@ -158,7 +178,7 @@ async function render(){
  const mode=await route();
  if(mode.kind==='legacy'){await legacy(mode.owner,mode.verified);return;}
  if(mode.kind!=='intake'){status('受取先の会社PC登録を確認してください。');return;}
- const ctx=await current(mode.receiver);status(lastResult?.owner===ctx.owner?lastResult.message:(ctx.pc?'会社PCで現場端末から受信します。':'現場端末から会社PCへ送信します。'));
+ const ctx=await current(mode.receiver);status(liveProgress?.owner===ctx.owner?liveProgress.message:lastResult?.owner===ctx.owner?lastResult.message:(ctx.pc?'会社PCで現場端末から受信します。':'現場端末から会社PCへ送信します。'));
  const select=document.createElement('select'),review=document.createElement('section');
  if(!ctx.pc){
    button(toolsBox,'この端末の全案件を会社PCへ送信',()=>exclusive(()=>runBatch(ctx)));
@@ -220,13 +240,14 @@ async function legacy(owner,verified){
  trigger.remove();dialog?.close();dialog?.remove();
 }
 async function exclusive(work){
- if(flight){await flight;}
- if(flight)throw Error('同期処理中です。');
+ // A previous transfer may fail independently. Each queued command revalidates its own context.
+ while(flight)await flight.catch(()=>{});
  const task=Promise.resolve().then(work);flight=task;
  try{return await task;}finally{if(flight===task)flight=null;}
 }
 async function start(manual=false){
- if(legacyOwner||flight||!manual&&Date.now()-lastStart<30000)return;
+ if(legacyOwner||!manual&&Date.now()-lastStart<30000)return;
+ if(flight){if(manual)await flight;return;}
  lastStart=Date.now();
  await exclusive(async()=>{
    const mode=await route();
@@ -238,7 +259,15 @@ async function start(manual=false){
    let message=(ctx.pc?'会社PCへ反映':'会社PCに向けて送信')+'　記録 '+result.records+'件、写真 '+result.photos+'件。'+
      (!result.sheets?'':!ctx.pc&&!result.matched?'　この端末には対象の元PDFがありません。':!ctx.pc?'　PCの受取確認待ち　記録 '+result.wait.records+'件、写真 '+result.wait.photos+'件。'+(result.unsentPhotos?'　次回送信する写真 '+result.unsentPhotos+'件。':''):'')+(result.issues.length?'\n確認待ち '+result.issues.length+'件\n'+result.issues.slice(0,4).join('\n'):'');
    if(ctx.pc){
-     const intake=await batch.inbox(ctx,true);
+     const progress=(name,count)=>{
+       if(selectedRequests)return;
+       const message='会社PCで受信中　'+name+'（この回で '+count+'件反映）';
+       liveProgress={owner:ctx.owner,message};status(message);
+     };
+     let intake;
+     try{intake=await batch.inbox(ctx,true,{progress,pause:()=>selectedRequests>0});}
+     finally{if(!selectedRequests)liveProgress=null;}
+     if(intake.paused)return;
      message+='　一括送信分 '+intake.received+'件反映、追加の確認待ち '+intake.waiting.length+'件。';
      if(intake.errors.length)message+='\n'+intake.errors.slice(0,5).join('\n');
    }else if(batch.savedJob(ctx)){message=await runBatch(ctx,true)||message;}
