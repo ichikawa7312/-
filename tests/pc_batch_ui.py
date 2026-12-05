@@ -1,0 +1,192 @@
+"""Two upload-only field browsers and a designated PC with native IndexedDB and OPFS."""
+import argparse
+import functools
+import json
+import threading
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+from playwright.sync_api import sync_playwright
+
+OWNER = '10000000-0000-4000-8000-000000000001'
+PC = '10000000-0000-4000-8000-000000000002'
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class Relay:
+    def __init__(self, site):
+        self.site = site
+        self.parts = {}
+        self.events = []
+        self.offers = []
+        self.fail = False
+
+    def route(self, route, device, office):
+        req = route.request
+        if req.url.startswith(self.site) or req.url.startswith(('data:', 'blob:')):
+            return route.continue_()
+        if '.supabase.co/' not in req.url:
+            return route.abort()
+        path = urlparse(req.url).path
+        headers = {'access-control-allow-origin': '*', 'access-control-allow-headers': '*',
+                   'access-control-allow-methods': 'GET, POST, OPTIONS'}
+        def send(value):
+            route.fulfill(headers=headers, content_type='application/json', body=json.dumps(value))
+        if req.method == 'OPTIONS':
+            return send(None)
+        if path.endswith('sentlog_pc_intake_receiver_v1'):
+            return send(dict(receiver=PC, active=True))
+        if path.endswith('sentlog_devices'):
+            return send([dict(id=device, owner_id=OWNER, active=True)])
+        if path.endswith('sentlog_pc_intake_v1'):
+            assert req.post_data_json['p_action'] in ('catalog', 'pending', 'pendingPhotos')
+            return send([])
+        if '/storage/v1/object/' in path:
+            key = path.replace('/authenticated/', '/')
+            if req.method == 'POST':
+                assert not office
+                if self.fail:
+                    return route.abort('internetdisconnected')
+                data = req.post_data_buffer
+                if key in self.parts:
+                    assert self.parts[key] == data
+                    return route.fulfill(status=409, headers=headers, content_type='application/json', body='{"error":"Duplicate"}')
+                self.parts[key] = data
+                return send({})
+            return route.fulfill(headers=headers, content_type='application/octet-stream', body=self.parts[key])
+        assert path.endswith('sentlog_pc_batch_v1'), path
+        body = req.post_data_json
+        cmd, doc = body['p_action'], body['p_data']
+        self.events.append((device, cmd))
+        if cmd in ('head', 'offer'):
+            assert not office and body['p_device_id'] == device
+            match = [e for e in self.offers if (e['sender'], e['project_key'], e['drawing_key']) ==
+                     (device, doc['projectKey'], doc['drawingId'])]
+            last = match[-1] if match else {}
+            if cmd == 'offer' and last.get('digest') != doc['digest']:
+                assert doc.get('parent') == last.get('seq')
+                last = dict(seq=len(self.offers)+1, sender=device, project_key=doc['projectKey'],
+                            drawing_key=doc['drawingId'], project_name=doc['projectName'], drawing_name=doc['drawingName'],
+                            digest=doc['digest'], bytes=doc['bytes'], prior_digest=last.get('digest'),
+                            prior_bytes=last.get('bytes'), received=False)
+                self.offers.append(last)
+            return send(dict(seq=last.get('seq'), digest=last.get('digest'), received=last.get('received', False)))
+        assert office and doc['receiverKey'] == 'a'*64
+        if cmd == 'list':
+            return send([e for e in self.offers if not e['received'] and e['seq'] > doc['after'] and
+                         all(v['received'] for v in self.offers if v['seq'] < e['seq'] and
+                             (v['sender'], v['project_key'], v['drawing_key']) == (e['sender'], e['project_key'], e['drawing_key']))][:50])
+        assert cmd == 'ack'
+        event = self.offers[doc['seq']-1]
+        assert event['digest'] == doc['digest']
+        event['received'] = True
+        return send(True)
+
+
+SEED = """async ({role})=>{
+ const s=SentlogRecords;
+ const meta=id=>({id,name:'東側',fileName:'east.png',sourceType:'image',pageCount:1,createdAt:1});
+ const projects=[{id:'known',name:'現場',drawings:[meta('east')],createdAt:1}];
+ if(role==='ipad')projects.push({id:'new',name:'追加案件',drawings:[meta('second')],createdAt:1},
+   {id:'empty',name:'空の案件',drawings:[],createdAt:1});
+ const records=[[WORKSPACE_KEY,JSON.stringify({projects})]];
+ const line=id=>({id,recordKind:'drawing-memo',kind:'memo',memoType:'line',page:1,points:[{x:2,y:3},{x:7,y:8}],memo:id,photos:[]});
+ for(const p of projects)for(const d of p.drawings){
+   const state={...freshDrawingState(p.name),sourceType:'image',fileName:'east.png',shapes:[line(role+'-'+d.id)]};
+   if(role==='ipad'&&d.id==='second')state.shapes[0].photos=[{id:'photo',name:'photo.jpg'}];
+   records.push([drawingStorageKey(d.id),JSON.stringify(state)]);
+   await s.writeFile('background:'+d.id,new Blob([new Uint8Array([1,2,3])],{type:'image/png'}));
+ }
+ s.batch(records);await s.settled();
+ if(role==='ipad'){
+   const shared=new Blob([new Uint8Array([1,3,5])],{type:'image/jpeg'});
+   await s.writeFile('photo:second:photo',shared);
+   await SentlogOriginalPhotos.stageOriginal('second','photo',new Blob(['full-original'],{type:'image/jpeg'}),{originalName:'写真.jpg'});
+ }
+ if(role==='office'){
+   const folder=await navigator.storage.getDirectory();
+   const db=await new Promise((res,rej)=>{const q=indexedDB.open('sentlog-pc-sync',1);
+     q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});
+   await new Promise((res,rej)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put(folder,'root');tx.oncomplete=res;tx.onerror=rej;});db.close();
+ }
+}"""
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--built-root', type=Path, default=Path('.'))
+    parser.add_argument('--executable-path')
+    args = parser.parse_args()
+    server = ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quiet, directory=str(args.built_root.resolve())))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    site = f'http://127.0.0.1:{server.server_port}'
+    relay = Relay(site)
+    try:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=args.executable_path, args=['--no-sandbox'])
+            pages = []
+            for number, role in enumerate(('office', 'ipad', 'iphone'), 1):
+                device = f'20000000-0000-4000-8000-{number:012}'
+                ctx = browser.new_context(user_agent={'office':'Windows Edge','ipad':'iPad','iphone':'iPhone'}[role],
+                                          service_workers='block')
+                ctx.route('**/*', (lambda dev, pc: lambda r: relay.route(r, dev, pc))(device, role == 'office'))
+                ctx.add_init_script(f"""localStorage.setItem('sentlogCloudSessionV1',JSON.stringify({{
+                  user:{{id:'{OWNER}'}},access_token:'fixture',expires_at:9999999999}}));
+                  localStorage.setItem('sentlogCloudDeviceV1','{device}');""")
+                if role == 'office':
+                    ctx.add_init_script(f"""localStorage.setItem('sentlogPcWebDeviceV1','{PC}');
+                      localStorage.setItem('sentlogPcIntakeReceiptKey:{OWNER}:{PC}','{'a'*64}');""")
+                p = ctx.new_page()
+                p.goto(site+'/sentlog/')
+                p.wait_for_selector('[data-sentlog-pc-intake-status]')
+                p.evaluate(SEED, dict(role=role))
+                pages.append(p)
+            office, ipad, iphone = pages
+            for field in (ipad, iphone):
+                field.locator('[data-sentlog-pc-intake-status]').click()
+                if field is ipad:
+                    relay.fail = True
+                    field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
+                    field.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('保留')")
+                    relay.fail = False
+                    field.reload()
+                    field.wait_for_selector('[data-sentlog-pc-intake-status]')
+                    field.locator('[data-sentlog-pc-intake-status]').click()
+                field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
+                field.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('送信が完了')")
+                before = len(relay.offers)
+                field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
+                field.wait_for_function("!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='この端末の全案件を会社PCへ送信').disabled")
+                assert len(relay.offers) == before
+                field.context.close()
+            assert len(relay.offers) == 4
+            office.locator('[data-sentlog-pc-intake-status]').click()
+            office.get_by_text('現場記録を受信', exact=True).click()
+            office.wait_for_function("JSON.parse(SentlogRecords.getItem(drawingStorageKey('east'))).shapes.length===3")
+            assert office.evaluate("SentlogPcIntakeRecords.workspace().projects.length") == 1
+            assert office.locator('dialog input[type=checkbox]').count() == 2
+            office.get_by_text('すべて選択', exact=True).click()
+            office.get_by_text('選んだ案件・図面を追加', exact=True).click()
+            office.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('2件追加')")
+            assert all(e['received'] for e in relay.offers)
+            office.reload()
+            office.wait_for_selector('[data-sentlog-pc-intake-status]')
+            actual = office.evaluate("""async()=>{
+              await sentlogAppReady;await SentlogRecords.ensureDrawingLoaded('second');
+              return [SentlogPcIntakeRecords.workspace().projects.length,
+                JSON.parse(SentlogRecords.getItem(drawingStorageKey('second'))).shapes[0].id,
+                (await getDBFile('photo:second:photo')).size,await (await SentlogOriginalPhotos.getOriginal('second','photo')).text()];
+            }""")
+            assert actual == [3,'ipad-second',3,'full-original'], actual
+            print('PASS offline retry, two send-only clients, merged known sheet, explicit PC review, empty project, original and shared photo, durable reopen')
+            browser.close()
+    finally:
+        server.shutdown()
+
+
+if __name__ == '__main__':
+    main()

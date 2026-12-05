@@ -1,15 +1,16 @@
     async applyCompanyIntake({scope:inputScope,localProjectId,drawingId,writes,expectedRecords,validate}={}){
       assertReady();
       const scope=checkedScope(inputScope),key=DRAW+drawingId,updates=new Map(writes),expected=new Map(expectedRecords);
-      if(typeof validate!=='function'||!drawingId||updates.size!==2||expected.size!==2||
-         [WS,key].some(k=>!updates.has(k)||!expected.has(k)||typeof updates.get(k)!=='string'))
+      const keys=drawingId===null?[WS]:[WS,key];
+      if(typeof validate!=='function'||(drawingId!==null&&!drawingId)||updates.size!==keys.length||expected.size!==keys.length||
+         keys.some(k=>!updates.has(k)||!expected.has(k)||typeof updates.get(k)!=='string'))
         throw journalError('INTAKE_SCOPE','案件と図面の保存先が一致しません');
       const stable=()=>validate()===true&&!pending.size&&!inFlight&&!exclusive&&!operation&&
         [...expected].every(([k,v])=>!coldRecordKeys.has(k)&&(memory.get(k)??null)===v);
       if(!stable())return {applied:false,deferred:true};
       const tx=transaction('readwrite'),done=complete(tx),store=tx.objectStore(STORE);
       let edited=[],nextRevision=revision,applied=false;
-      collectProjectRecords(tx,localProjectId,[WS,key],data=>{
+      collectProjectRecords(tx,localProjectId,keys,data=>{
         const bound=data.controls.find(r=>r.kind==='binding');
         if((bound&&!sameScope(bound.scope,scope))||data.controls.some(r=>r.kind==='claim')||
           Number(data.meta?.revision)!==revision||!stable()||[...expected].some(([k,v])=>(data.raw.get(k)??null)!==v))return;
@@ -17,7 +18,9 @@
         const target=after.projects.filter(p=>p.id===localProjectId),old=before.projects.find(p=>p.id===localProjectId);
         const inDrawing=p=>(p.drawings||[]).filter(d=>d.id===drawingId);
         const unchangedProjects=ws=>ws.projects.filter(p=>p.id!==localProjectId);
-        if(target.length!==1||inDrawing(target[0]).length!==1||after.projects.filter(p=>inDrawing(p).length).length!==1||
+        const validTarget=target.length===1&&(drawingId===null?(!old&&!target[0].drawings.length):
+          (inDrawing(target[0]).length===1&&after.projects.filter(p=>inDrawing(p).length).length===1));
+        if(!validTarget||
            JSON.stringify(unchangedProjects(before))!==JSON.stringify(unchangedProjects(after))||
            JSON.stringify((old?.drawings||[]).filter(d=>d.id!==drawingId))!==JSON.stringify(target[0].drawings.filter(d=>d.id!==drawingId)))
           throw journalError('INTAKE_SCOPE','ほかの案件または図面の変更を含むため保存を止めました');
