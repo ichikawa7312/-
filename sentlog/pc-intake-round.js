@@ -18,7 +18,11 @@
  async function ownerCheck(ctx,t){
    await R.binding(t,ctx.owner,ctx.editorDevice);ctx.validate();
  }
- const fileProof=new Map();
+ const fileProof=new Map(),photoCursor=new Map();
+ function rotated(items,after,key=x=>x){
+   const pos=after?items.findIndex(v=>key(v)===after):-1;
+   return pos<0?items:[...items.slice(pos+1),...items.slice(0,pos+1)];
+ }
  async function verifiedPdf(ctx,t){
    const key='background:'+t.drawingId;
    const store=root.SentlogRecords,serial=async()=>(await store.readFileStates([key]))[0].sequence;
@@ -90,7 +94,8 @@
    return queued;
  }
  async function sendPhotos(ctx,t,state,issue){
-   const ids=[...new Set((state.shapes||[]).flatMap(r=>(r.photos||[]).map(p=>p.id)))];
+   const cursor=JSON.stringify([ctx.owner,ctx.editorDevice,t.projectId,t.drawingId]);
+   const ids=rotated([...new Set((state.shapes||[]).flatMap(r=>(r.photos||[]).map(p=>p.id)))],photoCursor.get(cursor));
    let sent=0;
    for(let start=0;start<ids.length;start+=100){
      const batch=ids.slice(start,start+100),heads=await ctx.rpc('photoHeads',{...base(t),keys:batch});
@@ -98,6 +103,7 @@
        try{
          const key='photo:'+t.drawingId+':'+id,store=root.SentlogRecords;
          if(heads[id]&&!heads[id].received)ctx.wait.photos++;
+         if(!heads[id]&&!ctx.photoBudget){ctx.unsentPhotos++;continue;}
          const serial=(await store.readFileStates([key]))[0].sequence;
          const proof=JSON.stringify([ctx.owner,t.projectId,key,heads[id]?.sha256]);
          if(heads[id]&&fileProof.get(proof)===serial&&store.writerState(key).exclusive)continue;
@@ -113,6 +119,7 @@
          }
          const info={kind:'photo',sha256,size:blob.size,mime:blob.type.toLowerCase(),id};
          insist(photoTypes.includes(info.mime),'写真の形式を確認できません。');
+         ctx.photoBudget--;photoCursor.set(cursor,id);photoCursor.set(ctx.sheetCursor,identity(t));
          await F.relay(ctx,t,info,blob);await ctx.rpc('registerPhoto',{...base(t),photoId:id,sha256,size:info.size,mime:info.mime});sent++;ctx.wait.photos++;
        }catch(e){ctx.validate();issue(label(t)+' ／ 写真 '+id+'　'+e.message);}
      }
@@ -140,9 +147,10 @@
  async function collect(ctx,sheets,photos,issue){
    insist(ctx.pc,'指定した会社PCで受信してください。');
    const index=new Map(sheets.map(t=>[identity(t),t]));
-   let after=0,received=0;
+   const cursor=JSON.stringify([ctx.owner,ctx.editorDevice,'incoming-photos']);
+   let after=photos?(photoCursor.get(cursor)||0):0,received=0;
    for(;;){
-     const page=await ctx.rpc(photos?'pendingPhotos':'pending',{after});if(!page.length)break;
+     const page=await ctx.rpc(photos?'pendingPhotos':'pending',{after});if(!page.length){if(photos)photoCursor.delete(cursor);break;}
      for(const event of page){
        insist(Number.isSafeInteger(event.seq)&&event.seq>after,'受信順序を確認できません。');
        after=event.seq;
@@ -153,6 +161,7 @@
          received++;
        }catch(e){ctx.validate();issue((t?label(t):'図面')+'　'+e.message);}
      }
+     if(photos){photoCursor.set(cursor,page.length===8?after:0);break;}
      if(page.length<8)break;
    }
    return received;
@@ -160,13 +169,13 @@
  async function run(ctx,notify){
    const sheets=await catalog(ctx),issues=new Set(),issue=x=>{issues.add(x);notify?.(x);};
    let records=0,photos=0,matched=0;
-   ctx.wait={records:0,photos:0};
+   ctx.wait={records:0,photos:0};ctx.photoBudget=6;ctx.unsentPhotos=0;ctx.sheetCursor=JSON.stringify([ctx.owner,ctx.editorDevice,'outgoing-photos']);
    if(ctx.pc){
      records=await collect(ctx,sheets,false,issue);photos=await collect(ctx,sheets,true,issue);
    }else{
      // Finish the drawing record pass for all onboarded sheets before sending any photograph.
      for(const files of [false,true]){
-       for(const t of sheets){
+       for(const t of files?rotated(sheets,photoCursor.get(ctx.sheetCursor),identity):sheets){
          const p=R.workspace().projects.find(p=>p.id===t.projectKey);
          if(!p?.drawings.some(d=>d.id===t.drawingId&&!d.deletedAt))continue;
          try{
@@ -177,7 +186,7 @@
        }
      }
    }
-   return {records,photos,issues:[...issues],sheets:sheets.length,matched,wait:ctx.wait};
+   return {records,photos,issues:[...issues],sheets:sheets.length,matched,wait:ctx.wait,unsentPhotos:ctx.unsentPhotos};
  }
  const api={catalog,openSheet,publish,prepare,run,collect,sendRecords,sendPhotos};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogPcIntakeRound=api;

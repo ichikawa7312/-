@@ -62,3 +62,12 @@ replace(root/'sync-view.js','const applied=await window.SentlogRecords.deltaJour
         const applied=await apply.call(journal,{...mergeOptions.deltaProjection,writes,validate});''')
 for resource, previous in [('record-store.js','20261203-iphone-live-sync'),('sync-view.js','20261128-iphone-cutoff-memory-219')]:
     replace(root/'index.html',resource+'?v='+previous,resource+'?v='+tag,2)
+
+replace(root/'collaboration-editor.js',"if(navigator.onLine&&localFirst)","if(navigator.onLine&&localFirst&&!root.sentlogPcIntakeLocalEdits?.())")
+replace(root/'collaboration-editor.js','if(!localOnly&&navigator.onLine){', '''if(!localOnly&&navigator.onLine&&root.sentlogPcIntakeLocalEdits?.()&&d.kind==='comment-edit'){
+        await root.SentlogRecords.flush();root.SentlogRecords.assertSafe();
+      }else if(!localOnly&&navigator.onLine){''')
+replace(root/'collaboration-editor.js',"const checked=await root.sentlogCollabRefresh?.(c.projectId);if(checked?.fresh!==true)throw Error('最新の候補をまだ確認できていません。');", '''const local=root.sentlogPcIntakeLocalEdits?.();
+      if(local){await root.SentlogRecords.flush();root.SentlogRecords.assertSafe();}
+      else if((await root.sentlogCollabRefresh?.(c.projectId))?.fresh!==true)throw Error('最新の候補をまだ確認できていません。');''')
+replace(root/'index.html','collaboration-editor.js?v=20261128-local-damage-decisions-221','collaboration-editor.js?v='+tag,2)

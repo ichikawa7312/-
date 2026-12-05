@@ -7,6 +7,7 @@ const deviceKey='sentlogCloudDeviceV1',pcKey='sentlogPcWebDeviceV1';
 const insist=(ok,message)=>{if(!ok)throw Error(message);};
 let legacyOwner='',verifiedAt=0,retired=false,checking=null,flight=null,lastStart=0,lastResult=null,dialog,summary,toolsBox;
 const get=id=>document.getElementById(id);
+window.sentlogPcIntakeLocalEdits=()=>{const owner=guard.read()?.user?.id;return !!owner&&!legacyOwner&&localStorage.getItem('sentlogPcIntakeMode:'+owner)==='1';};
 function status(message){if(summary)summary.textContent=message;}
 async function request(path,options={},validate=()=>{}){
  const session=await guard.ensure();validate();
@@ -84,6 +85,8 @@ async function route(){
  const owner=guard.read()?.user?.id;if(!owner)return {kind:'login'};
  if(!navigator.onLine)return {kind:'offline'};
  const check=await inspect();insist(owner===guard.read()?.user?.id,'利用者が変わりました。');
+ if(check.receiver&&check.active)localStorage.setItem('sentlogPcIntakeMode:'+owner,'1');
+ else localStorage.removeItem('sentlogPcIntakeMode:'+owner);
  if(check.receiver)return check.active?{kind:'intake',receiver:check.receiver}:{kind:'disabled'};
  return {kind:'legacy',owner};
 }
@@ -170,7 +173,7 @@ async function start(manual=false){
    const ctx=await current(mode.receiver);
    const result=await round.run(ctx,msg=>status(msg));
    const message=(ctx.pc?'会社PCへ反映':'会社PCに向けて送信')+'　記録 '+result.records+'件、写真 '+result.photos+'件。'+
-     (!result.sheets?'　会社PCで配布する元PDFを選んでください。':!ctx.pc&&!result.matched?'　この端末には対象の元PDFがありません。':!ctx.pc?'　PCの受取確認待ち　記録 '+result.wait.records+'件、写真 '+result.wait.photos+'件。':'')+(result.issues.length?'\n確認待ち '+result.issues.length+'件\n'+result.issues.slice(0,4).join('\n'):'');
+     (!result.sheets?'　会社PCで配布する元PDFを選んでください。':!ctx.pc&&!result.matched?'　この端末には対象の元PDFがありません。':!ctx.pc?'　PCの受取確認待ち　記録 '+result.wait.records+'件、写真 '+result.wait.photos+'件。'+(result.unsentPhotos?'　次回送信する写真 '+result.unsentPhotos+'件。':''):'')+(result.issues.length?'\n確認待ち '+result.issues.length+'件\n'+result.issues.slice(0,4).join('\n'):'');
    lastResult={owner:ctx.owner,message};status(message);
  });
 }
