@@ -26,6 +26,7 @@ class Relay:
         self.events = []
         self.offers = []
         self.fail = False
+        self.refreshed = set()
 
     def route(self, route, device, office):
         req = route.request
@@ -40,6 +41,10 @@ class Relay:
             route.fulfill(headers=headers, content_type='application/json', body=json.dumps(value))
         if req.method == 'OPTIONS':
             return send(None)
+        if path.endswith('/auth/v1/token'):
+            assert req.post_data_json['refresh_token'] == 'fixture-refresh'
+            self.refreshed.add(device)
+            return send(dict(access_token='fresh-token', refresh_token='fresh-refresh',expires_in=3600,user=dict(id=OWNER)))
         if path.endswith('sentlog_pc_intake_receiver_v1'):
             return send(dict(receiver=PC, active=True))
         if path.endswith('sentlog_devices'):
@@ -141,8 +146,9 @@ def main():
                 ctx = browser.new_context(user_agent={'office':'Windows Edge','ipad':'iPad','iphone':'iPhone'}[role],
                                           service_workers='block')
                 ctx.route('**/*', (lambda dev, pc: lambda r: relay.route(r, dev, pc))(device, role == 'office'))
-                ctx.add_init_script(f"""localStorage.setItem('sentlogCloudSessionV1',JSON.stringify({{
-                  user:{{id:'{OWNER}'}},access_token:'fixture',expires_at:9999999999}}));
+                ctx.add_init_script(f"""Date.now=((now)=>()=>now()+(window.fixtureClockOffset||0))(Date.now.bind(Date));
+                  localStorage.setItem('sentlogCloudSessionV1',JSON.stringify({{
+                  user:{{id:'{OWNER}'}},access_token:'fixture',refresh_token:'fixture-refresh',expires_at:Date.now()/1000+3600}}));
                   localStorage.setItem('sentlogCloudDeviceV1','{device}');""")
                 if role == 'office':
                     ctx.add_init_script(f"""localStorage.setItem('sentlogPcWebDeviceV1','{PC}');
@@ -165,9 +171,12 @@ def main():
             for field in (ipad, iphone):
                 field.locator('[data-sentlog-pc-intake-status]').click()
                 if field is ipad:
+                    # Expire the open panel's credential without changing account, receiver, or clock timers.
+                    field.evaluate("window.fixtureClockOffset=3550000")
                     relay.fail = True
                     field.get_by_text('この端末の全案件を会社PCへ送信', exact=True).click()
                     field.wait_for_function("document.querySelector('dialog[open] [role=status]').textContent.includes('保留')")
+                    assert relay.refreshed, 'The active upload must survive a verified token refresh'
                     relay.fail = False
                     field.reload()
                     field.wait_for_selector('[data-sentlog-pc-intake-status]')

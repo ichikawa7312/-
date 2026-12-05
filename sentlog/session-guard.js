@@ -8,28 +8,32 @@
   const locks=options.locks===undefined?root.navigator?.locks:options.locks;
   const now=options.now||Date.now;
   const key=options.key, marker=key+':reauth-required';
-  let flight=null,retryAt=0,failures=0,lastRaw,lastRequired,authGeneration=0;
+  let flight=null,retryAt=0,failures=0,lastRaw,lastRequired,authGeneration=0,loginGeneration=0;
   const subscribers=new Set();
   function read(){try{return JSON.parse(store.getItem(key)||'null')}catch{return null}}
   function required(){return store.getItem(marker)==='1'}
   const identity=s=>JSON.stringify([s?.user?.id||null,s?.access_token||null,s?.refresh_token||null]);
   let observed=identity(read()),previousOwner=read()?.user?.id||null;
   lastRaw=store.getItem(key);lastRequired=required();
-  function notify(forceChange=false){
+  function notify(forceChange=false,verifiedRefresh=false){
    lastRaw=store.getItem(key);const next=read(),needsLogin=required(),nextIdentity=identity(next);
    const changed=forceChange||observed!==nextIdentity||lastRequired!==needsLogin;
    const event=!next?.access_token?'SIGNED_OUT':!previousOwner||previousOwner!==next.user?.id?'SIGNED_IN':'TOKEN_REFRESHED';
    observed=nextIdentity;previousOwner=next?.user?.id||null;lastRequired=needsLogin;
-   if(changed)authGeneration++;
+   if(changed){
+    authGeneration++;
+    if(!verifiedRefresh)loginGeneration++;
+   }
    // Display failures cannot undo a persisted login or hide it from fences.
    try{options.onChange?.(next,needsLogin);}catch{}
    if(changed)for(const listener of [...subscribers])try{listener(event,next,{generation:authGeneration,reauthRequired:needsLogin});}catch{}
   }
   function adopt(){if(store.getItem(key)!==lastRaw||required()!==lastRequired)notify();return read()}
-  function set(value){
+  function save(value,verifiedRefresh){
    if(value)store.setItem(key,JSON.stringify(value));else store.removeItem(key);
-   store.removeItem(marker);retryAt=0;failures=0;notify();return value;
+   store.removeItem(marker);retryAt=0;failures=0;notify(false,verifiedRefresh);return value;
   }
+  function set(value){return save(value,false);}
   const fresh=s=>!!s?.access_token&&Number(s.expires_at)>now()/1000+60;
   const same=(a,b)=>a?.refresh_token===b?.refresh_token&&a?.access_token===b?.access_token&&a?.user?.id===b?.user?.id;
   function changed(current,previous){
@@ -77,7 +81,8 @@
    if(!data.access_token||!data.refresh_token||data.user?.id!==previous.user?.id)throw retry('ログイン更新の応答を確認できません。記録を保持して再確認します。');
    const seconds=Number(data.expires_in);
    if(!Number.isFinite(seconds)||seconds<=0)throw retry();
-   return set({...data,expires_at:Math.floor(now()/1000)+seconds});
+   // This exact refresh request still owns the current session and returned the same user.
+   return save({...data,expires_at:Math.floor(now()/1000)+seconds},true);
   }
   async function ensure(){
    const current=adopt();if(fresh(current))return current;
@@ -99,7 +104,7 @@
   }
   // Reading the generation also adopts a same-tab storage change. The counter
   // distinguishes logout -> login even when the same account/token returns.
-  return {read,set,ensure,required,subscribe,generation(){adopt();return authGeneration;},message:MESSAGE};
+  return {read,set,ensure,required,subscribe,loginGeneration(){adopt();return loginGeneration;},generation(){adopt();return authGeneration;},message:MESSAGE};
  }
  root.SentlogSessionGuard={create,message:MESSAGE};
 })(typeof window==='undefined'?globalThis:window);

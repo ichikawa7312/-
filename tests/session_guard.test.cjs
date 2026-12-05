@@ -18,6 +18,16 @@ const reply=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>dat
 async function test(name,fn){await fn();passed++;console.log('PASS '+name);}
 (async()=>{
  await test('concurrent refresh is single-flight',async()=>{let calls=0;const s=setup(async()=>{calls++;await new Promise(r=>setTimeout(r,5));return reply(200,renewed)});await Promise.all(Array.from({length:20},()=>s.guard.ensure()));assert.equal(calls,1);assert.equal(s.guard.read().access_token,'new');});
+ await test('verified refresh keeps intake work valid, while replacing a login invalidates it',async()=>{
+  const s=setup(async()=>reply(200,renewed)),g=s.guard;
+  assert.equal(g.loginGeneration(),0);await g.ensure();
+  assert.equal(g.generation(),1);assert.equal(g.loginGeneration(),0);
+  g.set(null);g.set({...old,expires_at:100000});assert.equal(g.loginGeneration(),2);
+  s.storage.setItem('session',JSON.stringify({...renewed,expires_at:100000}));
+  assert.equal(g.loginGeneration(),3);
+  for(const listener of s.listeners)listener({key:'session',oldValue:'prior',newValue:null});
+  assert.equal(g.loginGeneration(),4);
+ });
  await test('invalid refresh pauses and preserves records/files/device',async()=>{let calls=0;const s=setup(async()=>{calls++;return reply(400,{code:'refresh_token_already_used'})});await assert.rejects(s.guard.ensure(),{code:'REAUTH_REQUIRED'});await assert.rejects(s.guard.ensure());assert.equal(calls,1);for(const k of ['records','photo','device'])assert.equal(s.data.get(k),'KEEP');assert.equal(s.guard.required(),true);assert.equal(s.guard.read(),null);});
  await test('network error retains session and applies backoff',async()=>{let calls=0;const s=setup(async()=>{calls++;throw Error('offline')});await assert.rejects(s.guard.ensure(),{code:'AUTH_RETRY_LATER'});await assert.rejects(s.guard.ensure());assert.equal(calls,1);assert.equal(s.guard.read().refresh_token,'old-r');s.tick(5001);await assert.rejects(s.guard.ensure());assert.equal(calls,2);assert.equal(s.guard.required(),false);});
  await test('5xx and 429 do not discard login',async()=>{for(const status of [429,500,503]){const s=setup(async()=>reply(status,{message:'temporary'}));await assert.rejects(s.guard.ensure());assert.equal(s.guard.read().access_token,'old');assert.equal(s.guard.required(),false);}});
