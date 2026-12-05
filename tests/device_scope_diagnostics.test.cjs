@@ -67,13 +67,15 @@ async function fixture(options={}){
   const deviceRows=options.devices||[{id:OLD,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-27T00:00:00Z'},
     {id:CURRENT,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-29T00:00:00Z'},
     {id:ANOTHER,owner_id:OWNER,active:true,device_type:'iphone',last_seen_at:'2026-11-20T00:00:00Z'}];
+  if(options.stall==='database')f.databases=()=>new Promise(()=>{});
   const context={
     indexedDB:f,Blob,Date,Set,Map,Promise,Error,JSON,Number,String,Array,
-    setTimeout,clearTimeout,encodeURIComponent,
+    setTimeout:(fn,ms)=>setTimeout(fn,options.stall&&ms===20000?40:ms),clearTimeout,encodeURIComponent,AbortController,
     document:{getElementById:element},
     localStorage:{getItem:key=>storage.get(key)||null,setItem(){writes++;throw Error('No storage mutations allowed')},
       removeItem(){writes++;throw Error('No storage mutations allowed')}},
-    fetch:async(url,{method})=>{
+    fetch:async(url,{method,signal})=>{
+      if(options.stall==='cloud')return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));
       allRequests++;
       if(method!=='GET'){postRequests++;throw Error('Unexpected mutation');}
       const path=new URL(url).pathname;
@@ -112,6 +114,11 @@ const scenarios=[
     if(options.absent)assert.equal((await f.db.databases()).length,0,'readonly diagnostics must not create a database');
     console.log('PASS',label);
   }
+  for(const [stage,match] of [['database',/端末の保存領域を確認…応答待ち/],['cloud',/端末内の照合対象は1案件[\s\S]+クラウド側は未照合/]]){
+    const f=await fixture({stall:stage});assert.match(await f.click(),match);assert.equal(f.element('inspect').disabled,false);
+    assert.equal(f.stats().writes,0);assert.equal(f.stats().postRequests,0);
+  }
+  console.log('PASS stalled local and network reads return a stage-specific result and enable retry');
   // Validate the actual multi-device response the user will see: project names,
   // masked registration ID, source type, registration state and no data write.
   const detailed=await fixture({bindings:[

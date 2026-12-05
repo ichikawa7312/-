@@ -271,7 +271,7 @@ await test('actual runtime uses fresh selected binding state, rejects foreign id
     const db=await f.records.openFilesDatabase();try{await new Promise((resolve,reject)=>{const tx=db.transaction(CONTROL,'readwrite'),s=tx.objectStore(CONTROL);
       s.get('binding:'+localProjectId).onsuccess=event=>{const binding=event.target.result;binding.scope.ownerId='other-owner';binding.cutoff.scope.ownerId='other-owner';s.put(binding,'binding:'+localProjectId);};
       tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});}finally{db.close();}
-    await assert.rejects(()=>r.runtime.inspect(r.cp),error=>error.code==='DELTA_APP_BINDING');
+    await assert.rejects(()=>r.runtime.inspect(r.cp),error=>error.code==='DELTA_APP_BINDING'&&error.message.includes('ログイン先が異なります'));
   }finally{journal.listBindings=originalList;journal.bindingFor=originalFull;journal.readBindingState=originalRead;IDBObjectStore.prototype.getAll=originalGetAll;r.runtime.close();}
 });
 await test('actual runtime replays a binding activated in another tab without losing cutoff hydration',async()=>{

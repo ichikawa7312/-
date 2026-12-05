@@ -5,6 +5,13 @@ const MERGE_CHECKPOINT_PREFIX='sentlogSyncMergeCheckpointV1:';
 let mergeNotice='';
 let mergeReview=null;
 
+// Called only between complete project or photo operations. The worker's
+// existing COLLAB_PAUSED path retains its pending jobs for a later round.
+function yieldToManualMerge(){
+  if(mergeBusy)throw Object.assign(Error('選択した案件の記録を統合するため、次の同期を待機します。'),{code:'COLLAB_PAUSED'});
+}
+window.sentlogYieldToManualMerge=yieldToManualMerge;
+
 function normalizeMergeSnapshot(payload){
   return window.SentlogDrawingGroups?.normalizeSnapshotPayload?.(payload)||JSON.parse(JSON.stringify(payload));
 }
@@ -108,11 +115,15 @@ async function tryMergeProject(cp,snap,{manual=false,review=null}={}){
 }
 async function mergeSelectedProject(project,review=null){
   if(mergeBusy)return;
-  mergeBusy=true;mergeNotice='現在の保存と同期が終わるのを待っています。';refreshMergePanel();
+  mergeBusy=true;mergeNotice='処理中の記録・ファイルが終わると、自動でこの案件の統合を始めます。';refreshMergePanel();
   const owner=session?.user?.id,store=window.SentlogRecords;
   let done=false;
   try{
-    await window.sentlogCloudIdle();
+    await window.sentlogCloudIdle({onMergeWait:()=>{
+      if(!owner||session?.user?.id!==owner)throw Error('ログインが変更されました。現在のログインで再確認してください。');
+      if(typeof document!=='undefined'&&document.getElementById('sentlogCloudModal')?.style.display==='none')
+        throw Error('同期画面を閉じたため、統合の待機を取り消しました。');
+    }});
     await ensureSession();await archive.refresh();
     const cps=await rest('/rest/v1/sentlog_projects?client_key=eq.'+enc(project.client_key)+'&select=id,name,status,client_key');
     const cp=cps?.[0];
@@ -136,7 +147,7 @@ async function mergeSelectedProject(project,review=null){
     syncConflicts.delete(cp.client_key);done=true;
     mergeNotice='統合前の記録を端末内に控えとして保存し、両方の記録をまとめました。送受信の結果は上の同期状況で確認できます。';
   }catch(e){mergeNotice=e?.message||String(e);}
-  finally{mergeBusy=false;refreshMergePanel();}
+  finally{mergeBusy=false;refreshMergePanel();if(typeof collaborationWake==='function')collaborationWake();}
   if(done)await syncNow();
 }
 function refreshMergePanel(){

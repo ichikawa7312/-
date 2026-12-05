@@ -61,6 +61,16 @@ change('const iphoneAuditRemainder=new Set();','const iphoneAuditRemainder=new S
 change("      let stage='図面・写真の受信';context.report(stage,id);","      readingProjectFiles.add(id);\n      let stage='図面・写真の受信';context.report(stage,id);")
 change('\n    }finally{window.SentlogRecords?.evictProject?.(id);}', '\n    }finally{if(!readingProjectFiles.has(id))window.SentlogRecords?.evictProject?.(id);}')
 change('\n      }finally{window.SentlogRecords?.evictProject?.(id);}', '\n      }finally{readingProjectFiles.delete(id);window.SentlogRecords?.evictProject?.(id);}')
+# Background jobs retain their position on COLLAB_PAUSED. Yield only
+# between completed units, including when several projects share one audit.
+change('  for(const id of roundCandidates){\n', '  for(const id of roundCandidates){\n    yieldToManualMerge();\n')
+change('  for(const cp of activePhotoProjects){\n', '  for(const cp of activePhotoProjects){\n    yieldToManualMerge();\n')
+change("      readingProjectFiles.add(id);","      yieldToManualMerge();\n      readingProjectFiles.add(id);")
+change("context.assertCurrent();const r=await uploadDrawing(cp,metadata.deviceId", "yieldToManualMerge();context.assertCurrent();const r=await uploadDrawing(cp,metadata.deviceId")
+change("context.assertCurrent();const r=await collaborationUploadPhoto(cp,metadata.deviceId", "yieldToManualMerge();context.assertCurrent();const r=await collaborationUploadPhoto(cp,metadata.deviceId")
+change("window.sentlogCloudIdle=async()=>", "window.sentlogCloudIdle=async({onMergeWait}={})=>")
+change('const deadline=Date.now()+30000;while(syncing||collaborationMetadataWorker.running||collaborationFileWorker.running){if(Date.now()>deadline)',
+       "const deadline=Date.now()+(onMergeWait?120000:30000);while(syncing||collaborationMetadataWorker.running||collaborationFileWorker.running){if(onMergeWait){onMergeWait();if(Date.now()>deadline)throw Error('処理中の記録・ファイルから応答がないため、統合を開始できませんでした。端末の記録を保持しています。');}if(Date.now()>deadline)")
 (root / 'cloud-sync.js').write_text(cloud)
 # Complete a multi-page photo run on one replica before idle eviction.
 app=root/'delta-sync-app-runtime.js'
@@ -71,7 +81,7 @@ app.write_text(source.replace('const synced=await c.assets.sync(currentState);',
 
 phone=root/'phone-runtime.js'
 assert phone.read_text().count('v2.29')==4
-phone.write_text(phone.read_text().replace('v2.29','v2.37'))
+phone.write_text(phone.read_text().replace('v2.29','v2.38'))
 # Each changed module has its own preflight marker as well as its versioned URL.
 index=(root/'index.html').read_text()
 updated={'cloud-sync','phone-runtime','delta-sync-drawing-review','delta-sync-migration-recovery'}
@@ -81,18 +91,18 @@ for name in ('cloud-sync','delta-sync-app-bridge','record-store','delta-sync-mig
     if len(found)!=2 or len(set(found))!=1:
         raise ValueError('Inconsistent resources: '+name)
     module=root/(name+'.js')
-    marker='v2.37' if name=='phone-runtime' else ('sentlog-235-' if name in updated else 'sentlog-233-')+name
+    marker='v2.38' if name=='phone-runtime' else ('sentlog-235-' if name in updated else 'sentlog-233-')+name
     if name=='delta-sync-app-bridge':marker='sentlog-ipad-record-replay'
-    if name=='cloud-sync':marker='sentlog-manual-merge-loaded'
+    if name in ('cloud-sync','delta-sync-asset-runtime','delta-sync-app-runtime'):marker='sentlog-manual-merge-yield-'+name
     if name!='phone-runtime':
         module.write_text('// '+marker+'\n'+module.read_text())
     index,n=re.subn(r"\['"+re.escape(found[0])+r"','[^']+'\]", "['"+found[0]+"','"+marker+"']",index)
     assert n==1
     version='20261203-drawing-candidates' if name in updated else '20261203-iphone-live-sync'
     if name=='delta-sync-app-bridge':version='20261205-ipad-replay'
-    if name in ('cloud-sync','phone-runtime'):version='20261205-manual-merge'
+    if name in ('cloud-sync','phone-runtime','delta-sync-asset-runtime','delta-sync-app-runtime'):version='20261205-merge-wait'
     index=index.replace(found[0],name+'.js?v='+version)
 (root/'index.html').write_text(index)
 worker=(root/'sw.js').read_text()
 assert worker.count("sentlog-pwa-v273")==1
-(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v280"))
+(root/'sw.js').write_text(worker.replace("sentlog-pwa-v273","sentlog-pwa-v281"))

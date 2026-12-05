@@ -39,6 +39,22 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 const $=id=>document.getElementById(id);
 let processing=false;
 function show(message,level='normal'){$('status').textContent=message;$('status').dataset.level=level;}
+// Bound each read independently. On iOS an open request or network response
+// may stay pending even though the page is still responding to taps.
+async function readStep(label,operation,{expire,late}={}){
+ show(label+'…');
+ let timer,expired=false;
+ const limit=new Promise((_,reject)=>{timer=setTimeout(()=>{
+   expired=true;reject(Error(label+'…応答待ちが続いたため、ここで照合を終了しました。'));
+   expire?.();
+ },20000);});
+ try{
+  return await Promise.race([limit,Promise.resolve(operation()).then(value=>{
+   if(expired)late?.(value);
+   return value;
+  })]);
+ }finally{clearTimeout(timer);}
+}
 function safeJson(key){try{return JSON.parse(localStorage.getItem(key)||'null')}catch{return null;}}
 function session(){
  const value=safeJson(SESSION);
@@ -54,30 +70,31 @@ function requestValue(query){return new Promise((resolve,reject)=>{
 async function existingDatabase(){
  if(typeof indexedDB.databases!=='function')
    throw Error('データベースの存在を安全に確認できないため、データを変更せず終了しました。');
- const rows=await indexedDB.databases();
+ const rows=await readStep('端末の保存領域を確認',()=>indexedDB.databases());
  const info=rows.find(row=>row.name===DB);
  if(!info)throw Error('この画面の保存領域にセントログの記録が見つかりません。Safariとホーム画面アプリでは保存領域が異なる場合があります。元のアプリ内から開いてください。');
  if(info.version!==2)throw Error('保存先の構成が想定と異なります。元のデータを保持して確認を中止しました。');
- return new Promise((resolve,reject)=>{
+ return readStep('端末の保存領域を開く処理',()=>new Promise((resolve,reject)=>{
   const q=indexedDB.open(DB,2);let finished=false;
   q.onupgradeneeded=()=>{try{q.transaction.abort()}catch{};if(!finished){finished=true;reject(Error('読み取り中に保存先が変わりました。'))}};
   q.onsuccess=()=>{if(finished){q.result.close();return}const db=q.result;
     if(!db.objectStoreNames.contains(CONTROL)){db.close();reject(Error('変更履歴の保存領域を確認できません。'));return}
     resolve(db)};
   q.onerror=()=>{if(!finished)reject(q.error||Error('保存領域を開けません'))};
-  q.onblocked=()=>{if(!finished)reject(Error('別の画面で保存処理を実行しています。'))};
- });
+  q.onblocked=()=>{if(!finished){finished=true;reject(Error('別の画面で保存処理を実行しています。'));}};
+ }),{late:db=>db.close()});
 }
 async function readBindings(){
  const db=await existingDatabase();
  try{
   const tx=db.transaction(CONTROL,'readonly'),s=tx.objectStore(CONTROL);
   if(!s.indexNames.contains('kind'))throw Error('変更履歴の検索形式を確認できません。');
-  const keys=await requestValue(s.index('kind').getAllKeys('binding'));
+  const keys=await readStep('保存先の件数を確認',()=>requestValue(s.index('kind').getAllKeys('binding',501)));
   if(keys.length>500)throw Error('保存されている接続情報が多いため、自動判定を中止しました。');
   const out=[];
-  for(const key of keys){
-    const record=await requestValue(db.transaction(CONTROL,'readonly').objectStore(CONTROL).get(key));
+  for(const [index,key] of keys.entries()){
+    const record=await readStep('端末の保存先を確認（'+(index+1)+'／'+keys.length+'件）',
+      ()=>requestValue(db.transaction(CONTROL,'readonly').objectStore(CONTROL).get(key)));
     if(!record||record.kind!=='binding'||typeof record.localProjectId!=='string'||!record.scope||
       !['active','staging','detached'].includes(record.phase)||
       !['ownerId','projectId','deviceId'].every(k=>UUID.test(String(record.scope[k]||''))))
@@ -91,12 +108,16 @@ async function readBindings(){
  }finally{db.close()}
 }
 async function fetchRows(path,token){
- const response=await fetch(API+path,{method:'GET',cache:'no-store',headers:{
-  'apikey':PUBLIC,'Authorization':'Bearer '+token,'Accept':'application/json'}});
- if(!response.ok)throw Error('クラウド側の端末・案件情報を確認できません（HTTP '+response.status+'）。保存内容は変更していません。');
- const rows=await response.json();
- if(!Array.isArray(rows))throw Error('クラウドの照合結果を確認できません。');
- return rows;
+ const controller=new AbortController();
+ const label=path.includes('/sentlog_projects?')?'クラウドの案件を確認':'クラウドの端末登録を確認';
+ return readStep(label,async()=>{
+  const response=await fetch(API+path,{method:'GET',cache:'no-store',signal:controller.signal,headers:{
+   'apikey':PUBLIC,'Authorization':'Bearer '+token,'Accept':'application/json'}});
+  if(!response.ok)throw Error('クラウド側の端末・案件情報を確認できません（HTTP '+response.status+'）。保存内容は変更していません。');
+  const rows=await response.json();
+  if(!Array.isArray(rows))throw Error('クラウドの照合結果を確認できません。');
+  return rows;
+ },{expire:()=>controller.abort()});
 }
 async function inspect(){
  // The old protected binding remains useful even after the iPhone was signed
@@ -114,7 +135,12 @@ async function inspect(){
  const owner=auth.user.id;
  if(bindings.some(b=>b.scope.ownerId!==owner))
   return {kind:'owner',message:'端末内に現在と別のログイン先で保護された記録があります。自動で共有先を変えることはできません。記録はそのまま保持します。'};
- const projects=await fetchRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,name,status&order=id.asc&limit=400',auth.access_token);
+ const localSummary='端末内の照合対象は'+bindings.length+'案件です。現在の登録と一致する案件は'+bindings.filter(b=>b.scope.deviceId===current).length+'件です。';
+ async function cloudRows(path,token){
+  try{return await fetchRows(path,token);}
+  catch(error){throw Error(localSummary+'\n'+(error?.message||'通信を確認してください。')+'\nクラウド側は未照合です。');}
+ }
+ const projects=await cloudRows('/rest/v1/sentlog_projects?select=id,client_key,owner_id,name,status&order=id.asc&limit=400',auth.access_token);
  const byLocal=new Map(projects.map(row=>[row.client_key,row]));
  if(bindings.some(b=>{const cp=byLocal.get(b.localProjectId);return !cp||cp.id!==b.scope.projectId||cp.owner_id!==owner}))
   return {kind:'project',message:'端末の案件とクラウドの保存先が一致しない記録があります。別案件への上書きを防ぐため、自動修復は行いません。'};
@@ -124,7 +150,7 @@ async function inspect(){
   const devices=[];
   for(let i=0;i<deviceIds.length;i+=20){
     const idList=deviceIds.slice(i,i+20).join(',');
-    const page=await fetchRows('/rest/v1/sentlog_devices?select=id,owner_id,active,device_type&id=in.('+idList+')',auth.access_token);
+    const page=await cloudRows('/rest/v1/sentlog_devices?select=id,owner_id,active,device_type&id=in.('+idList+')',auth.access_token);
     devices.push(...page);
   }
   // Show only the final six characters of each registration ID. Distinct
@@ -150,7 +176,7 @@ async function inspect(){
     '\n\n一括切替は危険なので行いません。写真・記録・端末IDは変更していません。画面を送ってください。'};
  }
  if(oldId===current)return {kind:'matched',message:'端末内の同期先と現在の登録は一致しています。今回の原因は端末IDの相違ではない可能性があります。'};
- const rows=await fetchRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
+ const rows=await cloudRows('/rest/v1/sentlog_devices?id=in.('+oldId+','+current+')&select=id,owner_id,active,device_type,last_seen_at',auth.access_token);
  const old=rows.find(row=>row.id===oldId),now=rows.find(row=>row.id===current);
  if(!old||!now||old.owner_id!==owner||now.owner_id!==owner)
    return {kind:'server',message:'以前と現在の端末登録が同じログイン先のものと確認できません。元の保存先を保持します。'};
