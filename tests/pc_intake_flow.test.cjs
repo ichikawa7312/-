@@ -9,6 +9,17 @@ function client(){
 }
 (async()=>{
  const g=client(),R=g.SentlogPcIntakeRecords,C=g.SentlogRecordCollaboration,F=g.SentlogPcIntakeFiles;
+ const targetScope={projectKey:'local',projectId:'cloud'};
+ const field={owner:'owner',editorDevice:'new-registration',pc:false,validate(){}};
+ const historic={id:'binding',localProjectId:'local',scope:{ownerId:'owner',projectId:'cloud',deviceId:'previous-registration'}};
+ g.SentlogRecords={deltaJournal:{readBindingState:async()=>historic}};
+ assert.equal(R.fieldExportScope(historic,targetScope,field),'binding');
+ assert.throws(()=>R.fieldExportScope(historic,targetScope,{...field,owner:'other'}),/ログイン先/);
+ assert.throws(()=>R.fieldExportScope(historic,{...targetScope,projectId:'different'},field),/案件登録/);
+ assert.throws(()=>R.fieldExportScope(historic,{...targetScope,projectKey:'different'},field),/案件登録/);
+ assert.throws(()=>R.fieldExportScope(historic,targetScope,{...field,pc:true}),/現場端末/);
+ await assert.rejects(R.binding(targetScope,field.owner,field.editorDevice),/端末登録/);
+ await assert.rejects(g.SentlogPcIntakeRound.openSheet(field,targetScope),/端末登録/);
  const shape=(id,text)=>({id,kind:'polyline',recordKind:'drawing-memo',memoType:'line',page:1,points:[{x:2,y:3},{x:8,y:9}],memo:text,photos:[]});
  const pc={shapes:[shape('old','PC記入済み')],collabDeletedRecords:[]};
  const left=shape('ipad','北側'),right=shape('iphone','南側');

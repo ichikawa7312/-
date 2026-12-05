@@ -56,6 +56,16 @@
    insist(!b||b.scope?.ownerId===owner&&b.scope?.projectId===target.projectId&&b.scope?.deviceId===device,
     'この案件には別のログイン先・案件・端末登録の変更履歴があります。元の保存先に保持しています。');
  }
+ // A field export reads the saved drawing. The original journal keeps its writer and ACK position.
+ function fieldExportScope(saved,target,ctx){
+   ctx.validate();
+   insist(ctx.pc===false,'現場端末から会社PCへ送信してください。');
+   if(!saved)return null;
+   insist(saved.scope.ownerId===ctx.owner,'保存時のログイン先が違うため、会社PCへの送信を保留しました。');
+   insist(saved.localProjectId===target.projectKey&&saved.scope.projectId===target.projectId,
+     '保存時の案件と現在の案件登録が一致しないため、送信を保留しました。');
+   return saved.id;
+ }
  function workspace(){return JSON.parse(root.SentlogRecords.getItem(WS)||'{"projects":[]}');}
  async function commit(target,edit,ctx,options={}){
    const validate=ctx.validate;
@@ -115,6 +125,6 @@
        scope:{ownerId:ctx.owner,projectId:target.projectId,deviceId:ctx.editorDevice},validate:ctx.validate}});
    insist(result.applied,'編集中のため、案件の追加を保留しました。');await store.settled();store.assertSafe();ctx.validate();
  }
- const api={records,cleanRecord,frame,checkFrame,combine,renumber,binding,workspace,commit,addEmpty,prefix};
+ const api={records,cleanRecord,frame,checkFrame,combine,renumber,binding,fieldExportScope,workspace,commit,addEmpty,prefix};
  if(typeof module==='object'&&module.exports)module.exports=api;else root.SentlogPcIntakeRecords=api;
 })(typeof window==='undefined'?globalThis:window);
