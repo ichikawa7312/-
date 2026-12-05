@@ -35,7 +35,7 @@
    insist(!ws.projects.some(p=>p.id!==t.projectKey&&p.drawings?.some(d=>d.id===t.drawingId)),'図面の所属案件が異なります。');
    const key='background:'+t.drawingId;
    await F.putOnce(key,pdf(t),()=>F.relay(ctx,t,pdf(t)),ctx.validate);
-   await R.commit(t,()=>false,ctx.validate);
+   await R.commit(t,()=>false,ctx);
  }
  async function publish(ctx,projectKey,drawingId){
    insist(ctx.pc,'会社PCで元図面を選んでください。');
@@ -125,7 +125,7 @@
    insist(event.record_key===event.body?.id&&digest===event.digest,'受信記録の照合に失敗しました。');
    await R.commit(t,(saved,meta)=>{
      const changed=R.combine(saved,event.body,event.prior);if(changed)R.renumber(saved,meta);return changed;
-   },ctx.validate);
+   },ctx);
    /* The record store flush has completed. A navigation, failed write or conflicting edit never acknowledges. */
    await ctx.rpc('ack',{...base(t),seq:event.seq,recordId:event.record_key,digest});
  }

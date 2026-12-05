@@ -57,7 +57,8 @@
     'この案件には別のログイン先・案件・端末登録の変更履歴があります。元の保存先に保持しています。');
  }
  function workspace(){return JSON.parse(root.SentlogRecords.getItem(WS)||'{"projects":[]}');}
- async function commit(target,edit,validate){
+ async function commit(target,edit,ctx){
+   const validate=ctx.validate;
    const store=root.SentlogRecords;
    await store.settled();store.assertSafe();
    if(store.keys().includes(prefix+target.drawingId))await store.ensureDrawingLoaded(target.drawingId);
@@ -92,7 +93,10 @@
    const timestamp=Date.now();project.updatedAt=timestamp;item.meta.updatedAt=timestamp;
    validate();
    const result=await root.sentlogSyncView.mergeCommit({id:target.projectId,client_key:target.projectKey},
-     {payload:{project,drawings}},JSON.stringify(prior||null),{expectedRecords:expected,extraWrites:[]});
+     {payload:{project,drawings}},JSON.stringify(prior||null),{expectedRecords:expected,extraWrites:[],deltaProjection:{
+       companyIntake:true,localProjectId:target.projectKey,drawingId:target.drawingId,expectedRecords:expected,
+       scope:{ownerId:ctx.owner,projectId:target.projectId,deviceId:ctx.editorDevice},validate
+     }});
    insist(result.applied,'編集または保存が進行中です。次回に反映します。');
    await store.settled();store.assertSafe();validate();
  }

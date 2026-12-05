@@ -53,3 +53,12 @@ replace(root/'cloud-sync.js','  updateCloudUI();installMergeHistory();', '''  if
     scopeLink.after(receiverLink);
   }
   updateCloudUI();installMergeHistory();''')
+
+replace(root/'record-store.js','    async applyProjection({scope:inputScope,',
+        (root/'pc-intake-store.txt').read_text()+'    async applyProjection({scope:inputScope,')
+replace(root/'sync-view.js','const applied=await window.SentlogRecords.deltaJournal.applyProjection({...mergeOptions.deltaProjection,writes,validate});',
+        '''const journal=window.SentlogRecords.deltaJournal;
+        const apply=mergeOptions.deltaProjection.companyIntake?journal.applyCompanyIntake:journal.applyProjection;
+        const applied=await apply.call(journal,{...mergeOptions.deltaProjection,writes,validate});''')
+for resource, previous in [('record-store.js','20261203-iphone-live-sync'),('sync-view.js','20261128-iphone-cutoff-memory-219')]:
+    replace(root/'index.html',resource+'?v='+previous,resource+'?v='+tag,2)
