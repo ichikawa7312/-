@@ -152,6 +152,9 @@ jobs:
           node tests/delta_batch_paging.test.cjs
           node tests/delta_receive_batch.test.cjs
           node tests/delta_journal_receive_contention.test.cjs
+          node tests/pc_intake_receiver.test.cjs
+          node tests/pc_intake_click.test.cjs
+          node tests/pc_intake_flow.test.cjs
           node tests/delta_group_sync.test.cjs
           node tests/delta_group_contract.cjs
           node tests/delta_archive_pglite.cjs

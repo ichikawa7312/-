@@ -211,6 +211,7 @@
      byTarget.set(id,ref);
     }
     for(let index=0;index<descriptors.length;index++){
+     root.sentlogYieldToManualMerge?.();
      const item=descriptors[index];currentItem=item;
      check();try{
       let ref=byTarget.get(target(item));
@@ -251,6 +252,7 @@
     refs.sort((a,b)=>a.assetId.localeCompare(b.assetId));
     await ctx.queue.ensure(refs);check();
     for(const ref of refs){
+     root.sentlogYieldToManualMerge?.();
      currentItem=ref;
      check();try{
       const row=await store.read(ref);check();
@@ -273,6 +275,7 @@
     // Recheck every mirror after the whole batch, including receipts restored
     // from a previous session. A cached receipt alone cannot certify this UI.
     for(const ref of refs){
+     root.sentlogYieldToManualMerge?.();
      currentItem=ref;
      try{const row=await store.read(ref);check();
        if(row?.phase==='acknowledged'){

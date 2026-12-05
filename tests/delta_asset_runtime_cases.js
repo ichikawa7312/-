@@ -383,6 +383,19 @@
     for(const row of [base,other])await A.verifyBlob(f.files.get(row.client_key),f.ref(row));
    }finally{f.close();}
   });
+  await test('a requested merge yields between photo receipts and resumes both originals',async()=>{
+   const other={...clone(base),id:uuid(2),client_key:'photo:drawing:other',storage_path:base.storage_path+'2',metadata:{...base.metadata,photo_id:'other'}};
+   const f=await fixture({rows:[base,other],snapshot:snapshot([metadata(base),metadata(other)])});
+   const prior=root.sentlogYieldToManualMerge;
+   try{
+    root.sentlogYieldToManualMerge=()=>{if(f.server.stats.acks)throw Object.assign(Error('paused'),{code:'COLLAB_PAUSED'});};
+    let code;try{await f.sync();}catch(error){code=error.code;}equal(code,'COLLAB_PAUSED');
+    equal(f.server.stats.acks,1);await A.verifyBlob(f.files.get(base.client_key),f.ref());
+    root.sentlogYieldToManualMerge=prior;assert((await f.sync()).complete);
+    for(const row of [base,other])await A.verifyBlob(f.files.get(row.client_key),f.ref(row));
+    equal(f.server.stats.downloads,2);
+   }finally{root.sentlogYieldToManualMerge=prior;f.close();}
+  });
   await test('offline interruption preserves completed bytes and resumes the remaining photo exactly once',async()=>{
    const other={...clone(base),id:uuid(2),client_key:'photo:drawing:other',storage_path:base.storage_path+'2',metadata:{...base.metadata,photo_id:'other'}};
    const f=await fixture({rows:[base,other],snapshot:snapshot([metadata(base),metadata(other)])});

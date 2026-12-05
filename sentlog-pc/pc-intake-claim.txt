@@ -1,0 +1,25 @@
+async function claimIntakeReceiver(){
+ const button=$('intakeReceiverBtn'),output=$('intakeReceiverStatus');
+ if(button.disabled)return;
+ button.disabled=true;
+ try{
+  await ensureSession();
+  const owner=session?.user?.id,pc=localStorage.getItem(DEVICE_KEY),folder=rootHandle;
+  if(!owner||!pc||!folder||await folder.queryPermission({mode:'readwrite'})!=='granted')
+    throw Error('普段使っている会社PCでログインし、保存先の許可を確認してください。');
+  const check=()=>{if(session?.user?.id!==owner||localStorage.getItem(DEVICE_KEY)!==pc||rootHandle!==folder)
+    throw Error('アカウントまたは保存先が変わりました。現在の登録を再確認してください。');};
+  check();
+  const storageKey='sentlogPcIntakeReceiptKey:'+owner+':'+pc;
+  let secret=localStorage.getItem(storageKey);
+  if(!secret){secret=[...crypto.getRandomValues(new Uint8Array(32))].map(x=>x.toString(16).padStart(2,'0')).join('');localStorage.setItem(storageKey,secret);}
+  if(localStorage.getItem(storageKey)!==secret)throw Error('このPCの受取確認情報を保存できませんでした。');
+  const result=await rest('/rest/v1/rpc/sentlog_pc_intake_receiver_v1',{method:'POST',
+    body:JSON.stringify({p_action:'claim',p_pc_device_id:pc,p_key:secret})});
+  check();
+  if(result?.receiver!==pc||result.active!==true)throw Error('このPCの受取先登録を確認できませんでした。');
+  output.textContent='このPCを受取先に指定しました。各端末で編集を保存してセントログを開き直してください。';
+ }catch(error){output.textContent=error.message;}
+ finally{button.disabled=false;}
+}
+$('intakeReceiverBtn').onclick=claimIntakeReceiver;

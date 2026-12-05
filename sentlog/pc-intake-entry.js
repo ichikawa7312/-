@@ -1,0 +1,184 @@
+/* A single entry gate selects the legacy or company-PC protocol before starting any receiver. */
+const origin='https://wiulvaqixphuobdielyy.supabase.co';
+const key='sb_publishable_4pCeFn-wPsEYzFLhCMCINw_VEUfxz0-';
+const guard=window.SentlogSessionGuard.create({baseUrl:origin,apiKey:key,key:'sentlogCloudSessionV1'});
+const R=window.SentlogPcIntakeRecords,round=window.SentlogPcIntakeRound;
+const deviceKey='sentlogCloudDeviceV1',pcKey='sentlogPcWebDeviceV1';
+const insist=(ok,message)=>{if(!ok)throw Error(message);};
+let legacyOwner='',verifiedAt=0,retired=false,checking=null,flight=null,lastStart=0,lastResult=null,dialog,summary,toolsBox;
+const get=id=>document.getElementById(id);
+function status(message){if(summary)summary.textContent=message;}
+async function request(path,options={},validate=()=>{}){
+ const session=await guard.ensure();validate();
+ const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),30000);
+ try{
+   const r=await fetch(origin+path,{...options,signal:ctl.signal,cache:'no-store',
+     headers:{apikey:key,Authorization:'Bearer '+session.access_token,...options.headers}});
+   // Consume with the deadline still active, including a stalled response body.
+   const value=await r.blob();validate();return new Response(value.size?value:null,{status:r.status,headers:r.headers});
+ }finally{clearTimeout(timer);}
+}
+async function json(path,body,validate){
+ const r=await request(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},validate);
+ const data=await r.json().catch(()=>null);insist(r.ok,data?.message||'通信を確認できません。');return data;
+}
+async function inspect(){return json('/rest/v1/rpc/sentlog_pc_intake_receiver_v1',{p_action:'inspect'});}
+async function current(receiver){
+ const session=await guard.ensure(),owner=session.user.id,generation=guard.generation(),savedPC=localStorage.getItem(pcKey);
+ const alive=()=>{insist(guard.generation()===generation&&guard.read()?.user?.id===owner&&localStorage.getItem(pcKey)===savedPC&&!window.sentlogImporting,
+   'ログインまたは保存先が変わりました。再確認します。');return true;};
+ const mobile=/iPhone|iPod|iPad/i.test(navigator.userAgent)||/Mac/i.test(navigator.platform)&&navigator.maxTouchPoints>1;
+ const pc=!mobile&&receiver===savedPC;
+ insist(pc||mobile,'このPCは現場記録の受取先に指定されていません。');
+ const register=async()=>{
+   alive();let id=localStorage.getItem(deviceKey);
+   if(!id){
+     const type=mobile?(/iPhone|iPod/i.test(navigator.userAgent)?'iphone':'ipad'):'browser';
+     id=await json('/rest/v1/rpc/sentlog_register_device',{p_device_type:type,p_device_name:mobile?'現場 セントログ':'ブラウザ セントログ'},alive);
+     insist(typeof id==='string'&&id,'登録端末を確認できません。');alive();localStorage.setItem(deviceKey,id);
+   }
+   const row=await json('/rest/v1/sentlog_devices?id=eq.'+encodeURIComponent(id)+'&select=id,owner_id,active',undefined,alive);
+   insist(row?.length===1&&row[0].owner_id===owner&&row[0].active,'保存時の端末登録を確認できません。元の記録を保持しています。');return id;
+ };
+ const editorDevice=navigator.locks?.request?await navigator.locks.request('sentlog-device-registration:'+owner,register):await register();
+ const validate=()=>{alive();insist(localStorage.getItem(deviceKey)===editorDevice,'端末登録が変わりました。');return true;};
+ const actor=pc?receiver:editorDevice;
+ const receiverKey=pc?localStorage.getItem('sentlogPcIntakeReceiptKey:'+owner+':'+receiver):null;
+ if(pc)insist(receiverKey,'このブラウザの受取確認情報がありません。会社PCの登録を確認してください。');
+ window.SentlogCollaborationDevice={id:editorDevice,name:pc?'会社PC':(/iPhone/i.test(navigator.userAgent)?'iPhone':'iPad')};
+ return {owner,pc,editorDevice,validate,request:(path,opts)=>request(path,opts,validate),
+   rpc:(action,data)=>json('/rest/v1/rpc/sentlog_pc_intake_v1',{p_action:action,p_device_id:actor,p_data:pc?{...data,receiverKey}:data},validate),
+   async savedPdf(t){
+     insist(pc,'指定した会社PCの原本を確認してください。');
+     const rows=await json('/rest/v1/sentlog_assets?project_id=eq.'+encodeURIComponent(t.projectId)+'&owner_id=eq.'+owner+
+       '&client_key=eq.'+encodeURIComponent('drawing:'+t.drawingId)+'&kind=eq.drawing&select=id,sha256,byte_size,mime_type,metadata',undefined,validate);
+     const row=rows?.length===1&&rows[0];insist(row?.mime_type==='application/pdf'&&row.metadata?.drawing_id===t.drawingId,'会社PCで選んだ図面に対応するPDF原本が見つかりません。');
+     const receipts=await json('/rest/v1/sentlog_pc_receipts?asset_id=eq.'+row.id+'&owner_id=eq.'+owner+'&pc_device_id=eq.'+receiver+'&select=pc_path,byte_size,sha256',undefined,validate);
+     const receipt=receipts?.find(v=>v.byte_size===row.byte_size&&v.sha256===row.sha256);
+     insist(receipt,'このPCで保存を確認した元PDFが見つかりません。');
+     const file=await window.SentlogActiveMediaRestore.readOriginal(await window.SentlogPcIntakeFiles.folder(),receipt);validate();
+     return window.SentlogPcIntakeFiles.putOnce('background:'+t.drawingId,{size:row.byte_size,sha256:row.sha256},()=>file,validate);
+   },
+   findProject:id=>json('/rest/v1/sentlog_projects?client_key=eq.'+encodeURIComponent(id)+'&select=id,client_key,status',undefined,validate),
+   createProject:async p=>{
+     const r=await request('/rest/v1/sentlog_projects',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner_id:owner,client_key:p.id,name:p.name,status:'active'})},validate);
+     insist(r.ok||r.status===409,'会社PCの案件を登録できません。');
+   }
+ };
+}
+function button(host,label,fn){
+ const b=document.createElement('button');b.type='button';b.textContent=label;
+ b.onclick=async()=>{if(b.disabled)return;b.disabled=true;try{await fn();}catch(e){status(e.message);}finally{b.disabled=false;}};
+ host.append(b);return b;
+}
+function createPanel(){
+ const opener=button(document.querySelector('header'),'同期',()=>{dialog.showModal();void render().catch(e=>status(e.message));});
+ opener.id='sentlogPcIntakeStatus';
+ dialog=document.createElement('dialog');dialog.style.cssText='width:min(490px,92vw);max-height:85vh;border:1px solid #bbc5d0;border-radius:12px;padding:18px;color:#1f2937';
+ const heading=document.createElement('h2');heading.textContent='セントログ同期';dialog.append(heading);
+ summary=document.createElement('p');summary.setAttribute('role','status');summary.style.whiteSpace='pre-line';
+ toolsBox=document.createElement('section');toolsBox.style.cssText='display:grid;gap:8px';
+ dialog.append(summary,toolsBox);button(dialog,'閉じる',()=>dialog.close());document.body.append(dialog);
+}
+async function route(){
+ const owner=guard.read()?.user?.id;if(!owner)return {kind:'login'};
+ if(!navigator.onLine)return {kind:'offline'};
+ const check=await inspect();insist(owner===guard.read()?.user?.id,'利用者が変わりました。');
+ if(check.receiver)return check.active?{kind:'intake',receiver:check.receiver}:{kind:'disabled'};
+ return {kind:'legacy',owner};
+}
+function loginForm(){
+ const email=document.createElement('input');email.type='email';email.autocomplete='username';email.placeholder='メールアドレス';
+ const password=document.createElement('input');password.type='password';password.autocomplete='current-password';password.placeholder='パスワード';
+ toolsBox.append(email,password);
+ const auth=async create=>{
+   const r=await fetch(origin+(create?'/auth/v1/signup':'/auth/v1/token?grant_type=password'),{method:'POST',
+    headers:{apikey:key,'Content-Type':'application/json'},body:JSON.stringify({email:email.value.trim(),password:password.value})});
+   const data=await r.json();insist(r.ok,data.msg||data.message||'ログインできません。');
+   if(!data.access_token){status('確認メールを確認してください。');return;}
+   guard.set({...data,expires_at:Math.floor(Date.now()/1000)+(data.expires_in||3600)});password.value='';await start(true);
+ };
+ button(toolsBox,'ログイン',()=>auth(false));button(toolsBox,'新規登録',()=>auth(true));
+}
+async function render(){
+ toolsBox.replaceChildren();
+ if(!guard.read()?.user?.id){status('ログインすると同期できます。');loginForm();return;}
+ if(!navigator.onLine){status('オフラインです。端末に保存した書き込みは通信復帰後に送信します。');return;}
+ const mode=await route();
+ if(mode.kind==='legacy'){await legacy(mode.owner);return;}
+ if(mode.kind!=='intake'){status('受取先の会社PC登録を確認してください。');return;}
+ const ctx=await current(mode.receiver);status(lastResult?.owner===ctx.owner?lastResult.message:(ctx.pc?'会社PCで現場端末から受信します。':'現場端末から会社PCへ送信します。'));
+ const select=document.createElement('select');
+ if(ctx.pc){
+   for(const p of R.workspace().projects||[])for(const d of p.drawings||[]){
+     if(p.deletedAt||d.deletedAt||d.sourceType!=='pdf'&&!/\.pdf$/i.test(d.fileName||''))continue;
+     select.add(new Option(p.name+' ／ '+d.name,JSON.stringify([p.id,d.id])));
+   }
+   toolsBox.append(select);button(toolsBox,'この元PDFを現場端末用に登録',async()=>{
+     insist(select.value,'会社PCに登録したPDFを選んでください。');
+     await exclusive(async()=>{await round.publish(ctx,...JSON.parse(select.value));status('現場端末で選べる元PDFとして登録しました。');});
+   });
+ }else{
+   const sheets=await round.catalog(ctx);
+   for(const [i,t] of sheets.entries())select.add(new Option(t.projectName+' ／ '+t.sheet.name,String(i)));
+   toolsBox.append(select);button(toolsBox,'選んだ元PDFをこの端末に保存',async()=>{
+     insist(select.value!=='','会社PCで元PDFを登録してください。');
+     await exclusive(async()=>{await round.openSheet(ctx,sheets[Number(select.value)]);status('元PDFを端末に保存しました。この図面の記録は会社PCに送信します。');});
+   });
+ }
+ button(toolsBox,ctx.pc?'現場記録を受信':'この端末の記録を送信',()=>start(true));
+ button(toolsBox,'ログアウト',async()=>{guard.set(null);lastResult=null;await render();});
+}
+async function legacy(owner){
+ if(legacyOwner)return;
+ legacyOwner=owner;verifiedAt=Date.now();
+ window.sentlogLegacyScopeAllowed=()=>!retired&&guard.read()?.user?.id===legacyOwner&&Date.now()-verifiedAt<120000;
+ const recheck=async()=>{
+   if(checking||retired||document.hidden||!navigator.onLine)return;
+   checking=(async()=>{
+     const mode=await route();
+     if(mode.kind==='legacy'&&mode.owner===owner){verifiedAt=Date.now();return;}
+     retired=true;
+     const notice=document.createElement('p');notice.setAttribute('role','status');
+     notice.textContent='同期先が変わりました。編集中の内容を保存してセントログを開き直してください。';
+     document.querySelector('header')?.after(notice);
+   })();
+   try{await checking;}catch{verifiedAt=0;}finally{checking=null;}
+ };
+ guard.subscribe(()=>{void recheck();});
+ window.addEventListener('focus',()=>{void recheck();});window.addEventListener('online',()=>{void recheck();});
+ setInterval(()=>{void recheck();},60000);
+ // Existing accounts retain their full editor and sync controls until they select a company PC.
+ // A new receiver claim starts on the next launch, after the current editor has saved.
+ await import('./cloud-sync.js?v=20261205-merge-wait');
+ await Promise.all([import('./pdf-recovery.js?v=20261127-pdf-save-failure-gate-211'),import('./peer-photo-recovery.js?v=20261129-iphone-sync-225'),import('./photo-recovery.js?v=20261129-iphone-sync-225')]);
+ get('sentlogPcIntakeStatus')?.remove();dialog?.close();dialog?.remove();
+}
+async function exclusive(work){
+ if(flight){await flight;}
+ if(flight)throw Error('同期処理中です。');
+ const task=Promise.resolve().then(work);flight=task;
+ try{return await task;}finally{if(flight===task)flight=null;}
+}
+async function start(manual=false){
+ if(legacyOwner||flight||document.hidden||window.sentlogImporting||!manual&&Date.now()-lastStart<30000)return;
+ lastStart=Date.now();
+ await exclusive(async()=>{
+   const mode=await route();
+   if(mode.kind==='legacy')return legacy(mode.owner);
+   if(mode.kind!=='intake'){lastResult=null;if(dialog.open)await render();return;}
+   const ctx=await current(mode.receiver);
+   const result=await round.run(ctx,msg=>status(msg));
+   const message=(ctx.pc?'会社PCへ反映':'会社PCに向けて送信')+'　記録 '+result.records+'件、写真 '+result.photos+'件。'+
+     (!result.sheets?'　会社PCで配布する元PDFを選んでください。':!ctx.pc&&!result.matched?'　この端末には対象の元PDFがありません。':!ctx.pc?'　PCの受取確認待ち　記録 '+result.wait.records+'件、写真 '+result.wait.photos+'件。':'')+(result.issues.length?'\n確認待ち '+result.issues.length+'件\n'+result.issues.slice(0,4).join('\n'):'');
+   lastResult={owner:ctx.owner,message};status(message);
+ });
+}
+await window.sentlogAppReady;
+createPanel();
+const installedIdle=window.sentlogCloudIdle;
+window.sentlogCloudIdle=async(...args)=>{await flight?.catch(()=>{});await installedIdle?.(...args);};
+window.sentlogManagementSession=()=>guard.ensure();
+const tick=()=>{void start().catch(e=>status(e.message));};
+window.addEventListener('online',()=>{lastStart=0;tick();});document.addEventListener('visibilitychange',tick);
+setInterval(tick,60000);tick();

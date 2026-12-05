@@ -42,7 +42,7 @@ async function verifyRecordPriority(built){
  let releasePhotos,enteredPhotos;
  const hold=new Promise(resolve=>{releasePhotos=resolve;});
  const entered=new Promise(resolve=>{enteredPhotos=resolve;});
- const globals={syncing:true,workspace:()=>({projects}),archive:{includeLocal:()=>true,canSync:()=>true},
+ const globals={yieldToManualMerge(){},syncing:true,workspace:()=>({projects}),archive:{includeLocal:()=>true,canSync:()=>true},
   SentlogRecords:{settled:async()=>{},assertSafe(){},deltaJournal:{bindingStateFor:id=>bindings.get(id)}},
   ensureDevice:async()=>'dev',ensureSession:async()=>{},collaborationRefreshArchive:async()=>{},
   collaborationProjects:async()=>cloud,collaborationManualProjects:new Map(),collaborationMetadataFailures:new Map(),
@@ -89,6 +89,18 @@ async function verifyRecordPriority(built){
  const built=fs.readFileSync('sentlog/cloud-sync.js','utf8');
  assert(built.includes(runtime.trim()));
  await verifyRecordPriority(built);
+ const idle=built.split('\n').find(line=>line.startsWith('window.sentlogCloudIdle='));
+ let clock=0,stopAt=46000,checks=0;
+ const worker={get running(){return clock<stopAt;},releaseWaiters(){}};
+ const fake={window:{},Date:{now:()=>clock},syncing:false,mergeBusy:true,
+  collaborationMetadataWorker:worker,collaborationFileWorker:worker,sleep:async ms=>{clock+=ms;}};
+ vm.runInNewContext(idle,fake);
+ await fake.window.sentlogCloudIdle({onMergeWait:()=>{checks++;}});
+ assert(checks>0&&clock>=46000);
+ clock=0;await assert.rejects(fake.window.sentlogCloudIdle(),/復元/);
+ clock=0;stopAt=Infinity;await assert.rejects(fake.window.sentlogCloudIdle({onMergeWait(){}}),/統合を開始できません/);
+ clock=0;await assert.rejects(fake.window.sentlogCloudIdle({onMergeWait(){throw Error('closed');}}),/closed/);
+ console.log('PASS manual merge survives 46 seconds of work, returns on a stall or cancellation, and retains the restore timeout');
  assert(built.includes('withoutPhotos:window.sentlogDeltaOwnsProject(cloudProject.id)'));
  console.log('PASS 69 photos after restart, partial device, mismatch, drawing ownership, detached project, account switch and assembled sync entry');
 })().catch(error=>{console.error(error);process.exitCode=1;});

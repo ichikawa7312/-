@@ -43,8 +43,6 @@ button{border:1px solid #cbd5e1;background:#fff;border-radius:9px;padding:10px 1
     <div class="row">
       <button id="folderBtn" class="primary">保存先を選ぶ</button>
       <button id="permissionBtn">保存許可を確認</button>
-      <button id="intakeReceiverBtn" type="button">このPCを現場記録の受取先に指定</button>
-      <span id="intakeReceiverStatus" role="status"></span>
     </div>
     <div id="folderStatus" class="status warn" style="margin-top:10px">保存先未設定</div>
   </div>
@@ -210,27 +208,6 @@ function start(){if(timer)return;syncOnce();timer=setInterval(syncOnce,5000);set
 function stop(){if(timer){clearInterval(timer);timer=null}setSync('停止中');refreshUI();log('自動同期を停止')}
 
 $('loginBtn').onclick=login;$('logoutBtn').onclick=()=>{stop();saveSession(null);log('ログアウト')};
-async function claimIntakeReceiver(){
- const button=$('intakeReceiverBtn'),output=$('intakeReceiverStatus');
- if(button.disabled)return;
- button.disabled=true;
- try{
-  await ensureSession();
-  const owner=session?.user?.id,pc=localStorage.getItem(DEVICE_KEY),folder=rootHandle;
-  if(!owner||!pc||!folder||await folder.queryPermission({mode:'readwrite'})!=='granted')
-    throw Error('普段使っている会社PCでログインし、保存先の許可を確認してください。');
-  const check=()=>{if(session?.user?.id!==owner||localStorage.getItem(DEVICE_KEY)!==pc||rootHandle!==folder)
-    throw Error('アカウントまたは保存先が変わりました。現在の登録を再確認してください。');};
-  check();
-  const result=await rest('/rest/v1/rpc/sentlog_pc_intake_receiver_v1',{method:'POST',
-    body:JSON.stringify({p_action:'claim',p_pc_device_id:pc})});
-  check();
-  if(result?.receiver!==pc||result.active!==true)throw Error('このPCの受取先登録を確認できませんでした。');
-  output.textContent='このPCを現場記録の受取先に指定しました。';
- }catch(error){output.textContent=error.message;}
- finally{button.disabled=false;}
-}
-$('intakeReceiverBtn').onclick=claimIntakeReceiver;
 $('folderBtn').onclick=chooseFolder;$('permissionBtn').onclick=permission;$('startBtn').onclick=start;$('stopBtn').onclick=stop;$('onceBtn').onclick=syncOnce;
 window.addEventListener('online',()=>{if(timer)syncOnce()});window.addEventListener('offline',()=>setSync('オフライン待機','warn'));
 
