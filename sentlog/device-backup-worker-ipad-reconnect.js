@@ -140,10 +140,14 @@ async function verifyExportSources(job,discovered,plans){
  for(const plan of plans){
   check(job);
   const db=await existingDb(plan.info.name);
-  const state={name:plan.info.name,db,version:plan.info.version,stores:plan.info.stores.map(x=>x.name)};
+  let state=null;
   try{
+   // An absent DB has no info.stores array. Check absence before accessing it.
    if(!plan.info.present){if(db)throw changed();continue;}
-   if(!db||db.version!==plan.info.version||!same(Array.from(db.objectStoreNames),plan.info.stores.map(x=>x.name)))throw changed();
+   if(!db||!Array.isArray(plan.info.stores))throw changed();
+   const expectedStores=plan.info.stores.map(x=>x.name);
+   if(db.version!==plan.info.version||!same(Array.from(db.objectStoreNames),expectedStores))throw changed();
+   state={name:plan.info.name,db,version:plan.info.version,stores:expectedStores};
    for(const {meta,keys,base,fingerprints} of plan.stores){
     check(job);
     if(!same(await retryReadOnly(job,state,db=>readSchema(db,meta.name)),meta.schema))throw changed();
@@ -154,7 +158,7 @@ async function verifyExportSources(job,discovered,plans){
     meta.keysStable=keys.length===after.length&&keys.every((key,i)=>indexedDB.cmp(key,after[i])===0);
     if(!meta.keysStable)throw changed();
    }
-  }finally{state.db?.close();}
+  }finally{(state?.db||db)?.close();}
  }
  check(job);
 }
