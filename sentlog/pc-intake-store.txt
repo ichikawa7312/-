@@ -1,0 +1,43 @@
+    async applyCompanyIntake({scope:inputScope,localProjectId,drawingId,writes,expectedRecords,validate}={}){
+      assertReady();
+      const scope=checkedScope(inputScope),key=DRAW+drawingId,updates=new Map(writes),expected=new Map(expectedRecords);
+      if(typeof validate!=='function'||!drawingId||updates.size!==2||expected.size!==2||
+         [WS,key].some(k=>!updates.has(k)||!expected.has(k)||typeof updates.get(k)!=='string'))
+        throw journalError('INTAKE_SCOPE','案件と図面の保存先が一致しません');
+      const stable=()=>validate()===true&&!pending.size&&!inFlight&&!exclusive&&!operation&&
+        [...expected].every(([k,v])=>!coldRecordKeys.has(k)&&(memory.get(k)??null)===v);
+      if(!stable())return {applied:false,deferred:true};
+      const tx=transaction('readwrite'),done=complete(tx),store=tx.objectStore(STORE);
+      let edited=[],nextRevision=revision,applied=false;
+      collectProjectRecords(tx,localProjectId,[WS,key],data=>{
+        const bound=data.controls.find(r=>r.kind==='binding');
+        if((bound&&!sameScope(bound.scope,scope))||data.controls.some(r=>r.kind==='claim')||
+          Number(data.meta?.revision)!==revision||!stable()||[...expected].some(([k,v])=>(data.raw.get(k)??null)!==v))return;
+        const before=workspaceOf(expected.get(WS)),after=workspaceOf(updates.get(WS));
+        const target=after.projects.filter(p=>p.id===localProjectId),old=before.projects.find(p=>p.id===localProjectId);
+        const inDrawing=p=>(p.drawings||[]).filter(d=>d.id===drawingId);
+        const unchangedProjects=ws=>ws.projects.filter(p=>p.id!==localProjectId);
+        if(target.length!==1||inDrawing(target[0]).length!==1||after.projects.filter(p=>inDrawing(p).length).length!==1||
+           JSON.stringify(unchangedProjects(before))!==JSON.stringify(unchangedProjects(after))||
+           JSON.stringify((old?.drawings||[]).filter(d=>d.id!==drawingId))!==JSON.stringify(target[0].drawings.filter(d=>d.id!==drawingId)))
+          throw journalError('INTAKE_SCOPE','ほかの案件または図面の変更を含むため保存を止めました');
+        // Append to the ordinary immutable journal with the actual preimages, including any pre-existing
+        // unsent edits. Never advance the old replica, clear an outbox or overwrite a staging cutoff.
+        journalMutation(tx,{writes:[...updates],kind:'batch',contexts:[{origin:'company-intake',operation:'import-record',
+          context:{localProjectId,drawingId,scope}}]},result=>{
+          if(!stable()){tx.sentlogJournalError=journalError('INTAKE_BUSY','保存中の変更を保持して次回に反映します');tx.abort();return;}
+          edited=result.recordChanges;applied=true;
+          if(!edited.length)return;
+          nextRevision=revision+1;
+          for(const {key:k,after:v} of edited)store.put(v,PREFIX+k);
+          store.put({...data.meta,revision:nextRevision,updatedAt:new Date().toISOString()},META);
+        });
+      });
+      await done;if(!applied)return {applied:false,deferred:true};
+      revision=nextRevision;committedBindings(tx);
+      for(const {key:k,before,after} of edited){
+        durableMemory.set(k,after);
+        if(!pending.has(k)&&(memory.get(k)??null)===before)memory.set(k,after);
+      }
+      notify();return {applied:true,committedRecords:[...updates],deferredUI:pending.size>0};
+    },

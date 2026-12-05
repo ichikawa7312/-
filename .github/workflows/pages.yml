@@ -362,6 +362,8 @@ jobs:
           python3 scripts/build_checkpoint_photo_delivery.py
           node --check sentlog/cloud-sync.js
           node tests/checkpoint_photo_delivery.test.cjs
+          python3 scripts/build_pc_intake.py
+          node tests/pc_intake_flow.test.cjs
           node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -427,6 +429,7 @@ jobs:
                   'delta-sync-asset-runtime.js','delta-sync-app-journal.js','delta-sync-app-migration.js','delta-sync-migration-recovery.js',
                   'delta-sync-app-runtime.js','delta-sync-metadata-ui.js','delta-sync-capacity.js','delta-sync-capacity-gc.js',
                   'delta-sync-drawing-review.js','sync-status.js','sync-work-status.js']
+          names+=['pc-intake-entry.js','pc-intake-records.js','pc-intake-round.js','pc-intake-files.js']
           names+=['app-settings.js','device-backup.html','device-backup-core.js','device-backup-ui.js',
                   'device-backup-worker.js','device-backup-download/sw.js',
                   'original-photo-zip.js','blob-sha256.js']

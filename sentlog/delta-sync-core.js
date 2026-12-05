@@ -242,8 +242,10 @@
     return C.upgrade({...initial,collab});
   }
   function createReplica({ownerId,projectId,deviceId,store,transport,onStatus=()=>{},onConflict=()=>{},
-    pageLimit=100,reconcileIntervalMs=60000,requestTimeoutMs=15000,retryBaseMs=1000,retryMaxMs=30000,
+    direction='bidirectional',pageLimit=100,reconcileIntervalMs=60000,requestTimeoutMs=15000,retryBaseMs=1000,retryMaxMs=30000,
     visible=()=>true,timers={setTimeout:(fn,ms)=>setTimeout(fn,ms),clearTimeout:id=>clearTimeout(id)}}){
+    assert(['bidirectional','send-only'].includes(direction),'DELTA_CONFIG','記録の送受信方式を確認できません');
+    const sendsOnly=direction==='send-only';
     const scope={ownerId,projectId,deviceId};
     assert(scopeKeys.every(k=>valid(scope[k]))&&store&&transport,'DELTA_CONFIG','接続設定が不正です');
     assert(typeof store.read==='function'&&typeof store.write==='function'&&
@@ -446,7 +448,7 @@
       await local(()=>{});
       if(!connected()){status('offline','圏外中の変更は端末に保管しています');return {offline:true,pending:state.outbox.length};}
       try{
-        const sent=await flush(),received=await catchUp();
+        const sent=await flush(),received=sendsOnly?{applied:0}:await catchUp();
         retries=0;clear(retryTimer);retryTimer=null;
         if(sent.offline||received.offline||!connected()){
           status('offline','通信の復旧後に変更点の同期を再開します');return {offline:true,pending:state.outbox.length};
@@ -455,7 +457,7 @@
         status(blocked||conflicts?'review':state.outbox.length?'queued':'ok',
           blocked?'一部の記録は確認待ちです。ほかの記録は同期しました':
           conflicts?'変更点を受信しました。競合した内容の確認が必要です':
-          state.outbox.length?'端末の変更を送信待ちです':'記録の変更点を同期しました（写真本体は別途確認）');
+          state.outbox.length?'端末の変更を送信待ちです':sendsOnly?'端末の書き込みは送信済みです。会社PCでの受け取りは別途確認します。':'記録の変更点を同期しました（写真本体は別途確認）');
         return {pushed:sent.pushed,received:received.applied,pending:state.outbox.length,
           blocked,cursor:state.cursor,conflicts};
       }catch(error){if(!closed){status('warning','変更内容を保持しました：'+error.message);retry(error);}throw error;}
@@ -556,7 +558,7 @@
       async start(){
         await local(()=>{
           if(!started){started=true;
-            try{live=typeof transport.subscribe==='function'?transport.subscribe(projectId,notice=>{
+            try{live=!sendsOnly&&typeof transport.subscribe==='function'?transport.subscribe(projectId,notice=>{
               if(notice?.projectId===projectId)wake();}):null;}
             catch(error){status('warning','変更通知へ接続できません。差分の定期確認を続けます');}
             reconcile();

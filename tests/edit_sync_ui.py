@@ -157,6 +157,9 @@ class FakeCloud:
         self.requests.append(entry)
         if url.path == '/auth/v1/user':
             self.respond(route, {'id': OWNER})
+        elif url.path.endswith('/rpc/sentlog_pc_intake_receiver_v1'):
+            assert entry['method'] == 'POST' and body == {'p_action': 'inspect'}
+            self.respond(route, {'receiver': None, 'active': False})
         elif url.path.endswith('/rpc/sentlog_delta_inspect_v1'):
             self.respond(route, {'code': 'PGRST202', 'message': 'Legacy fixture has no delta RPC'}, 404)
         elif url.path.endswith('/rpc/sentlog_missing_shared_photos_v1'):
