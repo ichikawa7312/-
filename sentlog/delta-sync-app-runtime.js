@@ -132,7 +132,10 @@
       const journal=records.deltaJournal;
       const found=typeof journal.readBindingState==='function'?await journal.readBindingState(c.localProjectId):
         (await journal.listBindings()).find(x=>x.localProjectId===c.localProjectId);check(c);
-      if(found)insist(same(found.scope,c.scope),'DELTA_APP_BINDING','別のログイン先の未送信変更があります。元の保存先に保持しています');
+      if(found&&!same(found.scope,c.scope)){
+        const label=found.scope?.ownerId!==c.scope.ownerId?'ログイン先':found.scope.projectId!==c.scope.projectId?'共有案件':'端末登録';
+        insist(false,'DELTA_APP_BINDING','保存時と現在の'+label+'が異なります。未送信変更は元の保存先に保持しています');
+      }
       return found||null;
     }
     function projectSoon(c){
