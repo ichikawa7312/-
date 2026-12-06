@@ -1,3 +1,4 @@
+/* SentlogShapeDimensions zoom-independent-edit-20261206 */
 /* SentlogShapeDimensions v1.82: lineLengthM joins authoritative manual dimensions.
  * Sentlog v1.76: manual dimensions are authoritative across scale changes.
  * - Uncalibrated drawings: edge dimensions can be entered as records, but geometry never moves.
