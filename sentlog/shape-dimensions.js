@@ -1,3 +1,4 @@
+/* SentlogShapeDimensions zoom-independent-edit-20261206 */
 /* SentlogShapeDimensions v1.82: lineLengthM joins authoritative manual dimensions.
  * Sentlog v1.76: manual dimensions are authoritative across scale changes.
  * - Uncalibrated drawings: edge dimensions can be entered as records, but geometry never moves.
@@ -224,7 +225,8 @@ function applyScaledRect(s,index,targetM){
   const factor=(Number(targetM)*1000)/currentMm;
   const result=rectResizeGeometry(s,index,factor,{width:state.width,height:state.height});
   if(result.error)return result.error==='outside'?'指定した長さでは図面の外に出てしまいます。':'0.001m以上の長さを入力してください。';
-  const g=result.geometry;if(Math.min(g.w,g.h)*z()<8)return 'この図面倍率では短すぎます。少し拡大して入力してください。';
+  // Entered physical dimensions must not depend on the screen zoom.
+  const g=result.geometry;
   pushHistory(s.page||state.currentPage);
   s.x=g.x;s.y=g.y;s.w=g.w;s.h=g.h;
   setManualEdgeValue(s,index,targetM);persist();render();return null;
@@ -242,8 +244,7 @@ function applyScaledPolygon(s,index,targetM){
     if(result.error==='geometry')return 'この形状では、その辺だけを指定寸法に変更できません。別の辺または形状を調整してください。';
     return '0.001m以上の長さを入力してください。';
   }
-  if(result.points.some((p,i,a)=>Math.hypot(a[(i+1)%a.length].x-p.x,a[(i+1)%a.length].y-p.y)*z()<8))
-    return 'この図面倍率では短すぎる辺ができます。少し拡大して入力してください。';
+  // Keep geometry and bounds checks above; display size is not a validity constraint.
   pushHistory(s.page||state.currentPage);s.points=result.points;setManualEdgeValue(s,index,targetM);persist();render();return null;
 }
 function applyScaledEdge(s,index,value){

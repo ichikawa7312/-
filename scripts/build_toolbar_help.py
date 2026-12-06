@@ -73,6 +73,29 @@ change(p,"  tip.addEventListener('pointerenter',", """  document.addEventListene
 change(p,"keyboard=true;suppressed.clear();", "keyboard=true;suppressed.clear();dismissClickUntil=0;")
 change(p,"pointers.clear();cancel();hide();", "pointers.clear();dismissPointers.clear();cancel();hide();",2)
 change(p,"window.visualViewport?.addEventListener('resize',resized);", "window.visualViewport?.addEventListener('resize',resized);window.visualViewport?.addEventListener('scroll',()=>{cancel();hide();});")
+# Primary pointers start a new sequence for their pointer type. A window capture
+# listener may consume pointerup before document sees it (for example field
+# record interactions). Reconcile toolbar-only state without touching canvas gestures.
+change(p,'  const pointers=new Set(),dismissPointers=new Set();',
+         '  const pointers=new Map(),dismissPointers=new Map();')
+change(p,'dismissPointers.add(e.pointerId);','dismissPointers.set(e.pointerId,e.pointerType);')
+change(p,"if(e.pointerType!=='mouse')pointers.add(e.pointerId);",
+         "if(e.pointerType!=='mouse')pointers.set(e.pointerId,e.pointerType);")
+change(p,"  document.addEventListener('pointerdown',e=>{\n    // Tapping the drawing/header",
+         """  document.addEventListener('pointerdown',e=>{
+    // SentlogToolbarIcons primary-pointer-recovery-20261206
+    // Primary is defined per pointer type: preserve a real simultaneous pen/touch.
+    if(e.isPrimary&&e.pointerType!=='mouse'){
+      for(const [id,type] of pointers)if(type===e.pointerType)pointers.delete(id);
+      for(const [id,type] of dismissPointers)if(type===e.pointerType)dismissPointers.delete(id);
+    }
+    // Tapping the drawing/header""")
+change(p,"  tip.addEventListener('pointerenter',",
+         """  // Observe endings before later canvas/field handlers can consume them.
+  // Only remove toolbar contact bookkeeping; do not consume the event.
+  for(const name of ['pointerup','pointercancel'])window.addEventListener(name,e=>{pointers.delete(e.pointerId);},true);
+  tip.addEventListener('pointerenter',""")
+
 p='sentlog/index.html'
 change(p,'toolbar-icons.js?v=151','toolbar-icons.js?v=152',2)
 change(p,"'v1.51'","'v1.52'")
