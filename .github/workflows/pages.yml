@@ -408,7 +408,7 @@ jobs:
           from urllib.parse import urljoin
           from urllib.request import Request, urlopen
           import os,time
-          names=['index.html','sw.js','shape-dimensions.js','record-collaboration.js','collaboration-editor.js',
+          names=['index.html','sw.js','shape-dimensions.js','toolbar-icons.js','record-collaboration.js','collaboration-editor.js',
                  'collaboration-channel.js','collaboration-photos.js','continuous-camera.js','cloud-sync.js',
                  'photo-display-order.js','photo-thumbnails.js','camera-return.js','phone-runtime.js',
                  'sync-merge.js','sync-view.js','original-photo-store.js',
