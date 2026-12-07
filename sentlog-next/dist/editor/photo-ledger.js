@@ -653,6 +653,8 @@
     updateSelectionControls();
   }
   function showModal(c){
+    // Direct Ark editor entry bypasses the legacy drawing-list enhance() lifecycle.
+    installStyles();
     cleanPreview();modal=element('div','ledger-overlay');const panel=element('div','ledger-panel');
     const bar=element('div','ledger-head'),heading=element('div');heading.append(element('h2','','写真台帳を作成'),element('small','',c.project.name+' / '+c.group.name+'（図面No.内の全PDF）'));
     bar.append(heading,button('閉じる',close,'ledger-close'));const count=element('div','ledger-summary');count.dataset.ledger='count';
