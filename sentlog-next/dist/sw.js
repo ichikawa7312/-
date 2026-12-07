@@ -1,6 +1,6 @@
 // Build: 2eab674c519ab7cb
 importScripts('./assets.js');
-const prefix='arukulog-field-', name=prefix+self.ArkShell.version;
+const prefix='arukulog-field-', name=prefix+self.ArkShell.version+'-ledger-modal-v1';
 const scope=self.registration.scope;
 const base=new URL(scope).pathname;
 const assets=new Set(self.ArkShell.files.map(f=>base+f));
