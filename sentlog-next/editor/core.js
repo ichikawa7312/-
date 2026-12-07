@@ -122,7 +122,7 @@ function renderDrawings(){
   });
 }
 function showProjects(){
-  if(currentView==='editor'&&activeDrawingId){persist();window.SentlogRecords.unpinDrawing?.(activeDrawingId);}currentView='projects';hideAllViews();$('projectsView').classList.remove('hidden');activeProjectId=null;activeDrawingId=null;setManagerHeader('セントログ',false);renderProjects();
+  if(currentView==='editor'&&activeDrawingId){persist();window.SentlogRecords.unpinDrawing?.(activeDrawingId);}currentView='projects';hideAllViews();$('projectsView').classList.remove('hidden');activeProjectId=null;activeDrawingId=null;setManagerHeader('セントレース',false);renderProjects();
 }
 function showDrawings(projectId){
   if(currentView==='editor'&&activeDrawingId){persist();window.SentlogRecords.unpinDrawing?.(activeDrawingId);}activeProjectId=projectId;activeDrawingId=null;currentView='drawings';hideAllViews();$('drawingsView').classList.remove('hidden');const p=getProject();setManagerHeader(p?.name||'案件',true);renderDrawings();

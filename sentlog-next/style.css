@@ -12,7 +12,7 @@ main{width:min(100% - 32px,720px);margin:auto}
   padding-inline:max(var(--gutter),env(safe-area-inset-left)) max(var(--gutter),env(safe-area-inset-right));
 }
 .brand{display:flex;align-items:center;gap:10px}
-.brand-mark{display:block;flex:none;width:60px;height:auto}
+.brand-mark{display:block;flex:none;width:44px;height:44px;object-fit:contain;border-radius:8px;background:#fff}
 .brand strong{font-size:1.35rem;line-height:1.25;white-space:nowrap}
 .edition{font-size:.9rem;color:var(--subtle);border-left:1px solid var(--edge);padding-left:14px;white-space:nowrap}
 main{padding:22px 0 72px}.notice{margin:0 0 28px;border-left:3px solid #45998e;padding:9px 12px;color:var(--subtle);font-size:.95rem;line-height:1.65}
@@ -62,7 +62,7 @@ dialog h2{margin:0;font-size:1.25rem}
 }
 @media(max-width:360px){
   .brand{gap:6px}
-  .brand-mark{width:48px}
+  .brand-mark{width:40px;height:40px}
   .project-list li{padding-inline:7px}
   .project-list .project-open{padding-inline:6px}
   .brand strong{font-size:1.1rem}
