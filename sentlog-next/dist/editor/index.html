@@ -8,10 +8,6 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="セントレース" />
 <link rel="apple-touch-icon" href="../sentrace-icon-192.png?v=sentrace" />
-<meta name="apple-mobile-web-app-capable" content="yes" />
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="セントレース" />
-<link rel="apple-touch-icon" href="../sentrace-icon-192.png?v=sentrace" />
 
 <title>SENTRACE</title>
 <link rel="icon" href="../sentrace-icon-192.png?v=sentrace">
@@ -22,10 +18,10 @@
 <link rel="stylesheet" href="../theme.css"><link rel="stylesheet" href="./dark-ui.css">
 </head>
 <body>
-<header><button id="navBackBtn" class="nav-back hidden">図面一覧</button><img src="../sentrace-icon-192.png?v=sentrace" class="brand-mark" alt=""><strong id="headerTitle" class="header-title">セントレース</strong><button id="mobileSidebarBtn" class="mobile-sidebar-btn hidden">図面</button><span class="status" id="saveStatus">端末内保存</span></header>
+<header><button id="navBackBtn" class="nav-back hidden">図面一覧</button><img src="../sentrace-logo.png" class="brand-mark" alt=""><strong id="headerTitle" class="header-title">セントレース</strong><button id="mobileSidebarBtn" class="mobile-sidebar-btn hidden">図面</button><span class="status" id="saveStatus">端末内保存</span></header>
 <section class="manager-screen hidden" id="projectsView">
   <div class="manager-shell">
-    <div class="manager-brand"><img src="../sentrace-icon-192.png?v=sentrace" alt="セントレース"><div><div class="manager-brand-name">セントレース</div><div class="manager-brand-sub">現場調査・変状記録</div></div></div>
+    <div class="manager-brand"><img src="../sentrace-logo.png" alt=""><div><div class="manager-brand-name">セントレース</div><div class="manager-brand-sub">現場調査・変状記録</div></div></div>
     <div class="manager-head"><div><h1>案件一覧</h1><p>現場名を選ぶと、その案件に登録した図面を開けます。データは端末内に保存されます。</p></div><button id="newProjectBtn" class="manager-primary">＋ 新規案件</button></div>
     <div class="manager-subbar" style="gap:8px;flex-wrap:wrap"><strong>端末間データ移行</strong><button id="exportBackupBtn" class="small">バックアップを書き出す</button><button id="importBackupBtn" class="small">バックアップを読み込む</button><input id="importBackupInput" type="file" accept="application/json,.json,.sentlog" hidden><span class="manager-card-meta">PC → iPad への案件移行にも使えます</span></div>
     <div id="projectsGrid" class="manager-grid"></div>

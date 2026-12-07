@@ -1,4 +1,4 @@
-// Build: 20261207a5e17c01
+// Build: df0ab8ad65640484
 importScripts('./assets.js');
 const prefix='arukulog-field-', name=prefix+self.ArkShell.version+'-ledger-modal-v1';
 const scope=self.registration.scope;
