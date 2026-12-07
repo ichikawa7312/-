@@ -1,0 +1,26 @@
+name: Arukulog photo ledger modal regression
+on:
+  pull_request:
+    paths:
+      - 'sentlog-next/editor/photo-ledger.js'
+      - 'sentlog-next/dist/editor/photo-ledger.js'
+      - 'sentlog-next/editor/field-tools.js'
+      - 'sentlog-next/dist/editor/field-tools.js'
+      - 'sentlog-next/sw.js'
+      - 'sentlog-next/dist/sw.js'
+      - 'sentlog-next/tests/photo-ledger-modal-style.test.mjs'
+      - '.github/workflows/arukulog-ledger-modal-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run direct-entry CSS regression test
+        run: node --test sentlog-next/tests/photo-ledger-modal-style.test.mjs
