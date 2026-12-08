@@ -26,6 +26,9 @@ ASSETS = (
     'device-backup-download/sw.js',
     'original-photo-zip.js',
     'blob-sha256.js',
+    # Read-only, project-scoped CSV export is available offline once installed.
+    'comment-list.html',
+    'record-collaboration.js',
 )
 for name in ASSETS:
     if not (APP / name).is_file():

@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>セントログ コメント一覧CSV</title>
+<style>
+body{margin:0;background:#f1f5f9;color:#172534;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:760px;margin:auto;padding:20px 16px}
+section{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:17px;margin:14px 0}
+h1{font-size:23px;margin:0 0 12px}p{margin:8px 0}
+button,select{font:inherit;min-height:48px;border-radius:9px;padding:9px 12px}
+button{background:#174a70;border:1px solid #174a70;color:#fff;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+select{max-width:100%;width:100%;border:1px solid #94a3b8;background:#fff}
+label{display:block;font-weight:600;margin:12px 0 6px}
+small{display:block;color:#475569}
+a{color:#174a70}
+#result{white-space:pre-wrap;overflow-wrap:anywhere}
+.note{border-left:5px solid #b45309}
+</style>
+</head>
+<body>
+<main>
+<a href="./index.html">セントログに戻る</a>
+<h1>コメント一覧をExcelに出力</h1>
+<section class="note">
+<p>保存済みの変状コメントを、案件ごとにCSV形式で書き出します。図面・写真・コメント・同期データは変更しません。</p>
+<p><strong>この端末に保存されている記録だけが対象です。</strong> 他端末の未受信データや、保存前のコメントは含まれません。実際に記録のあるセントログと同じ起動元で開いてください。</p>
+<small>この機能はバックアップではありません。端末データの初期化・削除には使用しないでください。</small>
+</section>
+<section>
+<button type="button" id="load">端末内の案件を確認</button>
+<label for="project">出力する案件</label>
+<select id="project" disabled><option value="">先に案件を確認してください</option></select>
+<p><button type="button" id="export" disabled>この案件のコメント一覧CSVを保存</button></p>
+<p id="status" role="status">未確認</p>
+<div id="result"></div>
+</section>
+</main>
+<script src="./record-collaboration.js"></script>
+<script>
+(()=>{
+'use strict';
+const DB='surveyFieldNoteDB',STORE='files',PREFIX='__sentlog_record__:',WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:';
+const $=id=>document.getElementById(id);
+let projects=[],busy=false;
+const text=value=>value===null||value===undefined?'':String(value);
+function openDb(){
+ return new Promise((resolve,reject)=>{
+  const request=indexedDB.open(DB);
+  request.onsuccess=()=>resolve(request.result);
+  request.onerror=()=>reject(request.error||Error('端末の記録を読み取れません'));
+  request.onupgradeneeded=()=>{try{request.transaction.abort()}catch{} reject(Error('この起動元には既存の記録がありません。保存領域を新規作成せずに終了しました。'));};
+ });
+}
+function read(db,key){
+ return new Promise((resolve,reject)=>{
+  const tx=db.transaction(STORE,'readonly'),req=tx.objectStore(STORE).get(PREFIX+key);
+  req.onsuccess=()=>resolve(req.result??null);
+  req.onerror=()=>reject(req.error||Error('記録を読み取れません'));
+ });
+}
+function legacyComment(shape){
+ if(!shape||typeof shape!=='object')return '';
+ for(const key of ['memo','comment','comments','note','notes','remarks','remark']){
+  const value=shape[key];
+  if(typeof value==='string'&&value.trim())return value;
+  if(Array.isArray(value)&&value.length)return value.map(text).join('\n');
+ }
+ return '';
+}
+function commentOf(shape){
+ const prior=legacyComment(shape);
+ if(!shape?.collab)return {comment:prior,warning:''};
+ if(!window.SentlogRecordCollaboration?.view)return {comment:prior,warning:'共同編集履歴の読取機能がありません（要確認）'};
+ try{
+  const view=window.SentlogRecordCollaboration.view(shape);
+  const comments=view.comments.filter(row=>!row.deleted);
+  const comment=comments.map(row=>row.text).join('\n\n');
+  const warnings=[];
+  if(comments.some(row=>row.conflict))warnings.push('コメントの競合あり');
+  if(text(shape.memo)!==comment)warnings.push('保存表示と共同編集履歴に差異あり');
+  return {comment,warning:warnings.join(' / ')};
+ }catch(error){
+  return {comment:prior,warning:'共同編集履歴の読取不可（要確認）'};
+ }
+}
+function csvCell(value){
+ const original=text(value);
+ const safe=/^[\s\uFEFF]*[=+\-@]/.test(original)?"'"+original:original;
+ return '"'+safe.replace(/"/g,'""')+'"';
+}
+function csvContent(rows){
+ return '\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n')+'\r\n';
+}
+function filename(name){
+ return (text(name).replace(/[\\/:*?"<>|\x00-\x1F]/g,'_').trim().slice(0,50).replace(/[. ]+$/,'')||'案件');
+}
+function save(name,content){
+ const blob=new Blob([content],{type:'text/csv;charset=utf-8'});
+ const url=URL.createObjectURL(blob),link=document.createElement('a');
+ link.href=url;link.download=name;document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),60000);
+}
+$('load').onclick=async()=>{
+ if(busy)return;busy=true;$('load').disabled=true;$('export').disabled=true;$('project').disabled=true;
+ $('status').textContent='案件を確認中';$('result').textContent='';
+ let db;
+ try{
+  db=await openDb();
+  if(!db.objectStoreNames.contains(STORE))throw Error('保存済み記録のストアがありません');
+  const raw=await read(db,WS);
+  if(!raw)throw Error('この起動元の保存領域に案件一覧がありません');
+  const workspace=JSON.parse(raw);
+  if(!Array.isArray(workspace.projects))throw Error('案件一覧の形式を確認できません');
+  projects=workspace.projects.filter(p=>p&&p.id!==undefined&&Array.isArray(p.drawings));
+  if(projects.length!==workspace.projects.length)throw Error('一部の案件情報が不正です。安全のため出力を停止しました');
+  const select=$('project');select.replaceChildren();
+  for(const p of projects){
+   const option=document.createElement('option');option.value=text(p.id);
+   option.textContent=(text(p.name)||'名称未設定')+'（'+p.drawings.length+'図面）';
+   select.append(option);
+  }
+  if(!projects.length){$('status').textContent='保存済み案件がありません';return;}
+  select.disabled=false;$('export').disabled=false;
+  $('status').textContent=projects.length+'案件を確認しました。出力する案件を選んでください。';
+ }catch(error){
+  projects=[];$('status').textContent='確認できませんでした：'+(error?.message||text(error));
+ }finally{db?.close();busy=false;$('load').disabled=false;}
+};
+$('export').onclick=async()=>{
+ if(busy)return;
+ const project=projects.find(p=>text(p.id)===$('project').value);
+ if(!project){$('status').textContent='先に案件を選んでください';return;}
+ busy=true;$('export').disabled=true;$('load').disabled=true;$('project').disabled=true;
+ $('status').textContent='コメントを読み取り中';$('result').textContent='';
+ let db;
+ try{
+  db=await openDb();
+  if(!db.objectStoreNames.contains(STORE))throw Error('記録ストアがありません');
+  const raw=await read(db,WS);
+  if(!raw)throw Error('案件一覧が見つかりません');
+  const latest=JSON.parse(raw).projects?.find(p=>text(p.id)===text(project.id));
+  if(!latest||!Array.isArray(latest.drawings))throw Error('案件情報が変わりました。案件を再確認してください');
+  const header=['案件名','図面名','変状番号','変状名称','コメント','確認事項','図面内順番','記録ID'];
+  const rows=[header],missing=[];let drawingsRead=0,warnings=0;
+  for(const drawing of latest.drawings){
+   const body=await read(db,DRAW+drawing.id);
+   if(body===null){missing.push(text(drawing.name||drawing.id)+'：図面記録なし');continue;}
+   let state;
+   try{state=JSON.parse(body);}
+   catch{missing.push(text(drawing.name||drawing.id)+'：図面記録の解析不可');continue;}
+   if(!Array.isArray(state.shapes)){missing.push(text(drawing.name||drawing.id)+'：変状一覧の形式が不正');continue;}
+   drawingsRead++;
+   state.shapes.forEach((shape,index)=>{
+    const {comment,warning}=commentOf(shape);
+    if(!comment.trim()&&!warning)return;
+    if(warning)warnings++;
+    const number=shape?.globalNo??shape?.recordNo??shape?.typeNo??shape?.autoLabel??'';
+    const type=shape?.name??shape?.damageName??shape?.type??'';
+    rows.push([text(latest.name),text(drawing.name),number,type,comment,warning,index+1,text(shape?.id)]);
+   });
+  }
+  if(missing.length){
+   $('status').textContent='一部の図面を読み取れないため、出力を停止しました。端末の保存状況を確認してください。';
+   $('result').textContent='読取済み '+drawingsRead+'図面 / 読めない図面 '+missing.length+'件\n'+missing.join('\n');
+   return;
+  }
+  const stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\..*$/,'').replace('T','_');
+  save('セントログ_'+filename(latest.name)+'_コメント一覧_'+stamp+'.csv',csvContent(rows));
+  $('status').textContent='CSVの保存を開始しました。端末のダウンロードを確認してください。';
+  $('result').textContent='案件：'+text(latest.name)+'\n読取図面：'+drawingsRead+'枚 / コメントのある記録：'+(rows.length-1)+'件 / 要確認：'+warnings+'件';
+ }catch(error){
+  $('status').textContent='出力できませんでした：'+(error?.message||text(error));
+ }finally{db?.close();busy=false;$('export').disabled=false;$('load').disabled=false;$('project').disabled=false;}
+};
+})();
+</script>
+</body>
+</html>
