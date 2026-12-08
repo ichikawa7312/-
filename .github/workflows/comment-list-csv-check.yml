@@ -1,0 +1,27 @@
+name: Sentlog comment list CSV safety check
+on:
+  push:
+    branches:
+      - 'feature/sentlog-comment-list-*'
+  pull_request:
+    paths:
+      - 'sentlog/comment-list.html'
+      - 'sentlog/app-settings.js'
+      - 'sentlog/index.html'
+      - 'sentlog/sw.js'
+      - 'tests/sentlog_comment_list.test.cjs'
+      - '.github/workflows/comment-list-csv-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test read-only project-scoped comment CSV
+        run: node tests/sentlog_comment_list.test.cjs
