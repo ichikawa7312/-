@@ -22,15 +22,15 @@
 #sentlogSettingsModal .modal-title{align-items:center;margin-bottom:16px;}
 #sentlogSettingsModal h2{font-size:18px;margin:0;}
 #sentlogSettingsModal button{min-height:44px;touch-action:manipulation;}
-#sentlogBackupSection{border:1px solid var(--line);border-radius:10px;padding:0 14px;}
-#sentlogBackupSection summary{padding:12px 0;min-height:48px;font-size:14px;font-weight:600;cursor:pointer;touch-action:manipulation;}
-#sentlogBackupSection p{font-size:13px;line-height:1.65;color:#4b5563;margin:0 0 10px;overflow-wrap:anywhere;}
-#sentlogBackupSection .sl-backup-action{padding:12px 0 16px;border-top:1px solid #e5e7eb;}
+#sentlogBackupSection,#sentlogCommentExportSection{border:1px solid var(--line);border-radius:10px;padding:0 14px;}
+#sentlogBackupSection summary,#sentlogCommentExportSection summary{padding:12px 0;min-height:48px;font-size:14px;font-weight:600;cursor:pointer;touch-action:manipulation;}
+#sentlogBackupSection p,#sentlogCommentExportSection p{font-size:13px;line-height:1.65;color:#4b5563;margin:0 0 10px;overflow-wrap:anywhere;}
+#sentlogBackupSection .sl-backup-action,#sentlogCommentExportSection .sl-backup-action{padding:12px 0 16px;border-top:1px solid #e5e7eb;}
 #sentlogBackupSection .sl-backup-action button{width:100%;font-size:13px;}
 #sentlogBackupSection .sl-backup-warning{color:#92400e;}
 #sentlogDeviceOneZipEntry{padding:12px 0 16px;}
-#sentlogDeviceOneZipLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
-#sentlogDeviceOneZipLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
+#sentlogDeviceOneZipLink,#sentlogCommentListLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
+#sentlogDeviceOneZipLink:focus-visible,#sentlogCommentListLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
 
 `;
   document.head.appendChild(style);
@@ -49,6 +49,14 @@
   overlay.setAttribute('aria-hidden','true');
   overlay.innerHTML=`<div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="sentlogSettingsTitle" tabindex="-1">
     <div class="modal-title"><h2 id="sentlogSettingsTitle">設定</h2><button id="sentlogSettingsClose" type="button">閉じる</button></div>
+    <details id="sentlogCommentExportSection">
+      <summary>コメント一覧（Excel）</summary>
+      <div class="sl-backup-action">
+        <p>この端末に保存済みの変状コメントを、案件ごとにCSV形式で書き出します。図面や写真のデータは変更しません。</p>
+        <a id="sentlogCommentListLink" href="./comment-list.html" target="_self">コメント一覧CSVを出力</a>
+        <p>保存していない入力や、ほかの端末から未受信の記録は含まれません。コメントを保存してから開いてください。</p>
+      </div>
+    </details>
     <details id="sentlogBackupSection">
       <summary>バックアップ</summary>
       <div class="sl-backup-action" id="sentlogDeviceOneZipEntry">
