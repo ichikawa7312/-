@@ -29,8 +29,10 @@
 #sentlogBackupSection .sl-backup-action button{width:100%;font-size:13px;}
 #sentlogBackupSection .sl-backup-warning{color:#92400e;}
 #sentlogDeviceOneZipEntry{padding:12px 0 16px;}
-#sentlogDeviceOneZipLink,#sentlogCommentListLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
-#sentlogDeviceOneZipLink:focus-visible,#sentlogCommentListLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
+#sentlogDeviceOneZipLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
+#sentlogCommentListLink{display:block;min-height:48px;padding:13px 12px;border-radius:8px;border:1px solid #174a70;background:#174a70;color:white;text-align:center;text-decoration:none;font-weight:600;font-size:14px;touch-action:manipulation;}
+#sentlogDeviceOneZipLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
+#sentlogCommentListLink:focus-visible{outline:3px solid #b87818;outline-offset:3px;}
 
 `;
   document.head.appendChild(style);
