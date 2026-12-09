@@ -1,0 +1,295 @@
+'use strict';
+/* Synthetic two-project fixtures. Never connect to Supabase or user storage. */
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
+const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+const path=require('node:path');
+const ROOT=path.join(__dirname,'..');
+const WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:',SYNC='sentlogCloudProjectSyncV2:',PREFIX='__sentlog_record__:';
+const META='__sentlog_records_meta_v130__',ARCHIVE='__sentlog_records_archive_v130__',LOG='sentlog_delta_journal_v1',CONTROL='sentlog_delta_control_v1';
+const TOMBSTONES='sentlogDeviceProjectPurgesV1';
+const A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const CA='cccccccc-cccc-4ccc-8ccc-cccccccccccc',CB='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const OWNER='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',DEVICE='ffffffff-ffff-4fff-8fff-ffffffffffff';
+const DA='drawing-a',DAR='drawing-a-retired',DB='drawing-b';
+const scopes={a:{ownerId:OWNER,projectId:CA,deviceId:DEVICE},b:{ownerId:OWNER,projectId:CB,deviceId:DEVICE}};
+const databases=[['surveyFieldNoteDB',2,['files',LOG,CONTROL]],['sentlog-original-photos-v1',1,['photos','meta']],['sentlog-delta-migration-v1',1,['sessions','items']],['sentlog-delta-assets-v1',1,['assets']],['sentlog-delta-v1',1,['replicas']]];
+const text=value=>JSON.stringify(value);
+const cutoffKey=id=>'cutoff-file:'+text(['binding-'+id,0]);
+const blob=value=>new Blob([value],{type:'image/jpeg'});
+const scalar=value=>value===undefined?'__undefined__':value;
+function storage(initial={}){
+ const values=new Map(Object.entries(initial));
+ return {get length(){return values.size;},key:i=>[...values.keys()][i]??null,getItem:key=>values.get(String(key))??null,
+ setItem:(key,value)=>values.set(String(key),String(value)),removeItem:key=>values.delete(String(key)),values};
+}
+function locks(blocked=new Set()){
+ const busy=new Set(),calls=[];
+ return {calls,busy,blocked,async request(name,options,run){
+  calls.push({name,options});
+  if(blocked.has(name)||busy.has(name))return run(null);
+  busy.add(name);try{return await run({name,mode:'exclusive'});}finally{busy.delete(name);}
+ }};
+}
+function open(factory,name,version,stores){
+ return new Promise((resolve,reject)=>{const q=factory.open(name,version);q.onupgradeneeded=()=>{
+  for(const s of stores){const store=q.result.createObjectStore(s,name==='sentlog-original-photos-v1'&&s==='meta'?{keyPath:'key'}:undefined);
+   if(name==='sentlog-original-photos-v1'&&s==='meta'){store.createIndex('projectId','projectId');store.createIndex('createdAt','createdAt');store.createIndex('exportedAt','exportedAt');}
+  }
+ };q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+}
+async function transaction(factory,name,mode,action){
+ const config=databases.find(x=>x[0]===name),db=await open(factory,...config);
+ try{return await new Promise((resolve,reject)=>{const tx=db.transaction(config[2],mode);let value;
+  tx.oncomplete=()=>resolve(value);tx.onabort=()=>reject(tx.error||Error('transaction aborted'));tx.onerror=()=>{};
+  try{value=action(tx);}catch(error){tx.abort();reject(error);}
+ });}finally{db.close();}
+}
+async function write(factory,name,rows){return transaction(factory,name,'readwrite',tx=>{
+ for(const [store,key,value]of rows){const s=tx.objectStore(store);if(s.keyPath)s.put(value);else s.put(value,key);}
+});}
+async function read(factory,name){const result={};await transaction(factory,name,'readonly',tx=>{
+ for(const storeName of tx.objectStoreNames){const store=tx.objectStore(storeName),entries=[];result[storeName]=entries;
+  const q=store.openCursor();q.onsuccess=()=>{const c=q.result;if(!c)return;entries.push([c.key,c.value]);c.continue();};
+ }
+});return result;}
+async function canonical(value){
+ if(value instanceof Blob)return {__blob:Buffer.from(await value.arrayBuffer()).toString('hex'),type:value.type};
+ if(value instanceof ArrayBuffer)return {__arrayBuffer:Buffer.from(value).toString('hex')};
+ if(Array.isArray(value))return Promise.all(value.map(canonical));
+ if(value&&typeof value==='object'){const out={};for(const k of Object.keys(value).sort())out[k]=await canonical(value[k]);return out;}
+ return scalar(value);
+}
+async function snapshot(f){const result={local:[...f.localStorage.values].sort(([a],[b])=>a.localeCompare(b))};for(const [name]of databases)result[name]=await read(f.indexedDB,name);return canonical(result);}
+function state(id,name){return {name,shapes:[{id:'record-'+id,type:'crack',memo:'memo '+id,photos:[{id:'photo-'+id,name:'test.jpg'}]}],collabDeletedRecords:[]};}
+async function fixture(options={}){
+ const indexedDB=new IDBFactory(),localStorage=storage(),lockManager=locks(),states={a:state(DA,'A'),ar:state(DAR,'A retired'),b:state(DB,'B')};
+ const projects=[{id:A,name:'Delete target',drawings:[{id:DA,name:'A.pdf'}],deltaMetadata:{retainedDrawings:[{meta:{id:DAR,name:'A deleted drawing.pdf'},state:states.ar}]}},
+  {id:B,name:'Keep target',drawings:[{id:DB,name:'B.pdf'}]}];
+ if(options.sharedDrawing)projects[1].drawings.push({id:DA,name:'shared A drawing'});
+ const workspace={projects},raw=text(workspace),rawB=text({projects:[projects[1]]});
+ localStorage.setItem('sentlogRecordsReadyV130','1');
+ localStorage.setItem('sentlogCloudSessionV1',text({access_token:'synthetic-do-not-send',user:{id:OWNER}}));
+ localStorage.setItem('sentlogCloudDeviceV1',DEVICE);
+ localStorage.setItem('unrelated-shinwa-setting','must remain');
+ const fileA=blob('A current photo bytes'),fileB=blob('B current photo bytes'),oldA=blob('A historic bytes'),oldB=blob('B historic bytes');
+ const scopeA=text(Object.values(scopes.a)),scopeB=text(Object.values(scopes.b));
+ const makeBinding=(id,scope,project,draw)=>({version:1,kind:'binding',id:'binding-'+id,localProjectId:id,scope,phase:'active',baselineId:'baseline-'+id,actor:{deviceId:DEVICE,deviceName:'Synthetic phone'},metadataRecords:{},cutoffSeq:0,ackedSeq:3,
+  cutoff:{version:1,kind:'sentlog-journal-cutoff',bindingId:'binding-'+id,localProjectId:id,scope,cutoffSeq:0,snapshot:{project,drawings:[{meta:project.drawings[0],state:states[draw]}]},
+   rawEntries:[[WS,raw],[DRAW+project.drawings[0].id,text(states[draw])]],files:[{key:'photo:'+project.drawings[0].id+':photo-'+project.drawings[0].id,valueRef:cutoffKey(id)}]}});
+ const rowA={version:1,kind:'sentlog-app-intent',id:'wal-a',seq:1,projectIds:[A],drawingIds:[DA],workspaceBefore:raw,workspaceAfter:raw,
+  contexts:[{operation:'file-write',context:{projectId:A}}],changes:[{key:DRAW+DA,before:text(states.a),after:text(states.a)}],files:[{key:'photo:'+DA+':photo-'+DA,before:oldA,after:fileA}]};
+ const rowB={version:1,kind:'sentlog-app-intent',id:'wal-b',seq:2,projectIds:[B],drawingIds:[DB],workspaceBefore:rawB,workspaceAfter:rawB,
+  contexts:[{operation:'file-write',context:{projectId:B}}],changes:[{key:DRAW+DB,before:text(states.b),after:text(states.b)}],files:[{key:'photo:'+DB+':photo-'+DB,before:oldB,after:fileB}]};
+ const mixed={version:1,kind:'sentlog-app-intent',id:'wal-mixed',seq:3,projectIds:[A,B],drawingIds:[DA,DB],workspaceBefore:raw,workspaceAfter:raw,
+  contexts:[],changes:[{key:WS,before:raw,after:raw},{key:DRAW+DA,before:text(states.a),after:text(states.a)},{key:DRAW+DB,before:text(states.b),after:text(states.b)}],
+  files:[{key:'photo:'+DA+':photo-'+DA,before:oldA,after:fileA},{key:'photo:'+DB+':photo-'+DB,before:oldB,after:fileB}]};
+ await write(indexedDB,'surveyFieldNoteDB',[
+  ['files',PREFIX+WS,raw],['files',PREFIX+DRAW+DA,text(states.a)],['files',PREFIX+DRAW+DAR,text(states.ar)],['files',PREFIX+DRAW+DB,text(states.b)],
+  ['files',PREFIX+SYNC+A,text({cloudProjectId:CA,revision:9})],['files',PREFIX+SYNC+B,text({cloudProjectId:CB,revision:9})],
+  ['files',META,{schema:1,revision:7,migratedAt:'2026-01-01T00:00:00Z',legacyCount:0}],
+  ['files',ARCHIVE,{migratedAt:'2026-01-01T00:00:00Z',entries:[[WS,raw],[DRAW+DA,text(states.a)],[DRAW+DB,text(states.b)]]}],
+  ['files','background:'+DA,blob('A PDF bytes')],['files','background:'+DAR,blob('A retained PDF bytes')],['files','background:'+DB,blob('B PDF bytes')],
+  ['files','photo:'+DA+':photo-'+DA,fileA],['files','photo:'+DB+':photo-'+DB,fileB],
+  ['files','page-replace-backup:'+DA,blob('A old PDF bytes')],['files','page-replace-backup-meta:'+DA,{drawingId:DA}],
+  [LOG,1,rowA],[LOG,2,rowB],[LOG,3,mixed],
+  [CONTROL,'clock',3],[CONTROL,'file:photo:'+DA+':photo-'+DA,2],[CONTROL,'file:photo:'+DB+':photo-'+DB,2],
+  [CONTROL,'binding:'+A,makeBinding(A,scopes.a,projects[0],'a')],[CONTROL,'binding:'+B,makeBinding(B,scopes.b,projects[1],'b')],
+  [CONTROL,cutoffKey(A),{version:1,kind:'cutoff-file',id:cutoffKey(A),bindingId:'binding-'+A,revision:1,localProjectId:A,scope:scopes.a,key:'photo:'+DA+':photo-'+DA,value:oldA}],
+  [CONTROL,cutoffKey(B),{version:1,kind:'cutoff-file',id:cutoffKey(B),bindingId:'binding-'+B,revision:1,localProjectId:B,scope:scopes.b,key:'photo:'+DB+':photo-'+DB,value:oldB}],
+ ]);
+ await write(indexedDB,'sentlog-original-photos-v1',[
+  ['photos',DA+':photo-'+DA,blob('A camera original bytes')],['meta',null,{key:DA+':photo-'+DA,projectId:A,drawingId:DA,photoId:'photo-'+DA,size:23,createdAt:1}],
+  ['photos',DB+':photo-'+DB,blob('B camera original bytes')],['meta',null,{key:DB+':photo-'+DB,projectId:B,drawingId:DB,photoId:'photo-'+DB,size:23,createdAt:2}],
+ ]);
+ await write(indexedDB,'sentlog-delta-migration-v1',[
+  ['sessions',[scopeA,'migration-a'],{version:1,id:'migration-a',localProjectId:A,scope:scopes.a,manifest:[]}],
+  ['sessions',[scopeB,'migration-b'],{version:1,id:'migration-b',localProjectId:B,scope:scopes.b,manifest:[]}],
+  ['items',[scopeA,'migration-a',0],{index:0,descriptor:{key:text(['photo','photo:'+DA+':photo-'+DA])},value:oldA}],
+  ['items',[scopeB,'migration-b',0],{index:0,descriptor:{key:text(['photo','photo:'+DB+':photo-'+DB])},value:oldB}],
+ ]);
+ await write(indexedDB,'sentlog-delta-assets-v1',[
+  ['assets',text([OWNER,CA,DEVICE,'asset-a']),{scope:scopes.a,reference:{ownerId:OWNER,projectId:CA,assetId:'asset-a',drawingId:DA},blob:fileA}],
+  ['assets',text([OWNER,CB,DEVICE,'asset-b']),{scope:scopes.b,reference:{ownerId:OWNER,projectId:CB,assetId:'asset-b',drawingId:DB},blob:fileB}],
+ ]);
+ await write(indexedDB,'sentlog-delta-v1',[
+  ['replicas',scopeA,{storageVersion:1,revision:1,scope:scopes.a,state:{version:2,scope:scopes.a,cursor:3,records:{[DA+'|record']:states.a},outbox:[]}}],
+  ['replicas',scopeB,{storageVersion:1,revision:1,scope:scopes.b,state:{version:2,scope:scopes.b,cursor:3,records:{[DB+'|record']:states.b},outbox:[]}}],
+ ]);
+ return {indexedDB,localStorage,locks:lockManager,projects,states,raw,rawB,scopeA,scopeB};
+}
+function client(f,extra={}){
+ const core=require(path.join(ROOT,'sentlog/device-project-purge-store.js'));
+ return core.create({indexedDB:f.indexedDB,IDBKeyRange,localStorage:f.localStorage,locks:f.locks,now:()=>Date.parse('2026-12-09T15:00:00Z'),...extra});
+}
+const purgeOptions={localProjectId:A,expectedName:'Delete target',confirmed:true};
+async function preservedB(f,before){
+ const after=await snapshot(f),main=after.surveyFieldNoteDB,oldMain=before.surveyFieldNoteDB;
+ for(const key of [PREFIX+DRAW+DB,PREFIX+SYNC+B,'background:'+DB,'photo:'+DB+':photo-'+DB])
+  assert.deepEqual(main.files.find(x=>x[0]===key),oldMain.files.find(x=>x[0]===key),'other project file: '+key);
+ assert.deepEqual(main[LOG].find(x=>x[0]===2),oldMain[LOG].find(x=>x[0]===2),'unrelated journal row remains byte for byte');
+ assert.deepEqual(main[CONTROL].find(x=>x[0]===cutoffKey(B)),oldMain[CONTROL].find(x=>x[0]===cutoffKey(B)),'unrelated cutoff photo preserved');
+ for(const name of ['sentlog-original-photos-v1','sentlog-delta-migration-v1','sentlog-delta-assets-v1','sentlog-delta-v1']){
+  for(const [store,rows]of Object.entries(after[name]))for(const row of rows){
+   if(JSON.stringify(row[0]).includes(DB)||JSON.stringify(row[0]).includes(CB)){
+    assert.deepEqual(row,before[name][store].find(x=>text(x[0])===text(row[0])),'other project '+name+'/'+store);
+   }
+  }
+ }
+ assert.equal(f.localStorage.getItem('unrelated-shinwa-setting'),'must remain');
+ assert.equal(f.localStorage.getItem('sentlogCloudSessionV1'),before.local.find(x=>x[0]==='sentlogCloudSessionV1')[1]);
+ return after;
+}
+async function assertDeleted(f,before){
+ const after=await preservedB(f,before),main=after.surveyFieldNoteDB;
+ const workspace=JSON.parse(main.files.find(x=>x[0]===PREFIX+WS)[1]);
+ assert.deepEqual(workspace.projects.map(p=>p.id),[B]);
+ assert.equal(main.files.filter(x=>typeof x[0]==='string'&&[DA,DAR].some(id=>x[0]===PREFIX+DRAW+id||x[0]==='background:'+id||x[0].startsWith('photo:'+id+':'))).length,0);
+ const mixed=main[LOG].find(x=>x[0]===3)?.[1];
+ assert(mixed,'mixed journal with other-project content must remain');
+ assert.deepEqual(mixed.projectIds,[B]);
+ assert.deepEqual(mixed.drawingIds,[DB]);
+ assert.equal(mixed.files.length,1);assert.equal(mixed.files[0].key,'photo:'+DB+':photo-'+DB);
+ assert.equal(main[CONTROL].some(x=>x[0]==='binding:'+A||x[0]===cutoffKey(A)),false);
+ for(const name of ['sentlog-delta-migration-v1','sentlog-delta-assets-v1','sentlog-delta-v1']){
+  for(const rows of Object.values(after[name]))for(const row of rows)assert(!JSON.stringify(row[0]).includes(CA),'selected scoped rows removed: '+name);
+ }
+ for(const rows of Object.values(after['sentlog-original-photos-v1']))assert(rows.every(x=>!String(x[0]).startsWith(DA+':')),'camera original removed');
+ assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleted');
+ return after;
+}
+const cases=[];
+function test(name,run){cases.push({name,run});}
+test('full local project cleanup removes five stores and history while retaining unrelated data',async()=>{
+ const f=await fixture(),before=await snapshot(f),progress=[];const c=client(f);
+ const scan=await c.inspect();assert(scan.projects.some(x=>x.localProjectId===A));assert(scan.projects.some(x=>x.localProjectId===B));
+ await c.purge({...purgeOptions,onProgress:value=>progress.push(value)});await assertDeleted(f,before);
+ assert(f.locks.calls.some(x=>x.name==='sentlog-record-writer-v130'));
+ assert(f.locks.calls.some(x=>x.name==='sentlog-original-photo-export-source-v1'));
+ assert(f.locks.calls.every(x=>x.options.ifAvailable===true),'never wait behind another editing tab');
+});
+test('wrong project name and missing confirmation are rejected without data mutation',async()=>{
+ const f=await fixture(),before=await snapshot(f),c=client(f);
+ await assert.rejects(c.purge({...purgeOptions,expectedName:'wrong'}));assert.deepEqual(await snapshot(f),before);
+ await assert.rejects(c.purge({...purgeOptions,confirmed:false}));assert.deepEqual(await snapshot(f),before);
+});
+test('active editor and original export locks reject deletion without changes',async()=>{
+ for(const name of ['sentlog-record-writer-v130','sentlog-original-photo-export-source-v1']){
+  const f=await fixture(),before=await snapshot(f);f.locks.blocked.add(name);
+  await assert.rejects(client(f).purge(purgeOptions));assert.deepEqual(await snapshot(f),before);
+ }
+});
+test('corrupt deletion markers fail closed before deleting any project',async()=>{
+ const f=await fixture();f.localStorage.setItem(TOMBSTONES,'{broken');const before=await snapshot(f);
+ await assert.rejects(client(f).purge(purgeOptions));assert.deepEqual(await snapshot(f),before);
+});
+test('shared drawing ownership is rejected instead of deleting another project files',async()=>{
+ const f=await fixture({sharedDrawing:true}),before=await snapshot(f);
+ await assert.rejects(client(f).purge(purgeOptions));assert.deepEqual(await snapshot(f),before);
+});
+test('completed deletion can be safely retried and must still match selected project name',async()=>{
+ const f=await fixture(),c=client(f),before=await snapshot(f);await c.purge(purgeOptions);await assertDeleted(f,before);
+ await assert.rejects(c.purge({...purgeOptions,expectedName:'wrong'}));
+ await c.purge(purgeOptions);await assertDeleted(f,before);
+});
+test('interrupted local deletion resumes from its durable marker and preserves other project',async()=>{
+ const f=await fixture(),before=await snapshot(f);let stopped=false;
+ const c=client(f,{onCheckpoint:()=>{if(!stopped){stopped=true;throw Error('simulated browser shutdown');}}});
+ await assert.rejects(c.purge(purgeOptions),/simulated browser shutdown/);assert(stopped,'checkpoint interruption hook reached');
+ await preservedB(f,before);
+ assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+ await client(f).purge(purgeOptions);await assertDeleted(f,before);
+});
+test('cross-project immutable fixture contains no deleted bytes after cleanup',async()=>{
+ const f=await fixture(),before=await snapshot(f);await client(f).purge(purgeOptions);const after=await assertDeleted(f,before);
+ const serialized=JSON.stringify(after);
+ for(const bytes of ['A current photo bytes','A historic bytes','A camera original bytes','A retained PDF bytes','A old PDF bytes']){
+  assert(!serialized.includes(Buffer.from(bytes).toString('hex')),'selected bytes still retained: '+bytes);
+ }
+ assert(serialized.includes(Buffer.from('B historic bytes').toString('hex')),'other project retained preimage missing');
+});
+test('another project claiming a mixed journal row blocks deletion before its proof is changed',async()=>{
+ const f=await fixture();await write(f.indexedDB,'surveyFieldNoteDB',[[CONTROL,'claim:'+B,{version:1,kind:'claim',id:'claim-b',localProjectId:B,scope:scopes.b,rowIds:['wal-mixed']}]]);
+ const before=await snapshot(f);await assert.rejects(client(f).purge(purgeOptions));assert.deepEqual(await snapshot(f),before);
+});
+test('mismatched scoped asset identity blocks deletion before any file is removed',async()=>{
+ const f=await fixture();await write(f.indexedDB,'sentlog-delta-assets-v1',[
+  ['assets',text([OWNER,CB,DEVICE,'bad-key']),{scope:scopes.a,reference:{ownerId:OWNER,projectId:CA,assetId:'bad-key',drawingId:DA},blob:blob('must not be deleted under mismatched identity')}]
+ ]);
+ const before=await snapshot(f);await assert.rejects(client(f).purge(purgeOptions));assert.deepEqual(await snapshot(f),before);
+});
+test('every committed database stage supports interruption and exact same-project resumption',async()=>{
+ const f=await fixture(),stages=[];await client(f,{onCheckpoint:({stage})=>stages.push(stage)}).purge(purgeOptions);
+ assert(stages.length>=9,'all independent stores and main journal/files reached');
+ for(let stopAt=0;stopAt<stages.length;stopAt++){
+  const g=await fixture(),before=await snapshot(g);let n=0;
+  await assert.rejects(client(g,{onCheckpoint:()=>{if(n++===stopAt)throw Error('cut after stage '+stopAt);}}).purge(purgeOptions),/cut after stage/);
+  await preservedB(g,before);
+  assert.equal(JSON.parse(g.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+  await assert.rejects(client(g).purge({...purgeOptions,expectedName:'wrong project'}));
+  await client(g).purge(purgeOptions);await assertDeleted(g,before);
+ }
+});
+test('cursor batch interruption resumes without skipping selected files or collecting all Blobs',async()=>{
+ const f=await fixture(),rows=[];
+ for(let i=0;i<190;i++)rows.push(['files','photo:'+DA+':extra-'+String(i).padStart(4,'0'),blob('A extra '+i)]);
+ for(let i=0;i<80;i++)rows.push(['files','photo:'+DB+':extra-'+String(i).padStart(4,'0'),blob('B extra '+i)]);
+ await write(f.indexedDB,'surveyFieldNoteDB',rows);const before=await snapshot(f);let batches=0;
+ await assert.rejects(client(f,{onCheckpoint:({stage})=>{if(stage==='files'&&++batches===2)throw Error('cut second files batch');}}).purge(purgeOptions),/cut second files batch/);
+ await preservedB(f,before);await client(f).purge(purgeOptions);const after=await assertDeleted(f,before);
+ const bRows=before.surveyFieldNoteDB.files.filter(([key])=>key.startsWith('photo:'+DB+':extra-'));
+ for(const row of bRows)assert.deepEqual(after.surveyFieldNoteDB.files.find(([k])=>k===row[0]),row);
+ assert.equal(after.surveyFieldNoteDB.files.filter(([key])=>key.startsWith('photo:'+DA+':extra-')).length,0);
+});
+test('remaining project reopens in the real record store and accepts durable edits after purge',async()=>{
+ const f=await fixture();await client(f).purge(purgeOptions);
+ const testRoot=process.env.SENTLOG_PURGE_TEST_ROOT||ROOT;
+ const context={indexedDB:f.indexedDB,IDBKeyRange,localStorage:f.localStorage,navigator:{userAgent:'Synthetic desktop'},
+  Blob,ArrayBuffer,Uint8Array,TextEncoder,TextDecoder,structuredClone,crypto:webcrypto,console,queueMicrotask,setTimeout,clearTimeout,setInterval,clearInterval,
+  addEventListener(){},removeEventListener(){}};
+ context.window=context;context.globalThis=context;vm.createContext(context);
+ vm.runInContext(fs.readFileSync(path.join(testRoot,'sentlog/device-project-purge-fence.js'),'utf8'),context);
+ vm.runInContext(fs.readFileSync(path.join(testRoot,'sentlog/record-store.js'),'utf8'),context);
+ const records=context.SentlogRecords;await records.init();
+ assert.deepEqual(JSON.parse(records.getItem(WS)).projects.map(p=>p.id),[B]);
+ await records.ensureProjectLoaded?.(B);
+ const changed=JSON.parse(records.getItem(DRAW+DB));changed.shapes[0].memo='durable edit after deleting another project';
+ records.setItem(DRAW+DB,text(changed));await records.flush();
+ await records.writeFile('photo:'+DB+':new-after-delete',blob('B new photo after deletion'));await records.settled();records.assertSafe();
+ const disk=await read(f.indexedDB,'surveyFieldNoteDB');
+ assert.equal(JSON.parse(disk.files.find(([k])=>k===PREFIX+DRAW+DB)[1]).shapes[0].memo,changed.shapes[0].memo);
+ assert.equal(await disk.files.find(([k])=>k==='photo:'+DB+':new-after-delete')[1].text(),'B new photo after deletion');
+ assert.deepEqual(JSON.parse(disk.files.find(([k])=>k===PREFIX+WS)[1]).projects.map(p=>p.id),[B]);
+ const db=await records.openFilesDatabase();db.close();
+});
+test('mixed deferred-retention receipt remains valid for the preserved project after pruning',async()=>{
+ const f=await fixture(),source=fs.readFileSync(path.join(ROOT,'sentlog/record-store.js'),'utf8');
+ // Reuse the producer's actual receipt validator rather than defining a
+ // competing copy of the purge module's transformation rules.
+ const helpers=source.slice(source.indexOf('  function retentionPayload('),source.indexOf('  function makeRetentionReceipt('));
+ const archiveText=source.slice(source.indexOf('  function archiveReleaseText('),source.indexOf('  function archiveReleaseText(')+500).match(/function archiveReleaseText\([^]*?\);}/)[0];
+ const ctx={Blob,scopeKeys:['ownerId','projectId','deviceId'],RETENTION_METADATA_BYTES:10000000,maintenanceProof:()=>false};vm.createContext(ctx);
+ vm.runInContext(archiveText+'\n'+helpers+'\nthis.producer={retentionDescriptor,validRetentionReceipt};',ctx);
+ const row={version:1,kind:'sentlog-app-intent',id:'wal-deferred',seq:4,at:1,mutationKind:'file-write',sourceRevision:7,
+  projectIds:[],drawingIds:[DA,DB],contexts:[],changes:[],files:[
+   {key:'photo:'+DA+':photo-'+DA,before:blob('A deferred retained bytes'),after:null},
+   {key:'photo:'+DB+':photo-'+DB,before:blob('B deferred retained bytes'),after:null}
+  ]};
+ const proof=(projectId,scope,drawingId)=>({localProjectId:projectId,scope,phase:'active',baselineId:'baseline-'+projectId,ackedSeq:10,cutoffSeq:10,drawingIds:[drawingId],
+  baselineProof:{migrationId:'migration-'+projectId,sourceFingerprint:'a'.repeat(64),planSha256:'b'.repeat(64)}});
+ const proofB=proof(B,scopes.b,DB),receipt={version:1,kind:'retention-receipt',rowId:row.id,seq:row.seq,descriptor:ctx.producer.retentionDescriptor(row),resolvedProjectIds:[A,B],proofs:[proof(A,scopes.a,DA),proofB]};
+ assert(ctx.producer.validRetentionReceipt(row,receipt),'fixture satisfies actual record-store receipt validation');
+ await write(f.indexedDB,'surveyFieldNoteDB',[[LOG,4,row],[CONTROL,'retention-receipt:4',receipt],[CONTROL,'clock',4]]);
+ await client(f).purge(purgeOptions);const disk=await read(f.indexedDB,'surveyFieldNoteDB'),next=disk[LOG].find(([k])=>k===4)[1],saved=disk[CONTROL].find(([k])=>k==='retention-receipt:4')[1];
+ assert(ctx.producer.validRetentionReceipt(next,saved),'remaining proof still satisfies actual record-store validator');
+ assert.deepEqual(saved.proofs,[proofB]);assert.deepEqual(saved.resolvedProjectIds,[B]);
+ assert.equal(next.files.length,1);assert.equal(await next.files[0].before.text(),'B deferred retained bytes');
+});
+async function run(){
+ const originalFetch=globalThis.fetch;globalThis.fetch=()=>{throw Error('network request forbidden during device purge');};
+ try{for(const {name,run}of cases){await run();console.log('PASS '+name);}}
+ finally{globalThis.fetch=originalFetch;}
+ console.log('PASS device project purge integration ('+cases.length+' cases)');
+}
+if(require.main===module)run().catch(error=>{console.error(error);process.exitCode=1;});
+module.exports={fixture,client,snapshot,preservedB,assertDeleted,read,write,canonical,purgeOptions,A,B,CA,CB,OWNER,DEVICE,DA,DAR,DB,WS,DRAW,SYNC,PREFIX,META,ARCHIVE,LOG,CONTROL,TOMBSTONES,databases};

@@ -365,6 +365,12 @@ jobs:
           python3 scripts/build_pc_intake.py
           node tests/pc_intake_flow.test.cjs
           python3 scripts/build_shape_dimension_zoom.py
+          python3 scripts/build_device_project_purge.py
+          node tests/device_project_purge_build.test.cjs
+          node tests/device_project_purge_fence.test.cjs
+          node tests/device_project_purge.integration.cjs
+          node --check sentlog/device-project-purge-store.js
+          node --check sentlog/device-project-purge-page.js
           node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -431,6 +437,8 @@ jobs:
                   'delta-sync-app-runtime.js','delta-sync-metadata-ui.js','delta-sync-capacity.js','delta-sync-capacity-gc.js',
                   'delta-sync-drawing-review.js','sync-status.js','sync-work-status.js']
           names+=['pc-intake-entry.js','pc-intake-records.js','pc-intake-round.js','pc-intake-files.js','pc-intake-batch.js']
+          names+=['device-project-purge.html','device-project-purge-store.js',
+                  'device-project-purge-page.js','device-project-purge-fence.js']
           names+=['app-settings.js','device-backup.html','device-backup-core.js','device-backup-ui.js',
                   'device-backup-worker.js','device-backup-download/sw.js',
                   'original-photo-zip.js','blob-sha256.js']

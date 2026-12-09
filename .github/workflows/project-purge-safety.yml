@@ -1,4 +1,4 @@
-name: Sentlog permanent-delete safety checks
+name: Sentlog device project deletion checks
 on:
   push:
     branches:
@@ -6,8 +6,12 @@ on:
   pull_request:
     paths:
       - 'sentlog/project-purge-core.js'
+      - 'sentlog/device-project-purge*'
+      - 'scripts/build_device_project_purge.py'
+      - 'tests/device_project_purge*'
       - 'tests/project_purge_core.test.cjs'
       - '.github/workflows/project-purge-safety.yml'
+      - '.github/workflows/pages.yml'
 permissions:
   contents: read
 jobs:
@@ -22,3 +26,48 @@ jobs:
         run: node --check sentlog/project-purge-core.js
       - name: Verify scope and cross-project safeguards
         run: node tests/project_purge_core.test.cjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned verification dependencies
+        run: |
+          npm install --prefix /tmp/sentlog-validation --ignore-scripts --no-audit --no-fund --save-exact fake-indexeddb@6.2.8 playwright@1.57.0
+          python -m pip install fonttools==4.61.1
+          /tmp/sentlog-validation/node_modules/.bin/playwright install --with-deps chromium webkit
+      - name: Verify isolated deletion and replay fences
+        env:
+          NODE_PATH: /tmp/sentlog-validation/node_modules
+        run: |
+          node --check sentlog/device-project-purge-store.js
+          node --check sentlog/device-project-purge-page.js
+          node tests/device_project_purge_fence.test.cjs
+          node tests/device_project_purge.integration.cjs
+      - name: Build every production stage including deletion
+        env:
+          NODE_PATH: /tmp/sentlog-validation/node_modules
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re,subprocess
+          workflow=Path('.github/workflows/pages.yml').read_text()
+          stages=re.findall(r'^          python3 (scripts/build_[A-Za-z0-9_]+\.py)\s*$', workflow, re.M)
+          assert stages and stages[-1]=='scripts/build_device_project_purge.py'
+          for path in stages:
+              subprocess.run(['python3',path],check=True)
+          print('PASS',len(stages),'production build stages')
+          PY
+          node tests/device_project_purge_build.test.cjs
+      - name: Verify deletion screen in Chromium and WebKit
+        env:
+          NODE_PATH: /tmp/sentlog-validation/node_modules
+        run: |
+          PURGE_BROWSER=chromium node tests/device_project_purge.browser.cjs
+          PURGE_BROWSER=webkit node tests/device_project_purge.browser.cjs
+      - name: Retain synthetic deletion screen evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-project-purge-ui-${{ github.run_id }}
+          path: /tmp/sentlog-purge-*.png
+          if-no-files-found: ignore
+          retention-days: 14

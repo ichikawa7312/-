@@ -1,0 +1,40 @@
+'use strict';
+const assert=require('node:assert/strict');
+let raw=null,reads=0;
+global.localStorage={getItem(key){assert.equal(key,'sentlogDeviceProjectPurgesV1');reads++;return raw;}};
+const F=require('../sentlog/device-project-purge-fence.js');
+const id='one',cloud='cloud-one',drawing='d-one';
+function mark(overrides={}){raw=JSON.stringify({version:1,projects:{[id]:{localProjectId:id,name:'同名案件',status:'deleted',drawingIds:[drawing],cloudProjectId:cloud,...overrides}}});}
+assert.equal(F.assertReady(),true);
+assert.equal(F.isBlocked(id),false);
+mark();
+assert.equal(F.isBlocked(id),true);assert.equal(F.isBlocked({client_key:id,id:cloud}),true);
+assert.equal(F.isBlocked({project_key:id}),true);assert.equal(F.isBlocked({project_id:cloud}),true);assert.equal(F.isBlocked({projectKey:id}),true);assert.equal(F.isBlocked({projectId:cloud}),true);
+assert.equal(F.isBlocked('two'),false);assert.equal(F.isBlocked({name:'同名案件',id:'two'}),false);
+assert.throws(()=>F.assertProjectAllowed(id),/削除済み/);
+assert.equal(F.assertProjectAllowed('two'),true);
+const before={projects:[{id,name:'同名案件'},{id:'two',name:'同名案件'}],extra:'keep'};
+const after=F.filterWorkspace(before);
+assert.deepEqual(after,{projects:[{id:'two',name:'同名案件'}],extra:'keep'});
+assert.equal(before.projects.length,2,'fence never mutates source workspace');
+assert.throws(()=>F.assertWritesAllowed([['surveyFieldNoteWorkspaceV1',JSON.stringify(before)]]),/削除済み/);
+assert.throws(()=>F.assertWritesAllowed([['surveyFieldNoteDrawingV1:'+drawing,'{}']]),/削除済み/);
+assert.throws(()=>F.assertWritesAllowed([['sentlogCloudProjectSyncV2:'+id,'{}']]),/削除済み/);
+assert.equal(F.assertWritesAllowed([['surveyFieldNoteDrawingV1:d-other','{}']]),true);
+assert.equal(F.assertWritesAllowed([['surveyFieldNoteDrawingV1:'+drawing,null]]),true,'removal remains allowed');
+for(const key of ['background:'+drawing,'photo:'+drawing+':photo','dxf-raster:'+drawing+':raster'])assert.throws(()=>F.assertFileAllowed(key),/削除済み/);
+for(const key of ['background:d-two','photo:d-one-extra:photo','photo:d-two:photo'])assert.equal(F.assertFileAllowed(key),true);
+assert.throws(()=>F.read()[0].drawingIds.push('d-two'),TypeError,'callers cannot mutate cached fence');
+mark({fileKeys:['legacy:exact']});assert.throws(()=>F.assertFileAllowed('legacy:exact'),/削除済み/);assert.equal(F.assertFileAllowed('legacy:exact-more'),true);
+mark({status:'deleting'});
+assert.equal(F.isBlocked(id),true);assert.throws(()=>F.assertReady(),/途中/);assert.throws(()=>F.assertProjectAllowed('two'),/途中/);
+mark({status:'deleted'});assert.equal(F.assertReady(),true);
+for(const bad of ['not-json','{}','{"version":2,"projects":{}}','{"version":1,"projects":[]}']){
+ raw=bad;assert.throws(()=>F.assertReady(),/確認できない/);assert.throws(()=>F.isBlocked('anything'),/確認できない/);
+}
+mark({drawingIds:'bad'});assert.throws(()=>F.assertReady(),/確認できない/);
+mark({localProjectId:'wrong'});assert.throws(()=>F.assertReady(),/確認できない/);
+mark({status:'unexpected'});assert.throws(()=>F.assertReady(),/確認できない/);
+raw=null;assert.equal(F.assertReady(),true);assert.equal(F.isBlocked(id),false);
+const get=global.localStorage.getItem;global.localStorage.getItem=()=>{throw Error('denied');};assert.throws(()=>F.assertReady(),/読めない/);global.localStorage.getItem=get;
+console.log('PASS device purge fences: exact IDs, durable resume, corrupt state, unrelated projects and immutable cache');
