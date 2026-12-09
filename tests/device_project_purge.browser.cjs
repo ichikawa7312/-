@@ -95,6 +95,38 @@ async function run(){
    assert.equal(await page.locator('#purge-run').isDisabled(),true,'PC acknowledgement is required');
    await page.locator('#purge-pc-confirmed').check();assert.equal(await page.locator('#purge-run').isEnabled(),true);
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'page must not overflow narrow viewport');
+   // Exercise the user's stop control after an actual native-IDB commit.
+   // Keep the production storage code and AbortSignal; the wrapper only clicks
+   // the visible button at a deterministic progress boundary.
+   await page.evaluate(()=>{
+    const api=window.SentlogDeviceProjectPurgeStore;let requested=false;
+    window.SentlogDeviceProjectPurgeStore={...api,purge(input){return api.purge({...input,onProgress(update){
+     input.onProgress?.(update);
+     if(!requested&&update.stage==='sentlog-delta-migration-v1/items'&&update.phaseProcessed>0){
+      requested=true;
+      const stop=document.querySelector('#purge-stop'),back=document.querySelector('#purge-back');
+      window.__purgeStopVisible=!stop.hidden&&!stop.disabled;
+      stop.click();
+      window.__purgeAbortHold={stopDisabled:stop.disabled,backBlocked:back.getAttribute('aria-disabled')==='true',runDisabled:document.querySelector('#purge-run').disabled};
+     }
+    }});}};
+   });
+   await phase(width+' interrupt native deletion',()=>page.locator('#purge-run').click());
+   await phase(width+' interrupted deletion settles',()=>page.waitForFunction(()=>{
+    const retry=document.querySelector('#purge-retry');return !retry.hidden&&!retry.disabled&&document.querySelector('#purge-status').textContent.includes('削除を中断しました');
+   }));
+   assert.equal(await page.evaluate(()=>window.__purgeStopVisible),true,'stop control is available during work');
+   assert.deepEqual(await page.evaluate(()=>window.__purgeAbortHold),{stopDisabled:true,backBlocked:true,runDisabled:true},'navigation and another deletion stay blocked until abort settles');
+   assert.equal(await page.locator('#purge-run').isDisabled(),true,'must inspect the interrupted state before allowing a retry');
+   assert.equal(await page.locator('#purge-status').evaluate(el=>el.classList.contains('success')),false,'interruption is never reported as completion');
+   const stopped=await phase(width+' interrupted durable snapshot',()=>snapshot(page));
+   assert.equal(JSON.parse(stopped.local.find(([k])=>k===fixtureTools.TOMBSTONES)[1]).projects[fixtureTools.A].status,'deleting');
+   assert(stopped['sentlog-delta-migration-v1'].items.every(([key])=>!JSON.stringify(key).includes(fixtureTools.CA)),'first native batch really committed before interruption');
+   assert.deepEqual(stopped['sentlog-original-photos-v1'],seedData['sentlog-original-photos-v1'],'later stores are untouched after cancellation');
+   await phase(width+' inspect for resumption',()=>page.locator('#purge-retry').click());
+   await page.waitForFunction(()=>document.querySelector('#purge-run').textContent==='この案件の削除を再開する');
+   assert.equal(await page.locator('#purge-run').isDisabled(),true,'resumption requires confirmations again');
+   await page.locator('#purge-name').fill('Delete target');await page.locator('#purge-pc-confirmed').check();
    await phase(width+' delete click',()=>page.locator('#purge-run').click());await phase(width+' delete completion',()=>page.waitForFunction(()=>document.querySelector('#purge-status').classList.contains('success'),{},{timeout:30000}));
    const after=await phase(width+' deleted snapshot',()=>snapshot(page)),main=after.surveyFieldNoteDB,ws=JSON.parse(main.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.WS)[1]);
    assert.deepEqual(ws.projects.map(p=>p.id),[fixtureTools.B]);

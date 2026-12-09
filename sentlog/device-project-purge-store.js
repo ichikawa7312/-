@@ -60,7 +60,39 @@
   function create(options={}){
     const factory=options.indexedDB||root.indexedDB,range=options.IDBKeyRange||root.IDBKeyRange;
     const storage=options.localStorage||root.localStorage,locks=options.locks||root.navigator?.locks,now=options.now||Date.now;
-    let busy=false;
+    const idleTimeoutMs=Number.isFinite(options.idleTimeoutMs)&&options.idleTimeoutMs>0?options.idleTimeoutMs:45000;
+    const clock=()=>typeof root.performance?.now==='function'?root.performance.now():Date.now();
+    let busy=false,operation=null;
+    function cancelled(){return fail('PURGE_CANCELLED','処理を停止しました。完了した分は保存されています。同じ案件を選ぶと続きから再開できます。');}
+    function active(){if(operation?.stopReason)throw operation.stopReason;if(operation?.signal?.aborted)throw cancelled();}
+    function stalled(){return fail('PURGE_STALLED','端末の保存先から応答がないため、処理を停止しました。同じ案件の状態を確認して再開してください。');}
+    // Abort the native transaction before releasing the operation/locks. A
+    // timeout must never leave a write running behind the stopped screen.
+    function guardTransaction(tx,resolve,reject){
+      const context=operation,signal=context?.signal;let settled=false,timer,stopReason=null;
+      function finish(error,value){if(settled)return;
+        // A transaction already committing cannot be aborted. Only its terminal
+        // complete event permits the committed batch to be checkpointed, after
+        // which active() stops before any subsequent transaction is opened.
+        if(stopReason){if(!error&&tx.mode==='readwrite'&&context)context.stopReason=stopReason;else error=stopReason;}
+        settled=true;clearTimeout(timer);signal?.removeEventListener('abort',stop);
+        if(error)reject(error);else resolve(value);}
+      function abort(error){if(settled||stopReason)return;stopReason=error;clearTimeout(timer);
+        try{tx.abort();}catch{/* A committing transaction must retain the locks until its terminal event. */}}
+      function stop(){abort(cancelled());}
+      function touch(){if(settled||stopReason)return;clearTimeout(timer);timer=setTimeout(()=>abort(stalled()),idleTimeoutMs);}
+      signal?.addEventListener('abort',stop,{once:true});touch();
+      tx.onerror=()=>{};
+      return {finish,abort,touch,get settled(){return settled||!!stopReason;}};
+    }
+    const storeLabels={files:'図面・写真',photos:'元の写真',meta:'元の写真の管理情報',items:'同期用の写真の控え',
+      sessions:'同期用の管理情報',assets:'同期用の写真',replicas:'同期用の記録',[LOG]:'書き込み・写真の保存履歴',[CONTROL]:'保存履歴の管理情報'};
+    function reportScan(stage,storeName,count,phaseProcessed){
+      if(!operation?.report)return;const label=storeLabels[storeName]||'保存データ';
+      const message=operation.phase==='preflight'?'削除対象を確認しています（'+label+'）。':
+        operation.phase==='verify'?'削除結果を確認しています（'+label+'）。':label+'を整理しています。';
+      operation.report(stage,message,count,phaseProcessed);
+    }
     function marks(){
       const raw=storage?.getItem(MARK);if(raw===null||raw===undefined)return {version:1,projects:{}};
       const value=parse(raw,'端末の削除履歴');
@@ -71,44 +103,65 @@
     }
     function saveMark(mark){const all=marks();all.projects[mark.localProjectId]=mark;const raw=JSON.stringify(all);
       storage.setItem(MARK,raw);insist(storage.getItem(MARK)===raw,'PURGE_MARKER','削除履歴を保存できないため、データを削除しません。');}
-    async function locked(action){
+    async function locked(action,context={}){
       insist(!busy,'PURGE_BUSY','この画面で別の削除確認を実行しています。');
       insist(typeof factory?.open==='function'&&typeof range?.lowerBound==='function'&&typeof storage?.getItem==='function',
         'PURGE_UNAVAILABLE','端末の保存先を確認できません。');
       insist(typeof locks?.request==='function','PURGE_LOCK_UNAVAILABLE','このブラウザでは他の画面との同時操作を安全に止められません。OSとブラウザを更新してから操作してください。');
-      busy=true;
-      try{return await locks.request('sentlog-record-writer-v130',{mode:'exclusive',ifAvailable:true},async lock=>{
+      busy=true;operation=context;
+      try{active();return await locks.request('sentlog-record-writer-v130',{mode:'exclusive',ifAvailable:true},async lock=>{
         insist(lock,'PURGE_EDITOR_OPEN','セントログのほかの画面が開いています。保存完了後にほかの画面を閉じて、もう一度お試しください。');
         return locks.request('sentlog-original-photo-export-source-v1',{mode:'exclusive',ifAvailable:true},async original=>{
           insist(original,'PURGE_EXPORT_ACTIVE','元写真の書き出し中です。書き出しが終わってから操作してください。');return action();});
-      });}finally{busy=false;}
+      });}finally{busy=false;operation=null;}
     }
     function openExisting(config){return new Promise((resolve,reject)=>{
-      let request,missing=false,settled=false;
-      try{request=factory.open(config.name);}catch(error){reject(error);return;}
+      const signal=operation?.signal;let request,missing=false,settled=false,timer;
+      function finish(error,value){if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',stop);
+        if(error)reject(error);else resolve(value);}
+      function stop(){try{request?.transaction?.abort();}catch{}finish(cancelled());}
+      try{active();request=factory.open(config.name);}catch(error){finish(error);return;}
+      signal?.addEventListener('abort',stop,{once:true});timer=setTimeout(()=>{try{request.transaction?.abort();}catch{}finish(stalled());},idleTimeoutMs);
       request.onupgradeneeded=()=>{missing=true;request.transaction.abort();};
-      request.onerror=()=>{if(settled)return;settled=true;if(missing)resolve(null);else reject(request.error||fail('PURGE_OPEN','保存先を開けません。'));};
-      request.onblocked=()=>{if(settled)return;settled=true;reject(fail('PURGE_BLOCKED','ほかの画面が保存先を変更中です。ほかの画面を閉じてから操作してください。'));};
-      request.onsuccess=()=>{const db=request.result;if(settled){db.close();return;}settled=true;
+      request.onerror=()=>{if(missing)finish(null,null);else finish(request.error||fail('PURGE_OPEN','保存先を開けません。'));};
+      request.onblocked=()=>finish(fail('PURGE_BLOCKED','ほかの画面が保存先を変更中です。ほかの画面を閉じてから操作してください。'));
+      request.onsuccess=()=>{const db=request.result;if(settled){db.close();return;}
         const stores=[...db.objectStoreNames];
-        if(db.version!==config.version||stores.length!==config.stores.length||!config.stores.every(x=>stores.includes(x))){db.close();reject(fail('PURGE_SCHEMA','保存先の形式が変わっています。データを保持して停止しました。'));return;}
-        db.onversionchange=()=>db.close();resolve(db);};
+        if(db.version!==config.version||stores.length!==config.stores.length||!config.stores.every(x=>stores.includes(x))){db.close();finish(fail('PURGE_SCHEMA','保存先の形式が変わっています。データを保持して停止しました。'));return;}
+        db.onversionchange=()=>db.close();finish(null,db);};
     });}
     async function withDatabases(action){const dbs=new Map();try{for(const config of DATABASES)dbs.set(config.name,await openExisting(config));return await action(dbs);}finally{for(const db of dbs.values())db?.close();}}
-    function get(db,store,key){if(!db)return Promise.resolve(undefined);return new Promise((resolve,reject)=>{const tx=db.transaction(store,'readonly'),q=tx.objectStore(store).get(key);let value;
-      q.onsuccess=()=>{value=q.result;};tx.oncomplete=()=>resolve(value);tx.onabort=()=>reject(tx.error||fail('PURGE_READ','保存内容を読み取れません。'));tx.onerror=()=>{};});}
-    async function walk(db,storeName,mode,visit,checkpoint){
-      if(!db)return;let after,done=false;
+    function get(db,store,key){active();if(!db)return Promise.resolve(undefined);return new Promise((resolve,reject)=>{
+      const tx=db.transaction(store,'readonly'),guard=guardTransaction(tx,resolve,reject),q=tx.objectStore(store).get(key);let value;
+      q.onsuccess=()=>{if(guard.settled)return;value=q.result;guard.touch();};tx.oncomplete=()=>guard.finish(null,value);
+      tx.onabort=()=>guard.finish(tx.error||fail('PURGE_READ','保存内容を読み取れません。'));});}
+    async function walk(db,storeName,mode,visit,checkpoint,scan={}){
+      active();if(!db)return;let after,done=false,phaseProcessed=0;
+      const firstStore=Array.isArray(storeName)?storeName[0]:storeName;
+      const stage=scan.stage||(operation?.phase||'read')+':'+db.name+'/'+firstStore;
+      reportScan(stage,firstStore,0,0);
+      active();
       while(!done){const outcome=await new Promise((resolve,reject)=>{
         let tx;try{tx=db.transaction(storeName,mode,{durability:'strict'});}catch(error){if(error.name!=='TypeError'){reject(error);return;}tx=db.transaction(storeName,mode);}
-        const store=tx.objectStore(Array.isArray(storeName)?storeName[0]:storeName);let count=0,last=after,complete=true,error=null;
-        const q=store.openCursor(after===undefined?undefined:range.lowerBound(after,true));
-        q.onsuccess=()=>{const cursor=q.result;if(!cursor)return;try{
-          last=cursor.key;visit(cursor.value,cursor.key,cursor,store,tx);count++;
-          if(count>=64){complete=false;return;}cursor.continue();
-        }catch(e){error=e;tx.abort();}};
-        tx.oncomplete=()=>resolve({last,done:complete,count});tx.onabort=()=>reject(error||tx.error||fail('PURGE_TRANSACTION','削除処理が中断されました。再開できます。'));tx.onerror=()=>{};
-      });after=outcome.last;done=outcome.done;if(checkpoint)await checkpoint(outcome);if(!done)await new Promise(resolve=>setTimeout(resolve,0));}
+        const guard=guardTransaction(tx,resolve,reject),store=tx.objectStore(firstStore),started=clock();let count=0,last=after,complete=true,error=null;
+        const keys=scan.keys===true||typeof scan.readValue==='function';
+        const q=keys?store.openKeyCursor(after===undefined?undefined:range.lowerBound(after,true)):store.openCursor(after===undefined?undefined:range.lowerBound(after,true));
+        function next(cursor){count++;guard.touch();if(count>=256||clock()-started>=100){complete=false;return;}cursor.continue();}
+        function apply(cursor,value){if(guard.settled)return;try{
+          const handle=keys?{key:cursor.key,primaryKey:cursor.primaryKey,delete:()=>store.delete(cursor.primaryKey),
+            update:value=>store.keyPath===null?store.put(value,cursor.primaryKey):store.put(value)}:cursor;
+          visit(value,cursor.key,handle,store,tx);next(cursor);
+        }catch(e){error=e;guard.abort(e);}}
+        q.onsuccess=()=>{if(guard.settled)return;guard.touch();const cursor=q.result;if(!cursor)return;
+          try{last=cursor.key;
+            if(!keys){apply(cursor,cursor.value);return;}
+            if(scan.keys===true){apply(cursor,undefined);return;}
+            if(!scan.readValue(cursor.key)){next(cursor);return;}
+            const valueRequest=store.get(cursor.primaryKey);valueRequest.onsuccess=()=>{guard.touch();apply(cursor,valueRequest.result);};
+          }catch(e){error=e;guard.abort(e);}};
+        tx.oncomplete=()=>guard.finish(null,{last,done:complete,count});tx.onabort=()=>guard.finish(error||tx.error||fail('PURGE_TRANSACTION','削除処理が中断されました。再開できます。'));
+      });after=outcome.last;done=outcome.done;if(checkpoint)await checkpoint(outcome);phaseProcessed+=outcome.count;
+        reportScan(stage,firstStore,outcome.count,phaseProcessed);active();if(!done)await new Promise(resolve=>setTimeout(resolve,0));active();}
     }
     function ownRaw(key,plan){return typeof key==='string'&&(key===SYNC+plan.localProjectId||
       key.startsWith(DRAW)&&plan.ids.has(key.slice(DRAW.length))||
@@ -237,28 +290,32 @@
       const inputs=Object.fromEntries(Object.entries(value.inputs||{}).filter(([,v])=>!removedOperations.has(v)));
       return JSON.stringify({...value,entries,operations,inputs});
     }
-    async function inspect(){return locked(()=>withDatabases(async dbs=>{
+    async function inspect(input={}){return locked(()=>withDatabases(async dbs=>{
       const all=marks(),main=dbs.get('surveyFieldNoteDB');if(!main)return {projects:[],pending:Object.keys(all.projects).filter(k=>all.projects[k].status==='deleting')};
       const raw=await get(main,'files',PREFIX+WS);insist(typeof raw==='string','PURGE_FORMAT','端末の案件一覧を確認できません。');const ws=workspace(raw),seen=new Set(),projects=[];
       for(const p of ws.projects){insist(id(p?.id)&&!seen.has(p.id)&&typeof p.name==='string','PURGE_FORMAT','案件の識別情報を確認できません。');seen.add(p.id);
         projects.push({id:p.id,localProjectId:p.id,name:p.name,drawingCount:new Set(drawings(p)).size,status:all.projects[p.id]?.status||'available'});}
       for(const p of Object.values(all.projects))if(p.status==='deleting'&&!seen.has(p.localProjectId))projects.push({id:p.localProjectId,localProjectId:p.localProjectId,name:p.name,drawingCount:p.drawingIds.length,status:p.status});
       return {projects,pending:projects.filter(p=>p.status==='deleting').map(p=>p.localProjectId)};
-    }));}
+    }),{signal:input.signal});}
     async function inspectProject(localProjectId){const value=await inspect();return value.projects.find(p=>p.localProjectId===localProjectId)||null;}
     async function purge(input={}){
       insist(id(input.localProjectId)&&input.confirmed===true&&typeof input.expectedName==='string','PURGE_CONFIRM','対象案件と削除の確認が必要です。');
+      let processedTotal=0;
+      const result={projectId:input.localProjectId,completed:false,status:'deleting',removedFiles:0,removedBytes:0,removedHistoryEntries:0,retainedSharedFiles:0,retainedSharedMetadata:0};
+      function progress(stage,message,count=0,phaseProcessed=0){processedTotal+=count;
+        try{input.onProgress?.({stage,message,processed:processedTotal,phaseProcessed,removedBytes:result.removedBytes});}catch{/* Rendering cannot interrupt committed storage work. */}}
+      const context={signal:input.signal,phase:'preflight',report:progress};
       return locked(()=>withDatabases(async dbs=>{
+        progress('preflight:prepare','削除する案件と保存履歴を確認しています。');
+        active();
         const plan=await preflight(dbs,input.localProjectId,input.expectedName),main=dbs.get('surveyFieldNoteDB');
-        const result={projectId:plan.localProjectId,completed:false,status:'deleting',removedFiles:0,removedBytes:0,removedHistoryEntries:0,retainedSharedFiles:0,retainedSharedMetadata:0};
         if(object(plan.saved?.totals))for(const k of ['removedFiles','removedBytes','removedHistoryEntries'])if(Number.isSafeInteger(plan.saved.totals[k])&&plan.saved.totals[k]>=0)result[k]=plan.saved.totals[k];
         const mark={localProjectId:plan.localProjectId,name:plan.name,status:'deleting',startedAt:plan.saved?.startedAt||new Date(now()).toISOString(),drawingIds:[...plan.ids],scopes:plan.scopes,
           ...(plan.scopes.length===1?{ownerId:plan.scopes[0].ownerId,cloudProjectId:plan.scopes[0].projectId}:{})};
-        let processedTotal=0;
-        function progress(stage,message,processed){try{input.onProgress?.({stage,message,processed,removedBytes:result.removedBytes});}catch{/* A rendering failure cannot interrupt committed storage work. */}}
         async function checkpoint(stage,outcome){mark.totals={removedFiles:result.removedFiles,removedBytes:result.removedBytes,removedHistoryEntries:result.removedHistoryEntries};saveMark(mark);
-          processedTotal+=outcome?.count||0;progress(stage,'端末内のデータを整理しています。画面を開いたままお待ちください。',processedTotal);await options.onCheckpoint?.({stage,...result});}
-        saveMark(mark);progress('prepared','削除対象を確認しました。端末内の整理を開始します。',0);
+          await options.onCheckpoint?.({stage,...result});}
+        active();saveMark(mark);context.phase='delete';progress('prepared','削除対象を確認しました。端末内の整理を開始します。');
         const selectedScope=key=>ownScope(decodeScope(key),plan),selectedMigration=key=>ownScope(decodeScope(key,true),plan);
         for(const [name,store,selected]of [
           ['sentlog-delta-migration-v1','items',(_,key)=>selectedMigration(key)],
@@ -267,12 +324,13 @@
           ['sentlog-delta-v1','replicas',(row,key)=>selectedScope(key)&&ownScope(row?.scope,plan)],
           ['sentlog-original-photos-v1','photos',(_,key)=>typeof key==='string'&&plan.ids.has(key.split(':')[0])],
           ['sentlog-original-photos-v1','meta',(row)=>row?.projectId===plan.localProjectId||plan.ids.has(row?.drawingId)]
-        ])await walk(dbs.get(name),store,'readwrite',(row,key,cursor)=>{if(selected(row,key)){countRemoved(row,result);cursor.delete();result.removedHistoryEntries++;}},outcome=>checkpoint(name+'/'+store,outcome));
+        ])await walk(dbs.get(name),store,'readwrite',(row,key,cursor)=>{if(selected(row,key)){countRemoved(row,result);cursor.delete();result.removedHistoryEntries++;}},outcome=>checkpoint(name+'/'+store,outcome),
+          {stage:name+'/'+store,...(['items','photos'].includes(store)?{readValue:key=>selected(undefined,key)}:{})});
         await walk(main,[LOG,CONTROL],'readwrite',(row,key,cursor,store,tx)=>{const next=pruneJournal(row,plan);if(!next.changed)return;
           countRemoved(next.removed,result);if(next.value===null)cursor.delete();else cursor.update(next.value);result.removedHistoryEntries++;
           if(plan.receiptRepairs.has(row.seq)){const receipt=plan.receiptRepairs.get(row.seq),control=tx.objectStore(CONTROL),key='retention-receipt:'+row.seq;
             if(receipt===null)control.delete(key);else control.put(receipt,key);}
-        },outcome=>checkpoint('history',outcome));
+        },outcome=>checkpoint('history',outcome),{stage:'history'});
         await walk(main,CONTROL,'readwrite',(row,key,cursor)=>{
           const ownProject=object(row)&&row.localProjectId===plan.localProjectId;
           const ownFileState=typeof key==='string'&&key.startsWith('file:')&&ownFile(key.slice(5),plan);
@@ -283,7 +341,7 @@
             // historical workspace metadata must not invalidate that proof.
             if(row.cutoff.rawEntries.some(([k,v])=>k===WS&&typeof v==='string'&&workspace(v).projects.some(p=>p?.id===plan.localProjectId)))result.retainedSharedMetadata++;
           }
-        },outcome=>checkpoint('control',outcome));
+        },outcome=>checkpoint('control',outcome),{stage:'control'});
         await walk(main,'files','readwrite',(row,key,cursor)=>{
           if(typeof key!=='string')return;
           if(ownFile(key,plan)||key.startsWith(PREFIX)&&ownRaw(key.slice(PREFIX.length),plan)||ownRaw(key,plan)){
@@ -291,15 +349,18 @@
           if(key===ARCHIVE){const next=pruneEntries(row?.entries,plan);if(next.changed){cursor.update({...row,entries:next.value});result.removedHistoryEntries++;}return;}
           if(key===PREFIX+WS||key===WS){const next=pruneWorkspace(row,plan);if(next!==row)cursor.update(next);return;}
           if(key===META){insist(object(row)&&Number.isSafeInteger(Number(row.revision)),'PURGE_FORMAT','案件の管理情報を確認できません。');cursor.update({...row,revision:Number(row.revision)+1,updatedAt:new Date(now()).toISOString()});}
-        },outcome=>checkpoint('files',outcome));
+        },outcome=>checkpoint('files',outcome),{stage:'files',readValue:key=>typeof key==='string'&&(
+          ownFile(key,plan)||key.startsWith(PREFIX)&&ownRaw(key.slice(PREFIX.length),plan)||ownRaw(key,plan)||
+          [ARCHIVE,PREFIX+WS,WS,META].includes(key))});
         const legacyKeys=[];for(let i=0;i<storage.length;i++)legacyKeys.push(storage.key(i));
         for(const key of legacyKeys){if(ownRaw(key,plan))storage.removeItem(key);else if(key===WS){const old=storage.getItem(key),next=pruneWorkspace(old,plan);if(next!==old)storage.setItem(key,next);}}
         const intentRaw=storage.getItem('sentlogPhotoCaptureIntentV1');if(intentRaw!==null){const next=pruneCaptureIntent(intentRaw,plan);if(next!==intentRaw)storage.setItem('sentlogPhotoCaptureIntentV1',next);}
         // Confirm all current file references and independent scoped copies are
         // gone. The exclusion marker stays 'deleting' if verification fails.
+        context.phase='verify';progress('verify:prepare','削除結果を確認しています。');active();
         const final=workspace(await get(main,'files',PREFIX+WS));insist(!final.projects.some(p=>p?.id===plan.localProjectId),'PURGE_VERIFY','案件一覧の削除結果を確認できません。再開してください。');
         await walk(main,'files','readonly',(row,key)=>{insist(!(ownFile(key,plan)||typeof key==='string'&&key.startsWith(PREFIX)&&ownRaw(key.slice(PREFIX.length),plan)),
-          'PURGE_VERIFY','端末内に対象ファイルが残っています。再開してください。');});
+          'PURGE_VERIFY','端末内に対象ファイルが残っています。再開してください。');},null,{keys:true});
         await walk(main,LOG,'readonly',row=>insist(!pruneJournal(row,plan).changed,'PURGE_VERIFY','対象の編集履歴が残っています。再開してください。'));
         await walk(main,CONTROL,'readonly',(row,key)=>insist(!(object(row)&&row.localProjectId===plan.localProjectId||typeof key==='string'&&key.startsWith('file:')&&ownFile(key.slice(5),plan)),
           'PURGE_VERIFY','対象の保存控えが残っています。再開してください。'));
@@ -310,12 +371,13 @@
           ['sentlog-delta-v1','replicas',(row,key)=>selectedScope(key)||ownScope(row?.scope,plan)],
           ['sentlog-original-photos-v1','photos',(_,key)=>typeof key==='string'&&plan.ids.has(key.split(':')[0])],
           ['sentlog-original-photos-v1','meta',(row)=>row?.projectId===plan.localProjectId||plan.ids.has(row?.drawingId)]
-        ])await walk(dbs.get(name),store,'readonly',(row,key)=>insist(!selected(row,key),'PURGE_VERIFY','対象の写真・同期用控えが残っています。再開してください。'));
+        ])await walk(dbs.get(name),store,'readonly',(row,key)=>insist(!selected(row,key),'PURGE_VERIFY','対象の写真・同期用控えが残っています。再開してください。'),null,
+          ['items','photos'].includes(store)?{keys:true}:{});
         mark.status='deleted';mark.completedAt=new Date(now()).toISOString();mark.totals={removedFiles:result.removedFiles,removedBytes:result.removedBytes,removedHistoryEntries:result.removedHistoryEntries};saveMark(mark);
-        result.completed=true;result.status='deleted';progress('complete','この端末からの削除が完了しました。',processedTotal);return result;
-      }));
+        result.completed=true;result.status='deleted';progress('complete','この端末からの削除が完了しました。');return result;
+      }),context);
     }
-    return Object.freeze({inspect,inspectProject,purge,get busy(){return busy;}});
+    return Object.freeze({progressVersion:2,inspect,inspectProject,purge,get busy(){return busy;}});
   }
-  const defaults=create();return Object.freeze({version:1,markerKey:MARK,create,inspect:(...x)=>defaults.inspect(...x),inspectProject:(...x)=>defaults.inspectProject(...x),purge:(...x)=>defaults.purge(...x)});
+  const defaults=create();return Object.freeze({version:1,progressVersion:2,markerKey:MARK,create,inspect:(...x)=>defaults.inspect(...x),inspectProject:(...x)=>defaults.inspectProject(...x),purge:(...x)=>defaults.purge(...x)});
 });

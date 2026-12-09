@@ -4,7 +4,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 S = ROOT / 'sentlog'
-TAG = '20261209-device-project-purge'
+TAG = '20261210-device-project-purge-throughput'
 MARKER = 'sentlog-device-project-purge-fence-v1'
 FENCE = 'window.SentlogDeviceProjectPurgeFence'
 
@@ -84,8 +84,8 @@ replace('record-store.js',"  function journalMutation(tx,{writes=[],fileWrites=[
 replace('record-store.js','  function writeFile(key,value,options={}){',f'  function writeFile(key,value,options={{}}){{\n    {FENCE}?.assertFileAllowed(key);')
 replace('record-store.js','    storageLifecycleVersion:1,','    projectPurgeFenceVersion:1,\n    storageLifecycleVersion:1,')
 
-replace('phone-runtime.js','v2.43','v2.44',4)
-replace('index.html',"'v2.43'","'v2.44'")
+replace('phone-runtime.js','v2.43','v2.45',4)
+replace('index.html',"'v2.43'","'v2.45'")
 
 # Cache-bust every modified assembly resource and require its matching marker.
 for name in ['record-store.js','archive.js','cloud-sync.js','delta-sync-app-runtime.js','pc-intake-records.js','pc-intake-round.js','pc-intake-batch.js','original-photo-store.js','sync-view.js','pc-intake-entry.js','phone-runtime.js']:
@@ -97,6 +97,6 @@ for name in ['record-store.js','archive.js','cloud-sync.js','delta-sync-app-runt
     html,n=re.subn(r"\['"+re.escape(name)+r"\?v="+TAG+r"','[^']+'\]",f"['{name}?v={TAG}','{MARKER}']",html)
     if n!=1:raise RuntimeError('Missing readiness resource: '+name)
     index.write_text(html,encoding='utf-8')
-replace('sw.js',"'sentlog-pwa-v287'","'sentlog-pwa-v288'")
+replace('sw.js',"'sentlog-pwa-v287'","'sentlog-pwa-v289'")
 replace('sw.js','const FILES=[',"const FILES=['device-project-purge.html','device-project-purge-page.js','device-project-purge-store.js','device-project-purge-fence.js',")
 print('PASS isolated device project purge and replay fences integrated')

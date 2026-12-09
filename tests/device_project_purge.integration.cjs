@@ -2,7 +2,7 @@
 /* Synthetic two-project fixtures. Never connect to Supabase or user storage. */
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),{webcrypto}=require('node:crypto');
-const {IDBFactory,IDBKeyRange}=require('fake-indexeddb');
+const {IDBFactory,IDBKeyRange,IDBObjectStore}=require('fake-indexeddb');
 const path=require('node:path');
 const ROOT=path.join(__dirname,'..');
 const WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:',SYNC='sentlogCloudProjectSyncV2:',PREFIX='__sentlog_record__:';
@@ -122,6 +122,36 @@ function client(f,extra={}){
  const core=require(path.join(ROOT,'sentlog/device-project-purge-store.js'));
  return core.create({indexedDB:f.indexedDB,IDBKeyRange,localStorage:f.localStorage,locks:f.locks,now:()=>Date.parse('2026-12-09T15:00:00Z'),...extra});
 }
+// Audit real object-store requests, including value cursors whose value has
+// already been cloned by IndexedDB before the application reads cursor.value.
+// This catches costly unrelated-photo reads even when the purge callback does
+// not explicitly use that value. The fixture and assertions run outside it.
+async function auditPayloadReads(action){
+ const reads=[],keyVisits=[],scans=[],methods=['openCursor','openKeyCursor','get','getAll','getAllRecords'],saved=new Map();
+ const watched=new Set(['surveyFieldNoteDB/files','sentlog-original-photos-v1/photos','sentlog-delta-migration-v1/items']);
+ for(const method of methods){
+  const original=IDBObjectStore.prototype[method];if(typeof original!=='function')continue;saved.set(method,original);
+  IDBObjectStore.prototype[method]=function(...args){
+   const location=this.transaction.db.name+'/'+this.name,request=original.apply(this,args);
+   if(watched.has(location)){
+    if(method==='get')reads.push({location,key:args[0],method});
+    if(method==='getAll'||method==='getAllRecords')scans.push({location,method});
+    if(method==='openCursor'||method==='openKeyCursor')request.addEventListener('success',()=>{
+     const cursor=request.result;if(!cursor)return;
+     (method==='openCursor'?reads:keyVisits).push({location,key:cursor.primaryKey,method,mode:this.transaction.mode});
+    });
+   }
+   return request;
+  };
+ }
+ try{return {value:await action(),reads,keyVisits,scans};}
+ finally{for(const [method,original]of saved)IDBObjectStore.prototype[method]=original;}
+}
+async function bounded(action,milliseconds=2000){
+ let timer;try{return await Promise.race([Promise.resolve().then(action),new Promise((_,reject)=>{
+  timer=setTimeout(()=>reject(Error('Test operation did not settle within its watchdog bound')),milliseconds);
+ })]);}finally{clearTimeout(timer);}
+}
 const purgeOptions={localProjectId:A,expectedName:'Delete target',confirmed:true};
 async function preservedB(f,before){
  const after=await snapshot(f),main=after.surveyFieldNoteDB,oldMain=before.surveyFieldNoteDB;
@@ -240,6 +270,120 @@ test('cursor batch interruption resumes without skipping selected files or colle
  const bRows=before.surveyFieldNoteDB.files.filter(([key])=>key.startsWith('photo:'+DB+':extra-'));
  for(const row of bRows)assert.deepEqual(after.surveyFieldNoteDB.files.find(([k])=>k===row[0]),row);
  assert.equal(after.surveyFieldNoteDB.files.filter(([key])=>key.startsWith('photo:'+DA+':extra-')).length,0);
+});
+test('large unrelated photo stores are scanned by key without loading their payloads or revisiting a batch prefix',async()=>{
+ const f=await fixture(),count=2048,mainRows=[],originalRows=[],migrationRows=[];
+ for(let i=0;i<count;i++){
+  const suffix=String(i).padStart(5,'0');
+  mainRows.push(['files','photo:'+DB+':bulk-'+suffix,blob('B current bulk '+suffix)]);
+  originalRows.push(['photos',DB+':bulk-'+suffix,blob('B original bulk '+suffix)]);
+  migrationRows.push(['items',[f.scopeB,'bulk-b',i],{index:i,value:blob('B migration bulk '+suffix)}]);
+ }
+ await write(f.indexedDB,'surveyFieldNoteDB',mainRows);
+ await write(f.indexedDB,'sentlog-original-photos-v1',originalRows);
+ await write(f.indexedDB,'sentlog-delta-migration-v1',migrationRows);
+ const before=await snapshot(f),audit=await auditPayloadReads(()=>client(f).purge(purgeOptions));
+ assert(audit.value.completed);assert(audit.reads.length>0,'audit must observe selected and metadata reads');
+ const unrelated=({location,key})=>location==='surveyFieldNoteDB/files'?String(key).startsWith('photo:'+DB+':'):
+  location==='sentlog-original-photos-v1/photos'?String(key).startsWith(DB+':'):
+  Array.isArray(key)&&key[0]===f.scopeB;
+ assert.deepEqual(audit.reads.filter(unrelated),[],'unrelated Blob values must never be deserialized during deletion or final verification');
+ assert.deepEqual(audit.scans,[],'bulk value reads would rematerialize every other project photo');
+ for(const location of ['surveyFieldNoteDB/files','sentlog-original-photos-v1/photos','sentlog-delta-migration-v1/items']){
+  const visits=audit.keyVisits.filter(x=>x.location===location&&x.mode==='readwrite');
+  assert(visits.length>=count,'all stored keys must be considered: '+location);
+  assert.equal(new Set(visits.map(x=>text(x.key))).size,visits.length,'a committed batch must resume beyond its last key: '+location);
+ }
+ const after=await assertDeleted(f,before);
+ for(const [name,store,rows]of [['surveyFieldNoteDB','files',mainRows],['sentlog-original-photos-v1','photos',originalRows],['sentlog-delta-migration-v1','items',migrationRows]]){
+  const remaining=new Map(after[name][store].map(([k,v])=>[text(k),v]));
+  for(const [,key,value]of rows)assert.deepEqual(remaining.get(text(key)),await canonical(value),'unrelated bulk value preserved: '+name+'/'+text(key));
+ }
+});
+test('preflight, deletion, and final verification all report distinct progress without resetting the processed count',async()=>{
+ const f=await fixture(),updates=[];
+ await client(f).purge({...purgeOptions,onProgress:value=>updates.push({...value,marker:f.localStorage.getItem(TOMBSTONES)})});
+ const prepared=updates.findIndex(x=>x.stage==='prepared'),complete=updates.findIndex(x=>x.stage==='complete');
+ assert(prepared>=0&&complete>prepared);
+ assert(updates.slice(0,prepared).some(x=>x.stage.startsWith('preflight:')),'long safety scans must report work before deletion starts');
+ assert(updates.slice(0,prepared).every(x=>x.marker===null),'preflight reporting does not authorize or mark deletion');
+ const verification=updates.filter(x=>x.stage.startsWith('verify:'));
+ assert(verification.length>=5,'each remaining-data check must report its own stage');
+ assert(verification.every(x=>x.message.includes('確認')),'verification must not retain the generic deletion status');
+ for(let i=0;i<updates.length;i++){
+  assert(Number.isSafeInteger(updates[i].processed)&&updates[i].processed>=0);
+  if(i)assert(updates[i].processed>=updates[i-1].processed,'progress cannot jump backward at phase changes');
+ }
+});
+test('cancellation before deletion leaves every database unchanged and releases both writer locks',async()=>{
+ const f=await fixture(),before=await snapshot(f),controller=new AbortController();controller.abort();
+ await assert.rejects(client(f).purge({...purgeOptions,signal:controller.signal}),error=>error.code==='PURGE_CANCELLED');
+ assert.deepEqual(await snapshot(f),before);assert.equal(f.locks.busy.size,0);
+ const during=new AbortController();
+ await assert.rejects(client(f).purge({...purgeOptions,signal:during.signal,onProgress:update=>{
+  if(update.stage.startsWith('preflight:'))during.abort();
+ }}),error=>error.code==='PURGE_CANCELLED');
+ assert.deepEqual(await snapshot(f),before);assert.equal(f.locks.busy.size,0);
+});
+test('cancellation after a committed batch keeps a resumable marker and does not delete another project',async()=>{
+ const f=await fixture(),before=await snapshot(f),controller=new AbortController();let stopped=false;
+ await assert.rejects(client(f,{onCheckpoint:({stage})=>{
+  if(stage==='files'&&!stopped){stopped=true;controller.abort();}
+ }}).purge({...purgeOptions,signal:controller.signal}),error=>error.code==='PURGE_CANCELLED');
+ assert(stopped,'cancellation happened after a committed files batch');
+ assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+ assert.equal(f.locks.busy.size,0);await preservedB(f,before);
+ await client(f).purge(purgeOptions);await assertDeleted(f,before);
+});
+test('cancellation retains both writer locks until the native transaction has emitted its terminal event',async()=>{
+ for(const committing of [false,true]){
+  const f=await fixture(),before=await snapshot(f),controller=new AbortController(),c=client(f);
+  const originalDelete=IDBObjectStore.prototype.delete;let intercepted=false,releaseTerminal,terminalType,settled=false;
+  let terminalObserved;const terminal=new Promise(resolve=>{terminalObserved=resolve;});
+  IDBObjectStore.prototype.delete=function(...args){
+   const request=originalDelete.apply(this,args);
+   if(!intercepted&&this.transaction.db.name==='sentlog-delta-migration-v1'&&this.name==='items'){
+    intercepted=true;const tx=this.transaction,dispatch=tx.dispatchEvent;
+    tx.dispatchEvent=function(event){
+     if(event.type==='complete'||event.type==='abort'){
+      terminalType=event.type;releaseTerminal=()=>dispatch.call(tx,event);terminalObserved();return true;
+     }
+     return dispatch.call(tx,event);
+    };
+    request.addEventListener('success',()=>{
+     // commit() genuinely puts fake-indexeddb into the native COMMITTING
+     // state, where abort() throws InvalidStateError. Hold only the terminal
+     // event delivery, rather than replacing transaction or purge results.
+     if(committing)tx.commit();controller.abort();
+    },{once:true});
+   }
+   return request;
+  };
+  const result=c.purge({...purgeOptions,signal:controller.signal}).then(value=>{settled=true;return {value};},error=>{settled=true;return {error};});
+  try{
+   await bounded(()=>terminal);await Promise.resolve();
+   assert.equal(terminalType,committing?'complete':'abort');
+   assert.equal(settled,false,'purge cannot settle before '+terminalType+' is delivered');
+   assert.equal(c.busy,true,'UI operation remains busy before '+terminalType);
+   assert.equal(f.locks.busy.size,2,'both writer locks remain held before '+terminalType);
+   assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+  }finally{IDBObjectStore.prototype.delete=originalDelete;releaseTerminal?.();}
+  const ended=await bounded(()=>result);assert.equal(ended.error?.code,'PURGE_CANCELLED');
+  assert.equal(c.busy,false);assert.equal(f.locks.busy.size,0);const after=await preservedB(f,before);
+  assert.deepEqual(after['sentlog-original-photos-v1'],before['sentlog-original-photos-v1'],'no later store starts writing after cancellation');
+  if(committing)assert(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].totals.removedFiles>0,'a commit that could not be aborted is checkpointed before releasing locks');
+  await client(f).purge(purgeOptions);await assertDeleted(f,before);
+ }
+});
+test('an unresponsive database open returns a stalled error and can be retried without changing user data',async()=>{
+ const f=await fixture(),before=await snapshot(f),requests=[];
+ const c=client(f,{indexedDB:{open(){const request={};requests.push(request);return request;}},idleTimeoutMs:20});
+ await assert.rejects(bounded(()=>c.purge(purgeOptions)),error=>error.code==='PURGE_STALLED');
+ assert.equal(c.busy,false);assert.equal(f.locks.busy.size,0);assert.deepEqual(await snapshot(f),before);
+ // A late open-success event must only close its connection, never restart
+ // the timed-out deletion after the locks have already been released.
+ let closed=0;requests[0].result={close(){closed++;}};requests[0].onsuccess?.();assert.equal(closed,1);
+ await client(f).purge(purgeOptions);await assertDeleted(f,before);
 });
 test('remaining project reopens in the real record store and accepts durable edits after purge',async()=>{
  const f=await fixture();await client(f).purge(purgeOptions);

@@ -11,11 +11,11 @@
     *{box-sizing:border-box}body{margin:0;background:#111827;color:#f3f4f6;font:16px/1.7 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}main{max-width:700px;margin:auto;padding:24px 18px max(36px,env(safe-area-inset-bottom,0px))}h1{font-size:1.55rem;line-height:1.45;margin:8px 0 16px}h2{font-size:1.1rem;margin:0 0 12px}p{margin:10px 0;overflow-wrap:anywhere}.tag,.hint{color:#cbd5e1;font-size:.88rem}.card{margin:18px 0;padding:18px;border:1px solid #475569;background:#1e293b;border-radius:14px;box-shadow:0 2px 8px #0003}.scope{border-left:4px solid #fb923c}.scope p{margin:6px 0}label{display:block;margin:14px 0 6px}select,input[type=text]{width:100%;min-height:48px;border:1px solid #94a3b8;border-radius:9px;background:#0f172a;color:#fff;padding:10px;font:inherit}select{padding-right:24px}button,.button{display:block;width:100%;min-height:48px;margin:12px 0;padding:12px;border:1px solid #64748b;border-radius:10px;background:linear-gradient(#475569,#334155);box-shadow:inset 0 1px #ffffff20,0 2px 3px #0004;color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;line-height:1.5;touch-action:manipulation}button.danger{background:linear-gradient(#b83935,#922923);border-color:#ef8e87}button:disabled{opacity:.45;cursor:default}.secondary{background:#162133}.check{display:flex;align-items:flex-start;gap:12px}.check input{width:22px;height:22px;margin-top:4px;flex:0 0 22px;accent-color:#fb923c}.check span{flex:1}a{color:#bfdbfe;text-underline-offset:3px}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #fbbf24;outline-offset:3px}[hidden]{display:none!important}#purge-status{white-space:pre-wrap;line-height:1.75}.error{color:#fecaca}.success{color:#bbf7d0}.pending{color:#fde68a}.counter{font-variant-numeric:tabular-nums}#purge-project-name{font-weight:700;font-size:1.05rem;overflow-wrap:anywhere}.busy{opacity:.7}.links{margin-top:24px}.links a{display:block;min-height:44px;padding:8px 0}.links .button{padding:12px}
     @media(max-width:360px){main{padding:18px 12px 32px}.card{padding:14px}h1{font-size:1.35rem}}
   </style>
-  <script src="./device-project-purge-store.js?v=20261209-device-purge-1" defer></script>
-  <script src="./device-project-purge-page.js?v=20261209-device-purge-1" defer></script>
+  <script src="./device-project-purge-store.js?v=20261210-device-purge-2" defer></script>
+  <script src="./device-project-purge-page.js?v=20261210-device-purge-2" defer></script>
 </head>
 <body><main>
-  <span class="tag">セントログ・端末の容量整理</span>
+  <span class="tag">セントログ・端末の容量整理 v2.45</span>
   <h1>この端末の案件データを削除</h1>
   <p>不要になった案件を、この端末から削除して空き容量を確保します。</p>
   <section class="card scope" aria-label="削除する範囲">
@@ -40,9 +40,11 @@
   <section class="card" aria-label="削除の状況">
     <p id="purge-status" role="status" aria-live="polite">保存済みの案件を確認しています。まだ削除していません。</p>
     <p id="purge-progress" class="hint counter"></p>
+    <p id="purge-time" class="hint counter" hidden></p>
+    <button id="purge-stop" class="secondary" type="button" hidden>いったん中断する（あとで再開できます）</button>
     <button id="purge-retry" class="secondary" type="button" hidden>状態を確認し直す</button>
     <button id="purge-next" class="secondary" type="button" hidden>別の案件を選ぶ</button>
-    <p id="purge-busy-help" class="hint" hidden>処理中は画面を開いたままにしてください。中断した場合は、この画面から同じ案件の削除を再開できます。</p>
+    <p id="purge-busy-help" class="hint" hidden>処理中は画面を開いたままにしてください。「いったん中断する」を押した場合も、中断の確認が終わるまでお待ちください。中断後は、この画面から同じ案件の削除を再開できます。</p>
     <p id="purge-complete-help" class="hint" hidden>表示した削除量は、保存されていたファイルと履歴内のコピーの合計です。端末設定の空き容量への反映には時間差が生じる場合があります。</p>
   </section>
   <nav class="links" aria-label="画面の移動">
