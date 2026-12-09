@@ -1,0 +1,24 @@
+name: Sentlog permanent-delete safety checks
+on:
+  push:
+    branches:
+      - feature/sentlog-project-permanent-delete-safety
+  pull_request:
+    paths:
+      - 'sentlog/project-purge-core.js'
+      - 'tests/project_purge_core.test.cjs'
+      - '.github/workflows/project-purge-safety.yml'
+permissions:
+  contents: read
+jobs:
+  purge-scope:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Syntax check
+        run: node --check sentlog/project-purge-core.js
+      - name: Verify scope and cross-project safeguards
+        run: node tests/project_purge_core.test.cjs
