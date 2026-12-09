@@ -18,6 +18,42 @@ concurrency:
   group: sentlog-device-project-delete-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  stop-superseded-checks:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Stop older deletion checks on this branch
+        env:
+          CHECKS_TOKEN: ${{ github.token }}
+          CHECKS_REPOSITORY: ${{ github.repository }}
+          CHECKS_BRANCH: ${{ github.ref_name }}
+          CHECKS_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json,os
+          from urllib.parse import urlencode
+          from urllib.request import Request,urlopen
+          from urllib.error import HTTPError
+          repo=os.environ['CHECKS_REPOSITORY']
+          branch=os.environ['CHECKS_BRANCH']
+          headers={'Authorization':'Bearer '+os.environ['CHECKS_TOKEN'],'Accept':'application/vnd.github+json'}
+          query=urlencode({'branch':branch,'status':'in_progress','per_page':100})
+          base='https://api.github.com/repos/'+repo
+          request=Request(base+'/actions/workflows/project-purge-safety.yml/runs?'+query,headers=headers)
+          with urlopen(request,timeout=20) as response:runs=json.load(response)['workflow_runs']
+          for run in runs:
+              if run['head_branch']!=branch or run['head_sha']==os.environ['CHECKS_SHA']:continue
+              request=Request(base+'/actions/runs/'+str(run['id'])+'/cancel',data=b'',headers=headers,method='POST')
+              try:
+                  with urlopen(request,timeout=20) as response:response.read()
+                  print('Cancelled superseded deletion check',run['id'])
+              except HTTPError as error:
+                  if error.code!=409:raise
+          PY
   purge-scope:
     runs-on: ubuntu-24.04
     timeout-minutes: 12

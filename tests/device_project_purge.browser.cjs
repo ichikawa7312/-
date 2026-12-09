@@ -6,6 +6,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const http=require('node:http');
+const os=require('node:os');
 const {chromium,webkit}=require('playwright');
 const fixtureTools=require('./device_project_purge.integration.cjs');
 const root=path.resolve(process.env.SENTLOG_PURGE_TEST_ROOT||path.join(__dirname,'..'));
@@ -29,13 +30,15 @@ async function seed(page,data){
   };
   for(const [k,v]of data.local)localStorage.setItem(k,v);
   for(const [dbName,version,stores]of databases){
+   console.info('storage-phase seed open '+dbName);
    const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(dbName,version);q.onupgradeneeded=()=>{
     for(const name of stores){const s=q.result.createObjectStore(name,dbName==='sentlog-original-photos-v1'&&name==='meta'?{keyPath:'key'}:undefined);
      if(dbName==='sentlog-original-photos-v1'&&name==='meta'){s.createIndex('projectId','projectId');s.createIndex('createdAt','createdAt');s.createIndex('exportedAt','exportedAt');}}
-   };q.onerror=()=>reject(q.error);q.onsuccess=()=>resolve(q.result);});
+   };q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error('Fixture database blocked: '+dbName));q.onsuccess=()=>resolve(q.result);});
+   console.info('storage-phase seed write '+dbName);
    try{await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
     for(const name of stores){const s=tx.objectStore(name);for(const [key,value]of data[dbName][name]){if(s.keyPath)s.put(decode(value));else s.put(decode(value),decode(key));}}
-   });}finally{db.close();}
+   });console.info('storage-phase seed committed '+dbName);}finally{db.close();}
   }
  },{data,databases:fixtureTools.databases});
 }
@@ -65,10 +68,18 @@ async function run(){
    response.writeHead(200,{'Content-Type':filename.endsWith('.js')?'text/javascript':filename.endsWith('.html')?'text/html':'text/plain','Cache-Control':'no-store'});response.end(body);});
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
- let browser;try{
-  browser=await phase('launch',()=>browsers[selected].launch({headless:true,...(selected==='chromium'&&process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})}));
+ let browser,activeContext;const profiles=new Set();try{
+  if(selected==='chromium')browser=await phase('launch',()=>chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})}));
   for(const width of [390,1280]){
-   const context=await phase(width+' create context',()=>browser.newContext({viewport:{width,height:900},serviceWorkers:'block'})),page=await context.newPage(),errors=[];
+   // Match storage_maintenance_ui.py: Linux WebKit private contexts cannot
+   // persist native Blob fixtures. A fresh regular profile keeps native IDB
+   // semantics and never shares data with another test or the user's browser.
+   const profile=selected==='webkit'?fs.mkdtempSync(path.join(os.tmpdir(),'sentlog-purge-webkit-')):null;
+   if(profile)profiles.add(profile);
+   const options={viewport:{width,height:900},serviceWorkers:'block'};
+   const context=await phase(width+' create context',()=>profile?webkit.launchPersistentContext(profile,{...options,headless:true,timeout:30000}):browser.newContext(options));
+   activeContext=context;
+   const page=context.pages()[0]||await context.newPage(),errors=[];
    activePage=page;context.setDefaultTimeout(15000);context.setDefaultNavigationTimeout(15000);
    page.on('pageerror',error=>errors.push(String(error)));
    page.on('console',message=>{if(message.text().startsWith('storage-phase '))console.log(message.text());});
@@ -120,7 +131,9 @@ async function run(){
    const reopenedDisk=await phase(width+' reopened durable snapshot',()=>snapshot(page));
    assert.equal(JSON.parse(reopenedDisk.surveyFieldNoteDB.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB)[1]).shapes[0].memo,reopened.memo);
    assert.deepEqual(errors,[],'uncaught page exceptions');
-   await phase(width+' close context',()=>context.close(),10000);activePage=null;console.log('PASS '+selected+' '+width+'px actual IndexedDB deletion, history cleanup, confirmation, and reload');
+   await phase(width+' close context',()=>context.close(),10000);activePage=null;activeContext=null;
+   if(profile){fs.rmSync(profile,{recursive:true,force:true});profiles.delete(profile);}
+   console.log('PASS '+selected+' '+width+'px actual IndexedDB deletion, history cleanup, confirmation, and reload');
   }
   assert.deepEqual(external,[],'maintenance page must make no remote requests');
  }catch(error){
@@ -129,8 +142,10 @@ async function run(){
    try{await phase('failure screenshot',()=>activePage.screenshot({path:'/tmp/sentlog-purge-'+selected+'-failure.png',fullPage:true,timeout:5000}),6000);}catch{}}
   throw error;
  }finally{
+  if(activeContext)try{await phase('close active context',()=>activeContext.close(),10000);}catch(error){console.error(error.message);}
   if(browser)try{await phase('close browser',()=>browser.close(),10000);}catch(error){console.error(error.message);}
   server.closeAllConnections?.();try{await phase('close HTTP fixture',()=>new Promise(resolve=>server.close(resolve)),10000);}catch(error){console.error(error.message);}
+  for(const profile of profiles)fs.rmSync(profile,{recursive:true,force:true});
  }
 }
 run().then(()=>clearTimeout(watchdog),error=>{console.error(error);clearTimeout(watchdog);process.exit(1);});
