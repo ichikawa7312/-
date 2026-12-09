@@ -42,22 +42,46 @@ async function seed(page,data){
   }
  },{data,databases:fixtureTools.databases});
 }
-async function snapshot(page){return page.evaluate(async databases=>{
+async function snapshot(page){return page.evaluate(async({databases,label})=>{
  const result={local:Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])};
- const encode=async value=>{
-  if(value instanceof Blob)return {__blob:Array.from(new Uint8Array(await value.arrayBuffer()),b=>b.toString(16).padStart(2,'0')).join(''),type:value.type};
-  if(Array.isArray(value))return Promise.all(value.map(encode));
-  if(value&&typeof value==='object'){const out={};for(const k of Object.keys(value).sort())out[k]=await encode(value[k]);return out;}
+ function failure(error,where){
+  const detail={phase:label,...where,errorName:error?.name,errorMessage:error?.message||String(error)};
+  window.__purgeSnapshotFailure=detail;console.error('storage-phase snapshot failure '+JSON.stringify(detail));
+  return Error('Snapshot failed: '+JSON.stringify(detail));
+ }
+ const encode=async(value,where)=>{
+  if(value instanceof Blob){
+   const detail={...where,operation:'Blob.arrayBuffer',size:value.size,type:value.type};window.__purgeSnapshotState=detail;
+   try{return {__blob:Array.from(new Uint8Array(await value.arrayBuffer()),b=>b.toString(16).padStart(2,'0')).join(''),type:value.type};}
+   catch(error){throw failure(error,detail);}
+  }
+  if(Array.isArray(value))return Promise.all(value.map((item,i)=>encode(item,{...where,path:where.path+'['+i+']'})));
+  if(value&&typeof value==='object'){const out={};for(const k of Object.keys(value).sort())out[k]=await encode(value[k],{...where,path:where.path+'.'+k});return out;}
   return value===undefined?'__undefined__':value;
  };
  for(const [name,version,stores]of databases){
-  const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(name,version);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
-  const raw={};try{await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readonly');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
-   for(const store of stores){const rows=[];raw[store]=rows;const q=tx.objectStore(store).openCursor();q.onsuccess=()=>{const c=q.result;if(!c)return;rows.push([c.key,c.value]);c.continue();};}
-  });}finally{db.close();}result[name]=await encode(raw);
+  const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(name,version);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(failure(q.error,{database:name,operation:'indexedDB.open'}));});
+  const raw={};try{await new Promise((resolve,reject)=>{
+   let tx,cursorFailure;try{tx=db.transaction(stores,'readonly');}catch(error){reject(failure(error,{database:name,stores,operation:'transaction'}));return;}
+   tx.oncomplete=resolve;tx.onabort=()=>reject(cursorFailure||failure(tx.error,{database:name,stores,operation:'transaction.abort'}));
+   for(const store of stores){
+    const rows=[];raw[store]=rows;let key;
+    const q=tx.objectStore(store).openCursor();
+    q.onerror=()=>{cursorFailure=failure(q.error,{database:name,store,primaryKey:key,operation:'cursor.request'});};
+    q.onsuccess=()=>{try{const c=q.result;if(!c)return;key=c.key;rows.push([key,c.value]);c.continue();}
+     catch(error){cursorFailure=failure(error,{database:name,store,primaryKey:key,operation:'cursor.value/continue'});tx.abort();}};
+   }
+  });}finally{db.close();}
+  // Preserve the original snapshot's ordering and byte reads. Only attach the
+  // database/store/key/path to failures; never retry or ignore an unreadable Blob.
+  result[name]={};
+  for(const store of Object.keys(raw).sort())result[name][store]=await Promise.all(raw[store].map(([key,value])=>Promise.all([
+   encode(key,{database:name,store,primaryKey:key,path:'key'}),
+   encode(value,{database:name,store,primaryKey:key,path:'value'})
+  ])));
  }
  return result;
-},fixtureTools.databases);}
+},{databases:fixtureTools.databases,label:lastPhase});}
 async function run(){
  const fixture=await fixtureTools.fixture(),seedData=await fixtureTools.snapshot(fixture),external=[];
  const server=http.createServer((request,response)=>{
@@ -170,7 +194,7 @@ async function run(){
   assert.deepEqual(external,[],'maintenance page must make no remote requests');
  }catch(error){
   console.error('FAILED phase: '+lastPhase);
-  if(activePage){try{console.error(await phase('failure page status',()=>activePage.evaluate(()=>({url:location.href,phase:window.__purgeTestPhase,status:document.querySelector('#purge-status')?.textContent})),5000));}catch{}
+  if(activePage){try{console.error(await phase('failure page status',()=>activePage.evaluate(()=>({url:location.href,phase:window.__purgeTestPhase,status:document.querySelector('#purge-status')?.textContent,snapshotFailure:window.__purgeSnapshotFailure,snapshotState:window.__purgeSnapshotState})),5000));}catch{}
    try{await phase('failure screenshot',()=>activePage.screenshot({path:'/tmp/sentlog-purge-'+selected+'-failure.png',fullPage:true,timeout:5000}),6000);}catch{}}
   throw error;
  }finally{
