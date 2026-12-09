@@ -1,0 +1,151 @@
+'use strict';
+/* Local synthetic browser test. Run after `npx playwright install chromium webkit`.
+ * PURGE_BROWSER=webkit selects Safari's engine; the default is Chromium.
+ */
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const http=require('node:http');
+const os=require('node:os');
+const {chromium,webkit}=require('playwright');
+const fixtureTools=require('./device_project_purge.integration.cjs');
+const root=path.resolve(process.env.SENTLOG_PURGE_TEST_ROOT||path.join(__dirname,'..'));
+const browsers={chromium,webkit};
+const selected=process.env.PURGE_BROWSER||'chromium';
+assert(browsers[selected],'Unknown PURGE_BROWSER');
+let lastPhase='starting',activePage=null;
+async function phase(label,action,timeout=30000){
+ lastPhase=label;console.log('STEP '+selected+' '+label);
+ let timer;try{return await Promise.race([Promise.resolve().then(action),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Timed out: '+label)),timeout);})]);}
+ finally{clearTimeout(timer);}
+}
+const watchdog=setTimeout(()=>{console.error('WATCHDOG timeout in '+selected+' '+lastPhase);process.exit(1);},240000);
+async function seed(page,data){
+ await page.evaluate(async({data,databases})=>{
+  const decode=value=>{
+   if(value&&typeof value==='object'&&'__blob'in value){const hex=value.__blob,bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);return new Blob([bytes],{type:value.type});}
+   if(Array.isArray(value))return value.map(decode);
+   if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,decode(v)]));
+   return value;
+  };
+  for(const [k,v]of data.local)localStorage.setItem(k,v);
+  for(const [dbName,version,stores]of databases){
+   console.info('storage-phase seed open '+dbName);
+   const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(dbName,version);q.onupgradeneeded=()=>{
+    for(const name of stores){const s=q.result.createObjectStore(name,dbName==='sentlog-original-photos-v1'&&name==='meta'?{keyPath:'key'}:undefined);
+     if(dbName==='sentlog-original-photos-v1'&&name==='meta'){s.createIndex('projectId','projectId');s.createIndex('createdAt','createdAt');s.createIndex('exportedAt','exportedAt');}}
+   };q.onerror=()=>reject(q.error);q.onblocked=()=>reject(Error('Fixture database blocked: '+dbName));q.onsuccess=()=>resolve(q.result);});
+   console.info('storage-phase seed write '+dbName);
+   try{await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readwrite');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+    for(const name of stores){const s=tx.objectStore(name);for(const [key,value]of data[dbName][name]){if(s.keyPath)s.put(decode(value));else s.put(decode(value),decode(key));}}
+   });console.info('storage-phase seed committed '+dbName);}finally{db.close();}
+  }
+ },{data,databases:fixtureTools.databases});
+}
+async function snapshot(page){return page.evaluate(async databases=>{
+ const result={local:Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])};
+ const encode=async value=>{
+  if(value instanceof Blob)return {__blob:Array.from(new Uint8Array(await value.arrayBuffer()),b=>b.toString(16).padStart(2,'0')).join(''),type:value.type};
+  if(Array.isArray(value))return Promise.all(value.map(encode));
+  if(value&&typeof value==='object'){const out={};for(const k of Object.keys(value).sort())out[k]=await encode(value[k]);return out;}
+  return value===undefined?'__undefined__':value;
+ };
+ for(const [name,version,stores]of databases){
+  const db=await new Promise((resolve,reject)=>{const q=indexedDB.open(name,version);q.onsuccess=()=>resolve(q.result);q.onerror=()=>reject(q.error);});
+  const raw={};try{await new Promise((resolve,reject)=>{const tx=db.transaction(stores,'readonly');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+   for(const store of stores){const rows=[];raw[store]=rows;const q=tx.objectStore(store).openCursor();q.onsuccess=()=>{const c=q.result;if(!c)return;rows.push([c.key,c.value]);c.continue();};}
+  });}finally{db.close();}result[name]=await encode(raw);
+ }
+ return result;
+},fixtureTools.databases);}
+async function run(){
+ const fixture=await fixtureTools.fixture(),seedData=await fixtureTools.snapshot(fixture),external=[];
+ const server=http.createServer((request,response)=>{
+  const url=new URL(request.url,'http://localhost');if(url.pathname==='/empty.html'){response.writeHead(200,{'Content-Type':'text/html'});response.end('<!doctype html><title>Test fixture</title>');return;}
+  const filename=path.resolve(root,'.'+decodeURIComponent(url.pathname));
+  if(!filename.startsWith(root+path.sep)){response.writeHead(403);response.end();return;}
+  fs.readFile(filename,(error,body)=>{if(error){response.writeHead(404);response.end();return;}
+   response.writeHead(200,{'Content-Type':filename.endsWith('.js')?'text/javascript':filename.endsWith('.html')?'text/html':'text/plain','Cache-Control':'no-store'});response.end(body);});
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
+ let browser,activeContext;const profiles=new Set();try{
+  if(selected==='chromium')browser=await phase('launch',()=>chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH}:{})}));
+  for(const width of [390,1280]){
+   // Match storage_maintenance_ui.py: Linux WebKit private contexts cannot
+   // persist native Blob fixtures. A fresh regular profile keeps native IDB
+   // semantics and never shares data with another test or the user's browser.
+   const profile=selected==='webkit'?fs.mkdtempSync(path.join(os.tmpdir(),'sentlog-purge-webkit-')):null;
+   if(profile)profiles.add(profile);
+   const options={viewport:{width,height:900},serviceWorkers:'block'};
+   const context=await phase(width+' create context',()=>profile?webkit.launchPersistentContext(profile,{...options,headless:true,timeout:30000}):browser.newContext(options));
+   activeContext=context;
+   const page=context.pages()[0]||await context.newPage(),errors=[];
+   activePage=page;context.setDefaultTimeout(15000);context.setDefaultNavigationTimeout(15000);
+   page.on('pageerror',error=>errors.push(String(error)));
+   page.on('console',message=>{if(message.text().startsWith('storage-phase '))console.log(message.text());});
+   await context.route('**/*',route=>{if(new URL(route.request().url()).origin===origin)return route.continue();external.push(route.request().url());return route.abort();});
+   await phase(width+' seed navigation',()=>page.goto(origin+'/empty.html'));await phase(width+' seed five databases',()=>seed(page,seedData));
+   await phase(width+' maintenance navigation',()=>page.goto(origin+'/sentlog/device-project-purge.html?project='+fixtureTools.A));
+   await page.waitForFunction(()=>document.querySelector('#purge-project-name').textContent==='Delete target',{},{timeout:15000});
+   assert.equal(await page.locator('#purge-run').isDisabled(),true,'initial navigation must not authorize deletion');
+   assert.deepEqual((await phase(width+' initial readonly snapshot',()=>snapshot(page))).surveyFieldNoteDB,seedData.surveyFieldNoteDB,'read-only inspection did not mutate file DB');
+   await page.locator('#purge-name').fill('wrong');await page.locator('#purge-pc-confirmed').check();
+   assert.equal(await page.locator('#purge-run').isDisabled(),true,'wrong project name disables destructive button');
+   await page.locator('#purge-name').fill('Delete target');await page.locator('#purge-pc-confirmed').uncheck();
+   assert.equal(await page.locator('#purge-run').isDisabled(),true,'PC acknowledgement is required');
+   await page.locator('#purge-pc-confirmed').check();assert.equal(await page.locator('#purge-run').isEnabled(),true);
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'page must not overflow narrow viewport');
+   await phase(width+' delete click',()=>page.locator('#purge-run').click());await phase(width+' delete completion',()=>page.waitForFunction(()=>document.querySelector('#purge-status').classList.contains('success'),{},{timeout:30000}));
+   const after=await phase(width+' deleted snapshot',()=>snapshot(page)),main=after.surveyFieldNoteDB,ws=JSON.parse(main.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.WS)[1]);
+   assert.deepEqual(ws.projects.map(p=>p.id),[fixtureTools.B]);
+   const beforeB=seedData.surveyFieldNoteDB.files.filter(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB||k==='background:'+fixtureTools.DB||k.startsWith('photo:'+fixtureTools.DB+':'));
+   for(const row of beforeB)assert.deepEqual(main.files.find(([k])=>k===row[0]),row,'other project retained byte for byte');
+   for(const bytes of ['A current photo bytes','A historic bytes','A camera original bytes','A retained PDF bytes','A old PDF bytes'])assert(!JSON.stringify(after).includes(Buffer.from(bytes).toString('hex')),'selected Blob preimage survived');
+   assert.equal(JSON.parse(after.local.find(([k])=>k===fixtureTools.TOMBSTONES)[1]).projects[fixtureTools.A].status,'deleted');
+   await phase(width+' success screenshot',()=>page.screenshot({path:'/tmp/sentlog-purge-'+selected+'-'+width+'.png',fullPage:true}));
+   await phase(width+' reload',()=>page.reload());await page.waitForFunction(()=>!document.querySelector('#purge-project').disabled,{},{timeout:15000});
+   assert.equal(await page.locator('#purge-project option[value="'+fixtureTools.A+'"]').count(),0,'deleted project not selectable after reload');
+   assert.equal(await page.locator('#purge-project option[value="'+fixtureTools.B+'"]').count(),1,'other project remains selectable');
+   // Reopen the application's actual built record store after leaving the
+   // maintenance page. This catches broken cutoff references and DB revisions,
+   // not merely surviving bytes in an unopened database.
+   await phase(width+' reopen navigation',()=>page.goto(origin+'/empty.html'));
+   await phase(width+' load fence',()=>page.addScriptTag({url:origin+'/sentlog/device-project-purge-fence.js'}));
+   await phase(width+' load record-store',()=>page.addScriptTag({url:origin+'/sentlog/record-store.js'}));
+   const reopened=await phase(width+' native reopen and edit',()=>page.evaluate(async({WS,DRAW,A,B,DA,DB})=>{
+    const statePhase=value=>{window.__purgeTestPhase=value;console.info('storage-phase '+value);};
+    const records=window.SentlogRecords;statePhase('records.init');await records.init();statePhase('ensureProjectLoaded');await records.ensureProjectLoaded?.(B);
+    const workspace=JSON.parse(records.getItem(WS));
+    const state=JSON.parse(records.getItem(DRAW+DB));state.shapes[0].memo='Native browser edit after deletion';
+    statePhase('setItem+flush');records.setItem(DRAW+DB,JSON.stringify(state));await records.flush();
+    statePhase('writeFile');await records.writeFile('photo:'+DB+':after-delete',new Blob(['new B native browser photo'],{type:'image/jpeg'}));statePhase('settled');await records.settled();records.assertSafe();
+    let projectBlocked=false,fileBlocked=false;
+    statePhase('resurrection guards');try{records.setItem(WS,JSON.stringify({...workspace,projects:[...workspace.projects,{id:A,name:'Resurrection attempt',drawings:[]}]}));await records.flush();}catch{projectBlocked=true;}
+    try{await records.writeFile('background:'+DA,new Blob(['forbidden restored A PDF']));}catch{fileBlocked=true;}
+    return {projects:JSON.parse(records.getItem(WS)).projects.map(p=>p.id),memo:JSON.parse(records.getItem(DRAW+DB)).shapes[0].memo,projectBlocked,fileBlocked};
+   },Object.fromEntries(["WS","DRAW","A","B","DA","DB"].map(key=>[key,fixtureTools[key]]))));
+   assert.deepEqual(reopened.projects,[fixtureTools.B]);
+   assert.equal(reopened.memo,'Native browser edit after deletion');
+   assert.equal(reopened.projectBlocked,true,'built record store rejects deleted workspace restoration');
+   assert.equal(reopened.fileBlocked,true,'built record store rejects deleted photo/PDF restoration');
+   const reopenedDisk=await phase(width+' reopened durable snapshot',()=>snapshot(page));
+   assert.equal(JSON.parse(reopenedDisk.surveyFieldNoteDB.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB)[1]).shapes[0].memo,reopened.memo);
+   assert.deepEqual(errors,[],'uncaught page exceptions');
+   await phase(width+' close context',()=>context.close(),10000);activePage=null;activeContext=null;
+   if(profile){fs.rmSync(profile,{recursive:true,force:true});profiles.delete(profile);}
+   console.log('PASS '+selected+' '+width+'px actual IndexedDB deletion, history cleanup, confirmation, and reload');
+  }
+  assert.deepEqual(external,[],'maintenance page must make no remote requests');
+ }catch(error){
+  console.error('FAILED phase: '+lastPhase);
+  if(activePage){try{console.error(await phase('failure page status',()=>activePage.evaluate(()=>({url:location.href,phase:window.__purgeTestPhase,status:document.querySelector('#purge-status')?.textContent})),5000));}catch{}
+   try{await phase('failure screenshot',()=>activePage.screenshot({path:'/tmp/sentlog-purge-'+selected+'-failure.png',fullPage:true,timeout:5000}),6000);}catch{}}
+  throw error;
+ }finally{
+  if(activeContext)try{await phase('close active context',()=>activeContext.close(),10000);}catch(error){console.error(error.message);}
+  if(browser)try{await phase('close browser',()=>browser.close(),10000);}catch(error){console.error(error.message);}
+  server.closeAllConnections?.();try{await phase('close HTTP fixture',()=>new Promise(resolve=>server.close(resolve)),10000);}catch(error){console.error(error.message);}
+  for(const profile of profiles)fs.rmSync(profile,{recursive:true,force:true});
+ }
+}
+run().then(()=>clearTimeout(watchdog),error=>{console.error(error);clearTimeout(watchdog);process.exit(1);});
