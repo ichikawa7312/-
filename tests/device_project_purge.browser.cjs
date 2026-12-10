@@ -149,7 +149,7 @@ async function run(){
    // the visible button at a deterministic progress boundary.
    await page.evaluate(()=>{
     const api=window.SentlogDeviceProjectPurgeStore;let requested=false;
-    window.SentlogDeviceProjectPurgeStore={...api,purge(input){return api.purge({...input,onProgress(update){
+    window.SentlogDeviceProjectPurgeStore={...api,purge(input){window.__purgeTestError=null;return api.purge({...input,onProgress(update){
      input.onProgress?.(update);
      if(!requested&&update.stage==='sentlog-delta-migration-v1/items'&&update.phaseProcessed>0){
       requested=true;
@@ -158,7 +158,10 @@ async function run(){
       stop.click();
       window.__purgeAbortHold={stopDisabled:stop.disabled,backBlocked:back.getAttribute('aria-disabled')==='true',runDisabled:document.querySelector('#purge-run').disabled};
      }
-    }});}};
+    }}).catch(error=>{
+     window.__purgeTestError=Object.fromEntries(['name','message','code','stage','rowSeq','blobSize','blobOffset','causeName','causeMessage'].map(key=>[key,error?.[key]]));
+     throw error;
+    });}};
    });
    await phase(caseLabel+' interrupt native deletion',()=>page.locator('#purge-run').click());
    await phase(caseLabel+' interrupted deletion settles',()=>page.waitForFunction(()=>{
@@ -176,7 +179,14 @@ async function run(){
    await page.waitForFunction(()=>document.querySelector('#purge-run').textContent==='この案件の削除を再開する');
    assert.equal(await page.locator('#purge-run').isDisabled(),true,'resumption requires confirmations again');
    await page.locator('#purge-name').fill('Delete target');await page.locator('#purge-pc-confirmed').check();
-   await phase(caseLabel+' delete click',()=>page.locator('#purge-run').click());await phase(caseLabel+' delete completion',()=>page.waitForFunction(()=>document.querySelector('#purge-status').classList.contains('success'),{},{timeout:30000}));
+   await phase(caseLabel+' delete click',()=>page.locator('#purge-run').click());
+   await phase(caseLabel+' delete completion or safe stop',()=>page.waitForFunction(()=>{
+    const status=document.querySelector('#purge-status'),retry=document.querySelector('#purge-retry');
+    return status.classList.contains('success')||!retry.hidden&&!retry.disabled;
+   },{},{timeout:30000}));
+   const completion=await page.evaluate(()=>({success:document.querySelector('#purge-status').classList.contains('success'),
+    status:document.querySelector('#purge-status').textContent,stage:document.querySelector('#purge-status').dataset.stage,error:window.__purgeTestError}));
+   assert(completion.success,'Native deletion stopped before completion: '+JSON.stringify(completion));
    const after=await phase(caseLabel+' deleted snapshot',()=>snapshot(page)),main=after.surveyFieldNoteDB,ws=JSON.parse(main.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.WS)[1]);
    assert.deepEqual(ws.projects.map(p=>p.id),[fixtureTools.B]);
    const beforeB=seedData.surveyFieldNoteDB.files.filter(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB||k==='background:'+fixtureTools.DB||k.startsWith('photo:'+fixtureTools.DB+':'));
@@ -220,7 +230,10 @@ async function run(){
   assert.deepEqual(external,[],'maintenance page must make no remote requests');
  }catch(error){
   console.error('FAILED phase: '+lastPhase);
-  if(activePage){try{console.error(await phase('failure page status',()=>activePage.evaluate(()=>({url:location.href,phase:window.__purgeTestPhase,status:document.querySelector('#purge-status')?.textContent,snapshotFailure:window.__purgeSnapshotFailure,snapshotState:window.__purgeSnapshotState,freshBlobDiagnostic:window.__purgeFreshBlobDiagnostic})),5000));}catch{}
+  if(activePage){try{console.error(await phase('failure page status',()=>activePage.evaluate(()=>({url:location.href,phase:window.__purgeTestPhase,status:document.querySelector('#purge-status')?.textContent,stage:document.querySelector('#purge-status')?.dataset.stage,error:window.__purgeTestError,snapshotFailure:window.__purgeSnapshotFailure,snapshotState:window.__purgeSnapshotState,freshBlobDiagnostic:window.__purgeFreshBlobDiagnostic})),5000));}catch{}
+   try{const failedSnapshot=await phase('failure readonly storage snapshot',()=>snapshot(activePage),10000);
+    console.error('Failure snapshot readable: '+JSON.stringify(Object.fromEntries(fixtureTools.databases.map(([database,,stores])=>[database,Object.fromEntries(stores.map(store=>[store,failedSnapshot[database][store].length]))]))));
+   }catch(diagnosticError){console.error('Failure snapshot error: '+diagnosticError.message);}
    try{await phase('failure screenshot',()=>activePage.screenshot({path:'/tmp/sentlog-purge-'+selected+'-failure.png',fullPage:true,timeout:5000}),6000);}catch{}}
   throw error;
  }finally{
