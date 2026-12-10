@@ -435,17 +435,15 @@ test('a conflicting journal row or pin owner is rejected before pin recovery can
   assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
  }
 });
-test('mixed retained Files are copied from bounded byte chunks before both pinning and journal replacement',async()=>{
+test('mixed retained Blobs are copied from bounded byte chunks before both pinning and journal replacement',async()=>{
  const f=await fixture(),chunk=1024*1024,bytes=new Uint8Array(2*chunk+37);
  for(let i=0;i<bytes.length;i++)bytes[i]=i%251;
- const NativeBlob=globalThis.Blob,NativeFile=globalThis.File;
- assert.equal(typeof NativeFile,'function','File-capable runtime is required for metadata-preservation verification');
- const filename='保持写真_日本語.jpg',modified=1730000000123;
- const file=new NativeFile([bytes],filename,{type:'image/jpeg',lastModified:modified});
+ const NativeBlob=globalThis.Blob;
+ const file=new NativeBlob([bytes],{type:'image/jpeg'});
  const disk=await read(f.indexedDB,'surveyFieldNoteDB'),row=disk[LOG].find(([key])=>key===3)[1];
  row.files.find(item=>item.key==='photo:'+DB+':photo-'+DB).after=file;
  await write(f.indexedDB,'surveyFieldNoteDB',[[LOG,3,row]]);
- const sourceBlobs=new WeakSet(),freshBlobs=new WeakSet(),readSizes=[],bufferParts=[],fileConstructions=[],writes=[];
+ const sourceBlobs=new WeakSet(),freshBlobs=new WeakSet(),readSizes=[],bufferParts=[],blobConstructions=[],writes=[];
  function* blobs(value,seen=new Set()){
   if(!value||typeof value!=='object'||seen.has(value))return;
   if(value instanceof NativeBlob){yield value;return;}
@@ -470,7 +468,7 @@ test('mixed retained Files are copied from bounded byte chunks before both pinni
   IDBObjectStore.prototype[method]=function(value,...args){
    for(const found of blobs(value)){
     assert(!sourceBlobs.has(found),'an IndexedDB-backed Blob must not be passed back to '+method+'(): '+this.name);
-    if(found instanceof NativeFile)writes.push({store:this.name,method,name:found.name,lastModified:found.lastModified,type:found.type,size:found.size});
+    writes.push({store:this.name,method,type:found.type,size:found.size});
    }
    return original.call(this,value,...args);
   };
@@ -485,26 +483,27 @@ test('mixed retained Files are copied from bounded byte chunks before both pinni
    if(part instanceof NativeBlob)assert(freshBlobs.has(part),'Blob constructor parts must already be copied from bytes');
   }
   const result=Reflect.construct(target,args,newTarget);freshBlobs.add(result);
-  if(Native===NativeFile)fileConstructions.push({name:result.name,lastModified:result.lastModified,type:result.type,size:result.size});
+  blobConstructions.push({type:result.type,size:result.size});
   return result;
  }});
- globalThis.Blob=wrap(NativeBlob);globalThis.File=wrap(NativeFile);
+ globalThis.Blob=wrap(NativeBlob);
  try{await client(f).purge(purgeOptions);}
  finally{
-  globalThis.Blob=NativeBlob;globalThis.File=NativeFile;
+  globalThis.Blob=NativeBlob;
   NativeBlob.prototype.slice=originalSlice;NativeBlob.prototype.arrayBuffer=originalArrayBuffer;
   for(const [method,original]of originalWriters)IDBObjectStore.prototype[method]=original;
   for(const [method,original]of originals)IDBObjectStore.prototype[method]=original;
  }
- assert(readSizes.length>=6&&readSizes.some(size=>size===chunk),'large retained File was actually read in bounded pieces');
- assert(bufferParts.filter(size=>size===chunk).length>=4,'both persistence steps independently materialize the large File from bytes');
- assert(fileConstructions.length>=2,'the pin and rewritten journal receive independent fresh File objects');
- for(const metadata of fileConstructions)assert.deepEqual(metadata,{name:filename,lastModified:modified,type:'image/jpeg',size:bytes.length});
- assert(writes.some(item=>item.store===CONTROL)&&writes.some(item=>item.store===LOG),'fresh files are written to both temporary protection and the retained journal');
+ assert(readSizes.length>=6&&readSizes.some(size=>size===chunk),'large retained Blob was actually read in bounded pieces');
+ assert(bufferParts.filter(size=>size===chunk).length>=4,'both persistence steps independently materialize the large Blob from bytes');
+ const largeCopies=blobConstructions.filter(item=>item.size===bytes.length);
+ assert(largeCopies.length>=2,'the pin and rewritten journal receive independent fresh Blob objects');
+ for(const metadata of largeCopies)assert.deepEqual(metadata,{type:'image/jpeg',size:bytes.length});
+ assert(writes.some(item=>item.store===CONTROL&&item.size===bytes.length)&&writes.some(item=>item.store===LOG&&item.size===bytes.length),'fresh large Blobs are written to both temporary protection and the retained journal');
  const after=await read(f.indexedDB,'surveyFieldNoteDB'),retained=after[LOG].find(([key])=>key===3)[1].files[0].after;
- assert(retained instanceof NativeFile);assert.equal(retained.name,filename);assert.equal(retained.lastModified,modified);
+ assert(retained instanceof NativeBlob);
  assert.equal(retained.type,'image/jpeg');assert.equal(retained.size,bytes.length);
- assert(Buffer.from(await retained.arrayBuffer()).equals(Buffer.from(bytes)),'every surviving File byte is preserved');
+ assert(Buffer.from(await retained.arrayBuffer()).equals(Buffer.from(bytes)),'every surviving Blob byte is preserved');
  assert.equal(after[CONTROL].some(([key])=>String(key).startsWith(PIN_PREFIX)),false);
  assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleted');
 });

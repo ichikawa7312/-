@@ -25,7 +25,8 @@ const watchdog=setTimeout(()=>{console.error('WATCHDOG timeout in '+selected+' '
 async function seed(page,data){
  await page.evaluate(async({data,databases})=>{
   const decode=value=>{
-   if(value&&typeof value==='object'&&'__blob'in value){const hex=value.__blob,bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);return new Blob([bytes],{type:value.type});}
+   if(value&&typeof value==='object'&&'__blob'in value){const hex=value.__blob,bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);
+    return typeof value.__fileName==='string'?new File([bytes],value.__fileName,{type:value.type,lastModified:value.lastModified}):new Blob([bytes],{type:value.type});}
    if(Array.isArray(value))return value.map(decode);
    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,decode(v)]));
    return value;
@@ -72,7 +73,8 @@ async function snapshot(page){return page.evaluate(async({databases,label})=>{
  const encode=async(value,where)=>{
   if(value instanceof Blob){
    const detail={...where,operation:'Blob.arrayBuffer',size:value.size,type:value.type};window.__purgeSnapshotState=detail;
-   try{return {__blob:Array.from(new Uint8Array(await value.arrayBuffer()),b=>b.toString(16).padStart(2,'0')).join(''),type:value.type};}
+   try{return {__blob:Array.from(new Uint8Array(await value.arrayBuffer()),b=>b.toString(16).padStart(2,'0')).join(''),type:value.type,
+    ...(value instanceof File?{__fileName:value.name,lastModified:value.lastModified}:{})};}
    catch(error){
     const originalFailure=failure(error,detail),fresh=await diagnoseFreshBlob(where);
     window.__purgeFreshBlobDiagnostic=fresh;console.error('storage-phase fresh Blob diagnostic '+JSON.stringify(fresh));
@@ -108,6 +110,11 @@ async function snapshot(page){return page.evaluate(async({databases,label})=>{
 },{databases:fixtureTools.databases,label:lastPhase});}
 async function run(){
  const fixture=await fixtureTools.fixture(),seedData=await fixtureTools.snapshot(fixture),external=[];
+ // Verify File-specific structured-clone semantics in the browser itself.
+ // Node 22 structuredClone turns File into Blob; no File assertion is skipped.
+ const mixedFile=data=>data.surveyFieldNoteDB[fixtureTools.LOG].find(([key])=>key===3)[1].files.find(item=>item.key==='photo:'+fixtureTools.DB+':photo-'+fixtureTools.DB).after;
+ Object.assign(mixedFile(seedData),{__fileName:'保持写真_日本語.jpg',lastModified:1730000000123});
+ const expectedFile={...mixedFile(seedData)};
  const server=http.createServer((request,response)=>{
   const url=new URL(request.url,'http://localhost');if(url.pathname==='/empty.html'){response.writeHead(200,{'Content-Type':'text/html'});response.end('<!doctype html><title>Test fixture</title>');return;}
   const filename=path.resolve(root,'.'+decodeURIComponent(url.pathname));
@@ -172,6 +179,7 @@ async function run(){
    assert.equal(await page.locator('#purge-run').isDisabled(),true,'must inspect the interrupted state before allowing a retry');
    assert.equal(await page.locator('#purge-status').evaluate(el=>el.classList.contains('success')),false,'interruption is never reported as completion');
    const stopped=await phase(caseLabel+' interrupted durable snapshot',()=>snapshot(page));
+   assert.deepEqual(mixedFile(stopped),expectedFile,'native File bytes, name, type and timestamp survive interruption');
    assert.equal(JSON.parse(stopped.local.find(([k])=>k===fixtureTools.TOMBSTONES)[1]).projects[fixtureTools.A].status,'deleting');
    assert(stopped['sentlog-delta-migration-v1'].items.every(([key])=>!JSON.stringify(key).includes(fixtureTools.CA)),'first native batch really committed before interruption');
    assert.deepEqual(stopped['sentlog-original-photos-v1'],seedData['sentlog-original-photos-v1'],'later stores are untouched after cancellation');
@@ -189,6 +197,7 @@ async function run(){
    assert(completion.success,'Native deletion stopped before completion: '+JSON.stringify(completion));
    const after=await phase(caseLabel+' deleted snapshot',()=>snapshot(page)),main=after.surveyFieldNoteDB,ws=JSON.parse(main.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.WS)[1]);
    assert.deepEqual(ws.projects.map(p=>p.id),[fixtureTools.B]);
+   assert.deepEqual(mixedFile(after),expectedFile,'native File bytes, name, type and timestamp survive journal replacement and pin cleanup');
    const beforeB=seedData.surveyFieldNoteDB.files.filter(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB||k==='background:'+fixtureTools.DB||k.startsWith('photo:'+fixtureTools.DB+':'));
    for(const row of beforeB)assert.deepEqual(main.files.find(([k])=>k===row[0]),row,'other project retained byte for byte');
    assert(main[fixtureTools.CONTROL].every(([key])=>!String(key).startsWith(fixtureTools.PIN_PREFIX)),'successful native deletion removes every temporary retained-Blob pin');
@@ -221,6 +230,7 @@ async function run(){
    assert.equal(reopened.projectBlocked,true,'built record store rejects deleted workspace restoration');
    assert.equal(reopened.fileBlocked,true,'built record store rejects deleted photo/PDF restoration');
    const reopenedDisk=await phase(caseLabel+' reopened durable snapshot',()=>snapshot(page));
+   assert.deepEqual(mixedFile(reopenedDisk),expectedFile,'native File bytes and metadata remain intact after reload and subsequent editing');
    assert.equal(JSON.parse(reopenedDisk.surveyFieldNoteDB.files.find(([k])=>k===fixtureTools.PREFIX+fixtureTools.DRAW+fixtureTools.DB)[1]).shapes[0].memo,reopened.memo);
    assert.deepEqual(errors,[],'uncaught page exceptions');
    await phase(caseLabel+' close context',()=>context.close(),10000);activePage=null;activeContext=null;
