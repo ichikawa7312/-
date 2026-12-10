@@ -13,6 +13,7 @@
   const MARK='sentlogDeviceProjectPurgesV1',WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:',SYNC='sentlogCloudProjectSyncV2:';
   const PREFIX='__sentlog_record__:',META='__sentlog_records_meta_v130__',ARCHIVE='__sentlog_records_archive_v130__';
   const LOG='sentlog_delta_journal_v1',CONTROL='sentlog_delta_control_v1';
+  const PIN_PREFIX='__sentlog_device_purge_pin_v1:',PIN_KIND='device-project-purge-pin';
   const DATABASES=[
     {name:'surveyFieldNoteDB',version:2,stores:['files',LOG,CONTROL]},
     {name:'sentlog-original-photos-v1',version:1,stores:['photos','meta']},
@@ -39,6 +40,18 @@
     mutationKind:row.mutationKind,projectIds:row.projectIds,drawingIds:row.drawingIds,files:row.files};
     return JSON.stringify(value,(_,item)=>typeof root.Blob==='function'&&item instanceof root.Blob?
       {sentlogImmutableBlob:{size:item.size,type:item.type,name:item.name??null,lastModified:item.lastModified??null}}:item);}
+  function fullDescriptor(value){if(value===undefined)return 'undefined';return JSON.stringify(value,(_,item)=>typeof root.Blob==='function'&&item instanceof root.Blob?
+    {sentlogImmutableBlob:{size:item.size,type:item.type,name:item.name??null,lastModified:item.lastModified??null}}:item);}
+  function* retainedBlobs(value){const seen=new Set(),stack=[value];let nodes=0;
+    while(stack.length){const item=stack.pop();if(!item||typeof item!=='object')continue;
+      if(typeof root.Blob==='function'&&item instanceof root.Blob){yield item;continue;}
+      if(item instanceof ArrayBuffer||ArrayBuffer.isView(item)||seen.has(item))continue;seen.add(item);
+      insist(++nodes<1000000,'PURGE_TOO_LARGE','一つの履歴が大きすぎるため、安全に整理できませんでした。');
+      if(item instanceof Map)for(const [key,child]of item)stack.push(key,child);
+      else if(item instanceof Set)for(const child of item)stack.push(child);
+      else for(const key in item)if(own(item,key))stack.push(item[key]);
+    }
+  }
   function scopeKey(scope){return JSON.stringify([scope.ownerId,scope.projectId]);}
   function decodeScope(key,migration=false){
     try{const values=JSON.parse(migration?key?.[0]:key);if(!Array.isArray(values)||values.length<3||!values.slice(0,3).every(id))return null;
@@ -96,12 +109,12 @@
     function marks(){
       const raw=storage?.getItem(MARK);if(raw===null||raw===undefined)return {version:1,projects:{}};
       const value=parse(raw,'端末の削除履歴');
-      insist(value?.version===1&&object(value.projects),'PURGE_MARKER','端末の削除履歴の形式が不正です。');
+      insist([1,2].includes(value?.version)&&object(value.projects),'PURGE_MARKER','端末の削除履歴の形式が不正です。');
       for(const [key,p]of Object.entries(value.projects))insist(id(key)&&object(p)&&p.localProjectId===key&&typeof p.name==='string'&&
         ['deleting','deleted'].includes(p.status)&&Array.isArray(p.drawingIds)&&p.drawingIds.every(id),'PURGE_MARKER','端末の削除対象を確認できません。');
       return value;
     }
-    function saveMark(mark){const all=marks();all.projects[mark.localProjectId]=mark;const raw=JSON.stringify(all);
+    function saveMark(mark){const all=marks();all.version=2;all.projects[mark.localProjectId]=mark;const raw=JSON.stringify(all);
       storage.setItem(MARK,raw);insist(storage.getItem(MARK)===raw,'PURGE_MARKER','削除履歴を保存できないため、データを削除しません。');}
     async function locked(action,context={}){
       insist(!busy,'PURGE_BUSY','この画面で別の削除確認を実行しています。');
@@ -135,6 +148,27 @@
       const tx=db.transaction(store,'readonly'),guard=guardTransaction(tx,resolve,reject),q=tx.objectStore(store).get(key);let value;
       q.onsuccess=()=>{if(guard.settled)return;value=q.result;guard.touch();};tx.oncomplete=()=>guard.finish(null,value);
       tx.onabort=()=>guard.finish(tx.error||fail('PURGE_READ','保存内容を読み取れません。'));});}
+    function mutate(db,stores,action){active();return new Promise((resolve,reject)=>{
+      let tx;try{tx=db.transaction(stores,'readwrite',{durability:'strict'});}catch(error){if(error.name!=='TypeError'){reject(error);return;}tx=db.transaction(stores,'readwrite');}
+      const guard=guardTransaction(tx,resolve,reject);let error=null;
+      tx.oncomplete=()=>guard.finish(null);tx.onabort=()=>guard.finish(error||tx.error||fail('PURGE_TRANSACTION','削除処理が中断されました。再開できます。'));
+      try{action(tx,guard);}catch(e){error=e;guard.abort(e);}
+    });}
+    function readBlobPart(blob){active();return new Promise((resolve,reject)=>{
+      const signal=operation?.signal;let settled=false,timer;
+      function finish(error,value){if(settled)return;settled=true;clearTimeout(timer);signal?.removeEventListener('abort',stop);if(error)reject(error);else resolve(value);}
+      function stop(){finish(cancelled());}
+      signal?.addEventListener('abort',stop,{once:true});timer=setTimeout(()=>finish(stalled()),idleTimeoutMs);
+      // Blob reads are read-only and may be uncancellable, but never retain a
+      // write transaction or perform a later mutation after this promise ends.
+      const unreadable=()=>fail('PURGE_RETAINED_READ','残す案件の写真を確認できないため、削除を停止しました。保存履歴の控えを保持しています。');
+      Promise.resolve().then(()=>blob.arrayBuffer()).then(value=>finish(value.byteLength===blob.size?null:unreadable(),value),()=>finish(unreadable()));
+    });}
+    async function verifyBlobAccess(value){for(const blob of retainedBlobs(value)){
+      await readBlobPart(blob.slice(0,Math.min(blob.size,65536)));
+      if(blob.size>65536)await readBlobPart(blob.slice(Math.max(65536,blob.size-65536),blob.size));
+      active();
+    }}
     async function walk(db,storeName,mode,visit,checkpoint,scan={}){
       active();if(!db)return;let after,done=false,phaseProcessed=0;
       const firstStore=Array.isArray(storeName)?storeName[0]:storeName;
@@ -198,6 +232,22 @@
       if(Array.isArray(row.contexts))value.contexts=row.contexts.filter(x=>!([x?.context?.localProjectId,x?.context?.projectId].includes(plan.localProjectId)));
       return {value,changed:true,removed};
     }
+    function validatePin(plan,key,pin,current,receipt){
+      insist(pin?.version===1&&pin.kind===PIN_KIND&&pin.localProjectId===plan.localProjectId&&Number.isSafeInteger(pin.seq)&&pin.seq>=0&&id(pin.rowId)&&
+        key===PIN_PREFIX+plan.localProjectId+':'+pin.seq&&object(pin.retained)&&pin.retained.seq===pin.seq&&pin.retained.id===pin.rowId&&
+        ['sentlog-app-intent','sentlog-file-retention'].includes(pin.retained.kind)&&typeof pin.beforeDescriptor==='string'&&
+        typeof pin.retainedDescriptor==='string'&&pin.retainedDescriptor===fullDescriptor(pin.retained)&&!pruneJournal(pin.retained,plan).changed&&
+        typeof pin.receiptBeforeDescriptor==='string'&&typeof pin.receiptAfterDescriptor==='string'&&
+        pin.receiptAfterDescriptor===fullDescriptor(pin.receiptAfter)&&object(pin.removedStats)&&
+        ['files','bytes'].every(name=>Number.isSafeInteger(pin.removedStats[name])&&pin.removedStats[name]>=0),
+        'PURGE_PIN_FORMAT','残す写真の一時保管情報が一致しません。データを保持して停止しました。');
+      const before=fullDescriptor(current)===pin.beforeDescriptor&&fullDescriptor(receipt)===pin.receiptBeforeDescriptor;
+      const after=fullDescriptor(current)===pin.retainedDescriptor&&fullDescriptor(receipt)===pin.receiptAfterDescriptor;
+      insist((before||after)&&current?.seq===pin.seq&&current?.id===pin.rowId,'PURGE_PIN_CONFLICT','中断後に保存履歴が変わっています。上書きせず停止しました。');
+      if(before){const expected=plan.receiptRepairs.has(pin.seq)?plan.receiptRepairs.get(pin.seq):receipt;
+        insist(fullDescriptor(expected===null?undefined:expected)===pin.receiptAfterDescriptor,'PURGE_PIN_CONFLICT','残す案件の保存証明が一致しません。上書きせず停止しました。');}
+      return {before,after};
+    }
     async function preflight(dbs,localProjectId,expectedName){
       const all=marks(),saved=all.projects[localProjectId],main=dbs.get('surveyFieldNoteDB');
       insist(main,'PURGE_MISSING','端末の案件データを確認できません。');
@@ -208,7 +258,7 @@
       const p=matches[0];insist(p||saved,'PURGE_MISSING','この端末に対象の案件がありません。');
       const name=p?.name??saved.name;
       insist(typeof name==='string'&&typeof expectedName==='string'&&name===expectedName&&(!saved||saved.name===expectedName),'PURGE_NAME','入力した案件名が一致しません。削除していません。');
-      const owners=new Map(),scopeOwners=new Map(),claims=new Set(),receipts=new Map(),plan={localProjectId,name,ids:new Set(saved?.drawingIds||[]),scopes:[],saved,raw,meta,retainedSharedMetadata:0,receiptRepairs:new Map()};
+      const owners=new Map(),scopeOwners=new Map(),claims=new Set(),receipts=new Map(),plan={localProjectId,name,ids:new Set(saved?.drawingIds||[]),scopes:[],saved,raw,meta,retainedSharedMetadata:0,receiptRepairs:new Map(),pins:[],blobRewriteKeys:[]};
       function ownership(projectId,drawingId){if(!id(projectId)||!id(drawingId))return;let ownersForId=owners.get(drawingId);if(!ownersForId){ownersForId=new Set();owners.set(drawingId,ownersForId);}ownersForId.add(projectId);if(projectId===localProjectId)plan.ids.add(drawingId);}
       function addProject(project){if(!object(project)||!id(project.id))return;for(const d of drawings(project))ownership(project.id,d);}
       function addWorkspace(text){if(typeof text==='string')for(const project of workspace(text).projects)addProject(project);}
@@ -221,8 +271,12 @@
       ws.projects.forEach(addProject);
       const archive=await get(main,'files',ARCHIVE);addEntries(archive?.entries);
       const legacyWorkspace=storage.getItem(WS);if(legacyWorkspace)addWorkspace(legacyWorkspace);
-      await walk(main,CONTROL,'readonly',(row)=>{
+      await walk(main,CONTROL,'readonly',(row,key)=>{
         if(!object(row))return;
+        if(row.kind===PIN_KIND||typeof key==='string'&&key.startsWith(PIN_PREFIX)){
+          insist(row.kind===PIN_KIND&&row.version===1&&row.localProjectId===localProjectId,'PURGE_PIN_CONFLICT','中断した別案件の保存履歴を先に確認してください。データを保持して停止しました。');
+          insist(plan.pins.length===0,'PURGE_PIN_CONFLICT','中断した保存履歴が複数あります。データを保持して停止しました。');plan.pins.push({key,pin:row});
+        }
         addScope(row.localProjectId,row.scope);addProject(row.cutoff?.snapshot?.project);addEntries(row.cutoff?.rawEntries);
         for(const f of row.cutoff?.files||[])ownership(row.localProjectId,drawingFromFile(f?.key));
         ownership(row.localProjectId,drawingFromFile(row.key));
@@ -263,8 +317,9 @@
         insist(typeof row.key==='string'&&row.key===key&&row.key.startsWith(row.drawingId+':'),'PURGE_ORIGINAL','原本写真の保存位置が一致しません。');});
       // Validate every transformation before the exclusion marker is written.
       pruneEntries(archive?.entries,plan);
-      await walk(main,LOG,'readonly',(row)=>{const result=pruneJournal(row,plan);if(!result.changed)return;
+      await walk(main,LOG,'readonly',(row,key)=>{const result=pruneJournal(row,plan);if(!result.changed)return;
         insist(!claims.has(row?.id),'PURGE_OTHER_PENDING','ほかの案件の送信待ち記録と履歴が重なっています。先に送信を完了してください。');
+        if(result.value&&!retainedBlobs(result.value).next().done){insist(Number.isSafeInteger(key)&&row.seq===key&&id(row.id),'PURGE_PIN_FORMAT','写真を残す保存履歴の識別情報を確認できません。');plan.blobRewriteKeys.push(key);}
         const receipt=receipts.get(row.seq);if(!receipt)return;
         const otherProjects=(receipt.resolvedProjectIds||[]).filter(x=>x!==localProjectId);
         if(!otherProjects.length){plan.receiptRepairs.set(row.seq,null);return;}
@@ -277,6 +332,12 @@
         plan.receiptRepairs.set(row.seq,{...receipt,descriptor:retentionDescriptor(result.value),resolvedProjectIds:otherProjects,proofs});
       });
       const intentRaw=storage.getItem('sentlogPhotoCaptureIntentV1');if(intentRaw!==null)pruneCaptureIntent(intentRaw,plan);
+      for(const item of plan.pins)validatePin(plan,item.key,item.pin,await get(main,LOG,item.pin.seq),await get(main,CONTROL,'retention-receipt:'+item.pin.seq));
+      const pending=saved?.pendingHistoryVerification||[];
+      insist(Array.isArray(pending)&&pending.length<=1&&pending.every(x=>object(x)&&Number.isSafeInteger(x.seq)&&id(x.rowId)),
+        'PURGE_MARKER','中断した写真の確認情報を読み取れません。');
+      for(const item of pending){const row=await get(main,LOG,item.seq);
+        insist(row?.id===item.rowId&&row.seq===item.seq&&!pruneJournal(row,plan).changed,'PURGE_PIN_CONFLICT','中断した写真の保存履歴が一致しません。データを保持して停止しました。');}
       return plan;
     }
     function pruneCaptureIntent(raw,plan){const value=parse(raw,'撮影待ち情報');
@@ -312,10 +373,75 @@
         const plan=await preflight(dbs,input.localProjectId,input.expectedName),main=dbs.get('surveyFieldNoteDB');
         if(object(plan.saved?.totals))for(const k of ['removedFiles','removedBytes','removedHistoryEntries'])if(Number.isSafeInteger(plan.saved.totals[k])&&plan.saved.totals[k]>=0)result[k]=plan.saved.totals[k];
         const mark={localProjectId:plan.localProjectId,name:plan.name,status:'deleting',startedAt:plan.saved?.startedAt||new Date(now()).toISOString(),drawingIds:[...plan.ids],scopes:plan.scopes,
+          accountedHistorySeqs:[...(plan.saved?.accountedHistorySeqs||[])],pendingHistoryVerification:[...(plan.saved?.pendingHistoryVerification||[])],
           ...(plan.scopes.length===1?{ownerId:plan.scopes[0].ownerId,cloudProjectId:plan.scopes[0].projectId}:{})};
+        insist(Array.isArray(mark.accountedHistorySeqs)&&mark.accountedHistorySeqs.every(Number.isSafeInteger),'PURGE_MARKER','保存履歴の削除件数を確認できません。');
         async function checkpoint(stage,outcome){mark.totals={removedFiles:result.removedFiles,removedBytes:result.removedBytes,removedHistoryEntries:result.removedHistoryEntries};saveMark(mark);
-          await options.onCheckpoint?.({stage,...result});}
+          await options.onCheckpoint?.({stage,...result,...(Number.isSafeInteger(outcome?.rowSeq)?{rowSeq:outcome.rowSeq}:{})});}
         active();saveMark(mark);context.phase='delete';progress('prepared','削除対象を確認しました。端末内の整理を開始します。');
+        async function verifySavedHistory(item){
+          const row=await get(main,LOG,item.seq);
+          insist(row?.seq===item.seq&&row.id===item.rowId&&!pruneJournal(row,plan).changed,'PURGE_PIN_CONFLICT','残す案件の保存履歴が一致しません。データを保持して停止しました。');
+          await verifyBlobAccess(row);active();
+        }
+        // A mixed history row can retain another project's Blob. WebKit may
+        // invalidate that backing file when the same row is overwritten. Keep
+        // a separately committed, retained-only record and rewrite using the
+        // Blobs reread from that record, never the soon-to-be-overwritten row.
+        async function protectHistory(seq,recovering=false){
+          const pinKey=PIN_PREFIX+plan.localProjectId+':'+seq,receiptKey='retention-receipt:'+seq;
+          let pin=await get(main,CONTROL,pinKey);
+          if(!pin){
+            insist(!recovering,'PURGE_PIN_CONFLICT','中断した写真の一時保管が見つかりません。データを保持して停止しました。');
+            const row=await get(main,LOG,seq),next=pruneJournal(row,plan);
+            if(!next.changed)return;
+            insist(next.value&&!retainedBlobs(next.value).next().done,'PURGE_PIN_FORMAT','残す写真の保存履歴を確認できません。');
+            const receipt=await get(main,CONTROL,receiptKey),repair=plan.receiptRepairs.has(seq)?plan.receiptRepairs.get(seq):receipt;
+            pin={version:1,kind:PIN_KIND,localProjectId:plan.localProjectId,rowId:row.id,seq,
+              beforeDescriptor:fullDescriptor(row),retainedDescriptor:fullDescriptor(next.value),retained:next.value,
+              receiptBeforeDescriptor:fullDescriptor(receipt),receiptAfterDescriptor:fullDescriptor(repair===null?undefined:repair),
+              receiptAfter:repair===null?undefined:repair,removedStats:blobCounts(next.removed)};
+            validatePin(plan,pinKey,pin,row,receipt);
+            await mutate(main,CONTROL,tx=>tx.objectStore(CONTROL).add(pin,pinKey));
+            await checkpoint('history-pin',{rowSeq:seq});active();
+          }
+          // This round trip is essential: the replacement must use durable pin
+          // backing, rather than keeping aliases to the old journal Blob.
+          pin=await get(main,CONTROL,pinKey);
+          validatePin(plan,pinKey,pin,await get(main,LOG,seq),await get(main,CONTROL,receiptKey));
+          progress('history-pin','残す案件の写真を確認しています。');await verifyBlobAccess(pin.retained);active();
+          await mutate(main,[LOG,CONTROL],(tx,guard)=>{
+            const journal=tx.objectStore(LOG),control=tx.objectStore(CONTROL),requests=[journal.get(seq),control.get(receiptKey),control.get(pinKey)];let remaining=3;
+            for(const request of requests)request.onsuccess=()=>{if(guard.settled)return;guard.touch();if(--remaining)return;
+              try{const latestPin=requests[2].result;
+                insist(fullDescriptor(latestPin)===fullDescriptor(pin),'PURGE_PIN_CONFLICT','残す写真の一時保管が変わっています。上書きせず停止しました。');
+                validatePin(plan,pinKey,latestPin,requests[0].result,requests[1].result);
+                journal.put(pin.retained,seq);if(pin.receiptAfter===undefined)control.delete(receiptKey);else control.put(pin.receiptAfter,receiptKey);
+              }catch(error){guard.abort(error);}};
+          });
+          if(!mark.accountedHistorySeqs.includes(seq)){
+            result.removedFiles+=pin.removedStats.files;result.removedBytes+=pin.removedStats.bytes;result.removedHistoryEntries++;
+            mark.accountedHistorySeqs.push(seq);
+          }
+          mark.pendingHistoryVerification=[{seq,rowId:pin.rowId}];
+          await checkpoint('history-rewrite',{rowSeq:seq});active();
+          const rewritten=await get(main,LOG,seq),receipt=await get(main,CONTROL,receiptKey);
+          insist(fullDescriptor(rewritten)===pin.retainedDescriptor&&fullDescriptor(receipt)===pin.receiptAfterDescriptor,
+            'PURGE_PIN_VERIFY','残す案件の保存結果を確認できません。一時保管を残して停止しました。');
+          await verifySavedHistory({seq,rowId:pin.rowId});
+          await checkpoint('history-verified',{rowSeq:seq});active();
+          await mutate(main,CONTROL,(tx,guard)=>{const control=tx.objectStore(CONTROL),request=control.get(pinKey);
+            request.onsuccess=()=>{if(guard.settled)return;try{
+              insist(fullDescriptor(request.result)===fullDescriptor(pin),'PURGE_PIN_CONFLICT','残す写真の一時保管が変わっています。データを保持して停止しました。');control.delete(pinKey);
+            }catch(error){guard.abort(error);}};});
+          await checkpoint('history-pin-removed',{rowSeq:seq});active();
+          // Do not mark the project deleted until the surviving journal Blob
+          // remains readable after removing its temporary record as well.
+          await verifySavedHistory({seq,rowId:pin.rowId});
+          mark.pendingHistoryVerification=[];await checkpoint('history-stable',{rowSeq:seq});active();
+        }
+        for(const item of plan.pins)await protectHistory(item.pin.seq,true);
+        for(const item of [...mark.pendingHistoryVerification]){await verifySavedHistory(item);mark.pendingHistoryVerification=[];await checkpoint('history-stable',{rowSeq:item.seq});active();}
         const selectedScope=key=>ownScope(decodeScope(key),plan),selectedMigration=key=>ownScope(decodeScope(key,true),plan);
         for(const [name,store,selected]of [
           ['sentlog-delta-migration-v1','items',(_,key)=>selectedMigration(key)],
@@ -326,12 +452,15 @@
           ['sentlog-original-photos-v1','meta',(row)=>row?.projectId===plan.localProjectId||plan.ids.has(row?.drawingId)]
         ])await walk(dbs.get(name),store,'readwrite',(row,key,cursor)=>{if(selected(row,key)){countRemoved(row,result);cursor.delete();result.removedHistoryEntries++;}},outcome=>checkpoint(name+'/'+store,outcome),
           {stage:name+'/'+store,...(['items','photos'].includes(store)?{readValue:key=>selected(undefined,key)}:{})});
+        for(const seq of plan.blobRewriteKeys)await protectHistory(seq);
         await walk(main,[LOG,CONTROL],'readwrite',(row,key,cursor,store,tx)=>{const next=pruneJournal(row,plan);if(!next.changed)return;
+          insist(!next.value||retainedBlobs(next.value).next().done,'PURGE_PIN_REQUIRED','残す写真の保存が完了していません。データを保持して停止しました。');
           countRemoved(next.removed,result);if(next.value===null)cursor.delete();else cursor.update(next.value);result.removedHistoryEntries++;
           if(plan.receiptRepairs.has(row.seq)){const receipt=plan.receiptRepairs.get(row.seq),control=tx.objectStore(CONTROL),key='retention-receipt:'+row.seq;
             if(receipt===null)control.delete(key);else control.put(receipt,key);}
         },outcome=>checkpoint('history',outcome),{stage:'history'});
         await walk(main,CONTROL,'readwrite',(row,key,cursor)=>{
+          insist(row?.kind!==PIN_KIND&&!(typeof key==='string'&&key.startsWith(PIN_PREFIX)),'PURGE_PIN_PENDING','写真の一時保管が残っています。同じ案件の削除を再開してください。');
           const ownProject=object(row)&&row.localProjectId===plan.localProjectId;
           const ownFileState=typeof key==='string'&&key.startsWith('file:')&&ownFile(key.slice(5),plan);
           const receipt=object(row)&&row.kind==='retention-receipt'&&(row.resolvedProjectIds||[]).length>0&&(row.resolvedProjectIds||[]).every(x=>x===plan.localProjectId);

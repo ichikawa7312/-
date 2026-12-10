@@ -103,7 +103,7 @@ jobs:
           NODE_PATH: /tmp/sentlog-validation/node_modules
         run: |
           PURGE_BROWSER=chromium node tests/device_project_purge.browser.cjs
-          PURGE_BROWSER=webkit node tests/device_project_purge.browser.cjs
+          PURGE_REPEAT=3 PURGE_BROWSER=webkit node tests/device_project_purge.browser.cjs
       - name: Retain synthetic deletion screen evidence
         if: always()
         uses: actions/upload-artifact@v4

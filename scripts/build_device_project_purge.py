@@ -21,7 +21,7 @@ for name in ['device-project-purge.html','device-project-purge-page.js','device-
 
 # The first check runs before record-store migration, deferred journal replay or any cloud module.
 replace('index.html','<script src="./blob-sha256.js',f'<script src="./device-project-purge-fence.js?v={TAG}"></script><script src="./blob-sha256.js')
-replace('index.html','(async()=>{try{',f'(async()=>{{try{{if(!{FENCE}||{FENCE}.version!==1)throw Error("端末の案件削除機能を読み込めません。通信できる場所で画面を更新してください。");{FENCE}.assertReady();if(window.SentlogRecords?.projectPurgeFenceVersion!==1)throw Error("端末の案件削除に対応した保存処理を読み込めません。画面を更新してください。");')
+replace('index.html','(async()=>{try{',f'(async()=>{{try{{if(!{FENCE}||{FENCE}.version!==1||{FENCE}.stateVersion!==2)throw Error("端末の案件削除機能を読み込めません。通信できる場所で画面を更新してください。");{FENCE}.assertReady();if(window.SentlogRecords?.projectPurgeFenceVersion!==1)throw Error("端末の案件削除に対応した保存処理を読み込めません。画面を更新してください。");')
 replace('index.html',"const deps=[",f"const deps=[['device-project-purge-fence.js?v={TAG}','{MARKER}'],")
 replace('index.html',"[[5,'sentlog-photo-grid-layout-v1']",f"[[6,'{MARKER}'],[5,'sentlog-photo-grid-layout-v1']")
 replace('index.html',"let html=parts.join('');",f"let html=parts.join('');html=html.replace('</head>','<script src=\"./device-project-purge-fence.js?v={TAG}\"></'+'script></head>');html=html.replace('</body>','<script>window.SentlogDeviceProjectPurgeFence.installEntry();</'+'script></body>');")

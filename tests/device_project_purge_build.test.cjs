@@ -8,6 +8,7 @@ const html=read('index.html'),worker=read('sw.js');
 assert(html.indexOf('device-project-purge-fence.js')<html.indexOf('record-store.js'));
 assert(html.indexOf('SentlogDeviceProjectPurgeFence.assertReady();')<html.indexOf('await window.SentlogRecords.init();'));
 assert(html.includes('SentlogRecords?.projectPurgeFenceVersion!==1'));
+assert(html.includes('SentlogDeviceProjectPurgeFence.stateVersion!==2'));
 assert(html.includes("purgeLink.href='./device-project-purge.html'"));
 assert(html.includes("window.SentlogDeviceProjectPurgeFence.installEntry();"));
 assert(read('record-store.js').includes('projectPurgeStartupGuard();'));

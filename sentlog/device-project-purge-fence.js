@@ -1,7 +1,7 @@
 /* sentlog-device-project-purge-fence-v1: this device only; no cloud deletion. */
 (function(root){
   'use strict';
-  if(root.SentlogDeviceProjectPurgeFence?.version===1)return;
+  if(root.SentlogDeviceProjectPurgeFence?.version===1&&root.SentlogDeviceProjectPurgeFence?.stateVersion===2)return;
   const KEY='sentlogDeviceProjectPurgesV1',WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:',SYNC='sentlogCloudProjectSyncV2:';
   const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
   const validId=v=>typeof v==='string'&&v.length>0&&v.length<=512;
@@ -15,7 +15,7 @@
     try{
       if(raw.length>20000000)throw Error('oversize');
       const state=JSON.parse(raw);
-      if(state?.version!==1||!state.projects||typeof state.projects!=='object'||Array.isArray(state.projects))throw Error('schema');
+      if(![1,2].includes(state?.version)||!state.projects||typeof state.projects!=='object'||Array.isArray(state.projects))throw Error('schema');
       const next=[];
       for(const [id,p]of Object.entries(state.projects)){
         if(!validId(id)||!p||p.localProjectId!==id||!['deleting','deleted'].includes(p.status)||typeof p.name!=='string'||
@@ -101,7 +101,7 @@
       box.append(b);grid.before(box);
     }).catch(()=>{});
   }
-  const api={version:1,key:KEY,read,isBlocked,assertReady,assertProjectAllowed,filterWorkspace,assertWritesAllowed,assertFileAllowed,makeButton,open,installEntry};
+  const api={version:1,stateVersion:2,key:KEY,read,isBlocked,assertReady,assertProjectAllowed,filterWorkspace,assertWritesAllowed,assertFileAllowed,makeButton,open,installEntry};
   if(typeof module==='object'&&module.exports)module.exports=api;
   root.SentlogDeviceProjectPurgeFence=api;
 })(typeof window==='undefined'?globalThis:window);

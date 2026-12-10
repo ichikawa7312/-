@@ -8,6 +8,7 @@ const ROOT=path.join(__dirname,'..');
 const WS='surveyFieldNoteWorkspaceV1',DRAW='surveyFieldNoteDrawingV1:',SYNC='sentlogCloudProjectSyncV2:',PREFIX='__sentlog_record__:';
 const META='__sentlog_records_meta_v130__',ARCHIVE='__sentlog_records_archive_v130__',LOG='sentlog_delta_journal_v1',CONTROL='sentlog_delta_control_v1';
 const TOMBSTONES='sentlogDeviceProjectPurgesV1';
+const PIN_PREFIX='__sentlog_device_purge_pin_v1:';
 const A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const CA='cccccccc-cccc-4ccc-8ccc-cccccccccccc',CB='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
 const OWNER='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',DEVICE='ffffffff-ffff-4fff-8fff-ffffffffffff';
@@ -385,6 +386,55 @@ test('an unresponsive database open returns a stalled error and can be retried w
  let closed=0;requests[0].result={close(){closed++;}};requests[0].onsuccess?.();assert.equal(closed,1);
  await client(f).purge(purgeOptions);await assertDeleted(f,before);
 });
+test('retained journal Blobs survive every durable pin boundary and resume without retaining deleted-project bytes',async()=>{
+ const boundaries=['history-pin','history-rewrite','history-verified','history-pin-removed'];
+ for(const boundary of boundaries){
+  const f=await fixture(),before=await snapshot(f);let stopped=false;
+  await assert.rejects(client(f,{onCheckpoint:({stage,rowSeq})=>{
+   if(stage===boundary&&rowSeq===3){stopped=true;throw Error('crash at '+boundary);}
+  }}).purge(purgeOptions),new RegExp('crash at '+boundary));
+  assert(stopped,'mixed journal pin boundary was exercised: '+boundary);
+  assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+  const interrupted=await preservedB(f,before),pins=interrupted.surveyFieldNoteDB[CONTROL].filter(([key])=>String(key).startsWith(PIN_PREFIX));
+  const pin=pins.find(([,value])=>value.seq===3)?.[1];
+  if(boundary==='history-pin-removed')assert.equal(pin,undefined,'pin cleanup commits before its completion checkpoint');
+  else{
+   assert(pin,'a durable retained-data pin remains at '+boundary);
+   assert.equal(pin.kind,'device-project-purge-pin');assert.equal(pin.localProjectId,A);
+   assert.deepEqual(pin.retained.projectIds,[B]);assert.deepEqual(pin.retained.drawingIds,[DB]);
+   assert(pin.retained.files.every(file=>file.key.startsWith('photo:'+DB+':')));
+   const encoded=text(pin);
+   for(const bytes of ['A current photo bytes','A historic bytes'])assert(!encoded.includes(Buffer.from(bytes).toString('hex')),'pin must not retain deleted-project bytes');
+   for(const bytes of ['B current photo bytes','B historic bytes'])assert(encoded.includes(Buffer.from(bytes).toString('hex')),'pin must retain the complete surviving Blob bytes');
+  }
+  const originalB=before.surveyFieldNoteDB[LOG].find(([key])=>key===3)[1].files.find(file=>file.key==='photo:'+DB+':photo-'+DB);
+  const interruptedB=interrupted.surveyFieldNoteDB[LOG].find(([key])=>key===3)[1].files.find(file=>file.key==='photo:'+DB+':photo-'+DB);
+  assert.deepEqual(interruptedB,originalB,'B journal bytes remain readable before resumption: '+boundary);
+  await client(f).purge(purgeOptions);const after=await assertDeleted(f,before);
+  assert.equal(after.surveyFieldNoteDB[CONTROL].some(([key])=>String(key).startsWith(PIN_PREFIX)),false,'successful completion removes all temporary retained-data pins');
+  assert.deepEqual(after.surveyFieldNoteDB[LOG].find(([key])=>key===3)[1].files,[originalB]);
+ }
+});
+test('a conflicting journal row or pin owner is rejected before pin recovery can overwrite retained records',async()=>{
+ for(const tamper of ['row','pin']){
+  const f=await fixture();
+  await assert.rejects(client(f,{onCheckpoint:({stage,rowSeq})=>{
+   if(stage==='history-pin'&&rowSeq===3)throw Error('stop with durable pin');
+  }}).purge(purgeOptions),/stop with durable pin/);
+  const disk=await read(f.indexedDB,'surveyFieldNoteDB');
+  if(tamper==='row'){
+   const row=disk[LOG].find(([key])=>key===3)[1];
+   await write(f.indexedDB,'surveyFieldNoteDB',[[LOG,3,{...row,id:'unexpected-replacement-row'}]]);
+  }else{
+   const [key,pin]=disk[CONTROL].find(([key,value])=>String(key).startsWith(PIN_PREFIX)&&value.seq===3);
+   await write(f.indexedDB,'surveyFieldNoteDB',[[CONTROL,key,{...pin,localProjectId:B}]]);
+  }
+  const before=await snapshot(f);
+  await assert.rejects(client(f).purge(purgeOptions));
+  assert.deepEqual(await snapshot(f),before,'recovery must stop without overwriting a mismatched '+tamper);
+  assert.equal(JSON.parse(f.localStorage.getItem(TOMBSTONES)).projects[A].status,'deleting');
+ }
+});
 test('remaining project reopens in the real record store and accepts durable edits after purge',async()=>{
  const f=await fixture();await client(f).purge(purgeOptions);
  const testRoot=process.env.SENTLOG_PURGE_TEST_ROOT||ROOT;
@@ -436,4 +486,4 @@ async function run(){
  console.log('PASS device project purge integration ('+cases.length+' cases)');
 }
 if(require.main===module)run().catch(error=>{console.error(error);process.exitCode=1;});
-module.exports={fixture,client,snapshot,preservedB,assertDeleted,read,write,canonical,purgeOptions,A,B,CA,CB,OWNER,DEVICE,DA,DAR,DB,WS,DRAW,SYNC,PREFIX,META,ARCHIVE,LOG,CONTROL,TOMBSTONES,databases};
+module.exports={fixture,client,snapshot,preservedB,assertDeleted,read,write,canonical,purgeOptions,A,B,CA,CB,OWNER,DEVICE,DA,DAR,DB,WS,DRAW,SYNC,PREFIX,META,ARCHIVE,LOG,CONTROL,TOMBSTONES,PIN_PREFIX,databases};
