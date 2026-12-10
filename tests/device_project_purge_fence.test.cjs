@@ -4,7 +4,8 @@ let raw=null,reads=0;
 global.localStorage={getItem(key){assert.equal(key,'sentlogDeviceProjectPurgesV1');reads++;return raw;}};
 const F=require('../sentlog/device-project-purge-fence.js');
 const id='one',cloud='cloud-one',drawing='d-one';
-function mark(overrides={}){raw=JSON.stringify({version:1,projects:{[id]:{localProjectId:id,name:'同名案件',status:'deleted',drawingIds:[drawing],cloudProjectId:cloud,...overrides}}});}
+function mark(overrides={},version=1){raw=JSON.stringify({version,projects:{[id]:{localProjectId:id,name:'同名案件',status:'deleted',drawingIds:[drawing],cloudProjectId:cloud,...overrides}}});}
+assert.equal(F.stateVersion,2,'new cleanup state must be understood before normal record replay');
 assert.equal(F.assertReady(),true);
 assert.equal(F.isBlocked(id),false);
 mark();
@@ -29,7 +30,9 @@ mark({fileKeys:['legacy:exact']});assert.throws(()=>F.assertFileAllowed('legacy:
 mark({status:'deleting'});
 assert.equal(F.isBlocked(id),true);assert.throws(()=>F.assertReady(),/途中/);assert.throws(()=>F.assertProjectAllowed('two'),/途中/);
 mark({status:'deleted'});assert.equal(F.assertReady(),true);
-for(const bad of ['not-json','{}','{"version":2,"projects":{}}','{"version":1,"projects":[]}']){
+mark({status:'deleting'},2);assert.throws(()=>F.assertReady(),/途中/);assert.equal(F.isBlocked(id),true);
+mark({status:'deleted'},2);assert.equal(F.assertReady(),true);assert.throws(()=>F.assertProjectAllowed(id),/削除済み/);assert.equal(F.assertProjectAllowed('two'),true);
+for(const bad of ['not-json','{}','{"version":3,"projects":{}}','{"version":1,"projects":[]}']){
  raw=bad;assert.throws(()=>F.assertReady(),/確認できない/);assert.throws(()=>F.isBlocked('anything'),/確認できない/);
 }
 mark({drawingIds:'bad'});assert.throws(()=>F.assertReady(),/確認できない/);
