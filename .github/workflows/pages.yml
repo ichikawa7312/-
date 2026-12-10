@@ -24,7 +24,8 @@ jobs:
         uses: actions/checkout@v6
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          # Node 24 preserves File name/lastModified in structuredClone, matching browser IndexedDB.
+          node-version: '24.22.3'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
