@@ -1,0 +1,182 @@
+name: Native PC receiver Windows packaging prototype
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/device-backup-native-package.yml'
+      - 'tools/sentlog_native_backup_gui.py'
+      - 'tools/sentlog_native_backup_receiver.py'
+      - 'tools/sentlog_native_receiver_candidate_requirements.txt'
+      - 'tools/verify_device_backup.py'
+      - 'tests/device_backup_gui_browser.py'
+      - 'tests/device_backup_native_receiver_browser.py'
+      - 'docs/native-backup-receiver-quickstart-ja.txt'
+permissions:
+  contents: read
+jobs:
+  windows-package-smoke:
+    # Synthetic CI build and immutable candidate artifact only. No release,
+    # signing credentials, deployment, user data or web application changes.
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install isolated audited runtime candidate and pinned bundler
+        shell: pwsh
+        run: |
+          python -m venv .package-env
+          .package-env/Scripts/python.exe -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt pyinstaller==6.22.3
+          .package-env/Scripts/python.exe -m pip check
+          .package-env/Scripts/python.exe -m pip freeze | Set-Content -Encoding ascii package-resolved.txt
+          Get-Content package-resolved.txt
+      - name: Audit resolved build environment as well as runtime
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip_audit --requirement package-resolved.txt --no-deps --disable-pip --strict
+      - name: Build unsigned standalone GUI candidate for local smoke test
+        shell: pwsh
+        run: |
+          .package-env/Scripts/python.exe -m PyInstaller --noconfirm --clean --onedir --windowed --noupx --name SentlogBackupReceiverPrototype --paths tools tools/sentlog_native_backup_gui.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          $exe = Get-Item dist/SentlogBackupReceiverPrototype/SentlogBackupReceiverPrototype.exe
+          Get-FileHash -Algorithm SHA256 $exe.FullName
+          Get-AuthenticodeSignature $exe.FullName | Select-Object Status
+      - name: Start bundled GUI from isolated working directory without source or Python path
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/SentlogBackupReceiverPrototype/SentlogBackupReceiverPrototype.exe).Path
+          $scratch = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          Remove-Item Env:PYTHONHOME -ErrorAction SilentlyContinue
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -WorkingDirectory $scratch -PassThru
+          if (-not $proc.WaitForExit(60000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw 'Bundled GUI smoke timed out'
+          }
+          if ($proc.ExitCode -ne 0) { throw "Bundled GUI smoke failed: $($proc.ExitCode)" }
+          if (@(Get-ChildItem -Force -LiteralPath $scratch).Count -ne 0) { throw 'Unexpected file created by smoke test' }
+          Write-Host 'Bundled GUI startup passed; no backup or connection created. Not a distribution-ready build.'
+
+      - name: Freeze separate CI-only console harness using the exact GUI worker
+        shell: pwsh
+        run: |
+          # This harness is never included in the GUI build or uploaded.
+          # Exercise frozen dependencies and ZIP verification, not just Tk startup.
+          @'
+          import json
+          import sys
+          import threading
+          from pathlib import Path
+          from sentlog_native_backup_gui import worker
+          from sentlog_native_backup_receiver import decode_code
+          request = json.loads(sys.stdin.readline())
+          cancel = threading.Event()
+          def watch_cancel():
+              sys.stdin.readline()
+              cancel.set()
+          threading.Thread(target=watch_cancel, daemon=True).start()
+          def emit(kind, value):
+              print(json.dumps([kind, value], ensure_ascii=True), flush=True)
+          worker(Path(request["path"]), decode_code(request["code"]), emit, cancel)
+          '@ | Set-Content -Encoding utf8 frozen-ci-worker.py
+          .package-env/Scripts/python.exe -m PyInstaller --noconfirm --clean --onedir --console --noupx --name SentlogBackupCIWorker --paths tools frozen-ci-worker.py
+          if ($LASTEXITCODE -ne 0) { throw 'Frozen CI worker packaging failed' }
+      - name: Install isolated browser test adapter
+        run: |
+          python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+          python -m pip check
+          python -m playwright install chromium
+      - name: Verify 1GiB direct ZIP through frozen worker without Python path
+        run: python tests/device_backup_gui_browser.py --receiver-exe dist/SentlogBackupCIWorker/SentlogBackupCIWorker.exe --gib 1
+
+      # ZIP64 boundary is a different test from the 1GiB frozen-worker smoke.
+      # Keep the existing 1GiB assertion, verify all record associations and
+      # original hashes again at >4GiB using the same frozen dependencies.
+      # Only the GUI folder may enter the candidate artifact below. Neither
+      # executable is signed; the CI console harness must never be included.
+      - name: Verify ZIP64 above 4GiB through frozen worker without Python path
+        run: python tests/device_backup_gui_browser.py --receiver-exe dist/SentlogBackupCIWorker/SentlogBackupCIWorker.exe --gib 4
+
+      - name: Package the verified GUI candidate with provenance and checksums
+        shell: pwsh
+        env:
+          SENTLOG_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $packageName = "SentlogBackupReceiverCandidate-$env:GITHUB_SHA"
+          $stage = Join-Path $env:RUNNER_TEMP $packageName
+          $out = Join-Path $env:GITHUB_WORKSPACE 'candidate-delivery'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          New-Item -ItemType Directory -Path $out | Out-Null
+          Copy-Item -LiteralPath dist/SentlogBackupReceiverPrototype -Destination $stage -Recurse
+          Copy-Item -LiteralPath docs/native-backup-receiver-quickstart-ja.txt -Destination (Join-Path $stage 'はじめに.txt')
+          Copy-Item -LiteralPath package-resolved.txt -Destination (Join-Path $stage 'resolved-build-dependencies.txt')
+          $packageMetadata = Join-Path $stage 'package-metadata'
+          New-Item -ItemType Directory -Path $packageMetadata | Out-Null
+          Get-ChildItem -LiteralPath .package-env/Lib/site-packages -Directory -Filter '*.dist-info' | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $packageMetadata -Recurse
+          }
+          $pythonBase = (& .package-env/Scripts/python.exe -c 'import sys; print(sys.base_prefix)').Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to locate bundled Python license' }
+          Copy-Item -LiteralPath (Join-Path $pythonBase 'LICENSE.txt') -Destination (Join-Path $packageMetadata 'Python-LICENSE.txt')
+          $exe = Join-Path $stage 'SentlogBackupReceiverPrototype/SentlogBackupReceiverPrototype.exe'
+          $checkoutCommit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0 -or $checkoutCommit -ne $env:GITHUB_SHA) {
+            throw 'Checkout commit differs from the artifact commit'
+          }
+          $metadata = [ordered]@{
+            format = 'sentlog-native-receiver-candidate'
+            version = 1
+            checkoutCommit = $checkoutCommit
+            sourceHeadCommit = $env:SENTLOG_SOURCE_HEAD
+            workflowRunId = $env:GITHUB_RUN_ID
+            workflowRunAttempt = $env:GITHUB_RUN_ATTEMPT
+            signatureStatus = (Get-AuthenticodeSignature -LiteralPath $exe).Status.ToString()
+            syntheticChecksPassed = @('dependency-audit', 'gui-startup', 'frozen-worker-1GiB', 'frozen-worker-4GiB-ZIP64')
+            fullInteractiveGuiTransferVerified = $false
+            physicalIPhoneIPadLanVerified = $false
+            completeDeviceRecoveryVerified = $false
+            safeToResetDevice = $false
+            resumeFromOffsetSupported = $false
+          }
+          $metadata | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $stage 'build.json') -Encoding utf8NoBOM
+          $checksums = Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+            $relative = [System.IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $relative"
+          }
+          $checksums | Set-Content -LiteralPath (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8NoBOM
+          $archive = Join-Path $out "$packageName.zip"
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $archive, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+          try {
+            $expected = @(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
+              [System.IO.Path]::GetRelativePath($stage, $_.FullName).Replace('\', '/')
+            } | Sort-Object)
+            $actual = @($zip.Entries | Where-Object { $_.Name.Length -gt 0 } | ForEach-Object { $_.FullName } | Sort-Object)
+            if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
+              throw 'Candidate archive file inventory differs'
+            }
+            if ($actual -match 'SentlogBackupCIWorker|frozen-ci-worker') {
+              throw 'CI-only harness must not be distributed'
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$archiveHash  $packageName.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
+          Write-Host "Candidate archive prepared for commit $checkoutCommit; no release or deployment performed."
+
+      - name: Preserve the verified candidate for review and device testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentlog-native-receiver-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: candidate-delivery/
+          if-no-files-found: error
+          retention-days: 14
+

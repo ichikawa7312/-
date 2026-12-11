@@ -1,0 +1,275 @@
+name: Native PC backup receiver prototype checks
+on:
+  pull_request:
+    paths:
+      - 'tools/sentlog_native_backup_receiver.py'
+      - 'tools/sentlog_native_backup_gui.py'
+      - 'tools/sentlog_native_receiver_candidate_requirements.txt'
+      - 'tests/test_native_backup_gui.py'
+      - 'tests/device_backup_gui_browser.py'
+      - 'tests/test_native_backup_receiver.py'
+      - 'tests/device_backup_native_receiver_browser.py'
+      - '.github/workflows/device-backup-native-receiver.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receiver:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned receiver dependency
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0
+      - name: Report cryptographic runtime (no session data)
+        run: python -c "import importlib.metadata as m; from cryptography.hazmat.backends.openssl.backend import backend; print({n:m.version(n) for n in ('aiortc','aioice','cryptography','pyOpenSSL')}); print(backend.openssl_version_text())"
+      - name: Check exclusive output, interruption, integrity and real native data channel
+        run: python tests/test_native_backup_receiver.py -v
+
+  browser-to-native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            engine: webkit
+            extra: --gib
+          - os: windows-2025
+            engine: chromium
+            extra: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned receiver and browser test dependencies
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 playwright==1.62.0
+      - name: Report cryptographic runtime (no session data)
+        run: python -c "import importlib.metadata as m; from cryptography.hazmat.backends.openssl.backend import backend; print({n:m.version(n) for n in ('aiortc','aioice','cryptography','pyOpenSSL')}); print(backend.openssl_version_text())"
+      - name: Install native browser
+        run: python -m playwright install ${{ matrix.engine }}
+      - name: Verify published sender against actual receiver with independent hashes
+        run: python tests/device_backup_native_receiver_browser.py --engine ${{ matrix.engine }} ${{ matrix.extra }}
+
+  crypto-runtime-control:
+    # Diagnostic only. The unchanged mandatory receiver and browser jobs
+    # above still run with normal resolution. Do not ship these pins or
+    # use actual device data without a current dependency/security review.
+    # Compare the immediately preceding published crypto release family,
+    # not a disabled DTLS/fingerprint check or changed ICE configuration.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install comparison runtime for synthetic tests only
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0
+      - name: Check dependency consistency
+        run: python -m pip check
+      - name: Report cryptographic runtime (no session data)
+        run: python -c "import importlib.metadata as m; from cryptography.hazmat.backends.openssl.backend import backend; print({n:m.version(n) for n in ('aiortc','aioice','cryptography','pyOpenSSL')}); print(backend.openssl_version_text())"
+      - name: Compare unchanged native host and loopback transport checks
+        run: python tests/test_native_backup_receiver.py -v
+  crypto-browser-control:
+    # Independent of native shutdown tests: a cleanup failure must not
+    # suppress this browser comparison, nor can a pass waive that failure.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install comparison runtime for synthetic tests only
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+      - name: Check dependency consistency
+        run: python -m pip check
+      - name: Install Chromium Linux
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+      - name: Install Chromium Windows
+        if: runner.os == 'Windows'
+        run: python -m playwright install chromium
+      - name: Compare actual published sender and independent receiver
+        run: python tests/device_backup_native_receiver_browser.py --engine chromium
+
+  windows-gib-candidate:
+    # Separate real browser/receiver capacity test, not a release or
+    # a waiver of current-runtime failures. The preceding runtime is
+    # a candidate pending audit and physical LAN/iOS verification.
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install comparison runtime for synthetic tests only
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+      - name: Check dependency consistency
+        run: python -m pip check
+      - name: Install Chromium
+        run: python -m playwright install chromium
+      - name: Verify 1GiB single ZIP on Windows with source and archive hashes
+        run: python tests/device_backup_native_receiver_browser.py --engine chromium --gib
+
+  candidate-dependency-audit:
+    # Audit the resolved standalone runtime only, not Playwright or the
+    # application. Never pass user/device data to package services.
+    # Audit success is necessary, not sufficient, for distribution.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Resolve candidate in isolated environment
+        shell: pwsh
+        run: |
+          python -m venv .candidate-env
+          .candidate-env/Scripts/python.exe -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt
+          .candidate-env/Scripts/python.exe -m pip check
+          .candidate-env/Scripts/python.exe -m pip freeze | Set-Content -Encoding ascii candidate-resolved.txt
+          Get-Content candidate-resolved.txt
+      - name: Audit exact resolved runtime against PyPI advisory service
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pip-audit
+          python -m pip_audit --requirement candidate-resolved.txt --no-deps --disable-pip --strict
+
+  windows-native-loop-control:
+    # Test only: compare Windows UDP event loop implementations with
+    # the same native transport and archive integrity assertions.
+    runs-on: windows-2025
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        crypto: [current, preceding]
+    env:
+      SENTLOG_TEST_SELECTOR_LOOP: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install current runtime
+        if: matrix.crypto == 'current'
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0
+      - name: Install comparison runtime for synthetic tests only
+        if: matrix.crypto == 'preceding'
+        run: python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0
+      - name: Check dependency consistency
+        run: python -m pip check
+      - name: Compare unchanged native host and loopback transport checks
+        run: python tests/test_native_backup_receiver.py -v
+
+  windows-gui-candidate:
+    # UI prototype only; no installer, distribution or production data.
+    # Test exactly the previously audited candidate runtime, not a moving
+    # dependency resolution. Keep all current-runtime diagnostic jobs.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact candidate runtime and verify dependency consistency
+        run: |
+          python -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt
+          python -m pip check
+      - name: Check GUI session lifecycle and safe publication
+        run: python tests/test_native_backup_gui.py -v
+      - name: Launch Windows GUI without creating any backup or connection
+        run: python tools/sentlog_native_backup_gui.py --smoke-test
+      - name: Check native transport, fresh retry and shutdown in candidate runtime
+        env:
+          SENTLOG_TEST_SELECTOR_LOOP: '1'
+        run: python tests/test_native_backup_receiver.py -v
+
+  windows-gui-browser-candidate:
+    # Real published sender and the GUI's actual background worker,
+    # in separate processes to retain the exact candidate runtime without
+    # a Playwright/pyee version conflict. Same synthetic runner, not physical LAN.
+    runs-on: windows-2025
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - size: 27MiB
+            extra: ''
+          - size: 1GiB
+            extra: '--gib 1'
+          - size: 4GiB-ZIP64
+            extra: '--gib 4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact candidate in isolated receiver environment
+        shell: pwsh
+        run: |
+          python -m venv .receiver-env
+          .receiver-env/Scripts/python.exe -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt
+          .receiver-env/Scripts/python.exe -m pip check
+      - name: Install separate browser test adapter
+        run: |
+          python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+          python -m pip check
+          python -m playwright install chromium
+      - name: Verify real GUI worker and existing browser sender, single ZIP
+        run: python tests/device_backup_gui_browser.py --receiver-python .receiver-env/Scripts/python.exe ${{ matrix.extra }}
+
+  webkit-gui-candidate:
+    # Test the exact candidate runtime with WebKit and the actual GUI worker.
+    # macOS synthetic runner, not a physical iPhone/Windows LAN test.
+    runs-on: macos-15-intel
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: complete-1GiB
+            extra: ''
+          - case: interrupted-1GiB
+            extra: '--interrupt'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install exact isolated receiver candidate
+        run: |
+          python -m venv .receiver-env
+          .receiver-env/bin/python -m pip install --disable-pip-version-check -r tools/sentlog_native_receiver_candidate_requirements.txt
+          .receiver-env/bin/python -m pip check
+      - name: Install separate WebKit browser test adapter
+        run: |
+          python -m pip install --disable-pip-version-check aiortc==1.17.0 cryptography==50.0.2 pyOpenSSL==26.4.0 playwright==1.62.0
+          python -m pip check
+          python -m playwright install webkit
+      - name: Verify WebKit and candidate worker including source integrity
+        run: python tests/device_backup_gui_browser.py --receiver-python .receiver-env/bin/python --engine webkit --gib 1 ${{ matrix.extra }}
