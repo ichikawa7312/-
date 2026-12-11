@@ -1,0 +1,40 @@
+name: Device backup native peer receiver feasibility
+on:
+  pull_request:
+    paths:
+      - 'tests/device_backup_native_peer_diagnostic.py'
+      - '.github/workflows/device-backup-native-peer-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-peer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            runner: ubuntu-24.04
+            fixture: small
+            args: ''
+          - engine: webkit
+            runner: macos-15-intel
+            fixture: gib
+            args: --gib
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned synthetic-test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0 aiortc==1.17.0
+          if [ "${{ matrix.engine }}" = "webkit" ]; then
+            python -m playwright install webkit
+          else
+            python -m playwright install --with-deps chromium
+          fi
+      - name: Test published sender against native receiver using only synthetic data
+        run: python tests/device_backup_native_peer_diagnostic.py --engine ${{ matrix.engine }} ${{ matrix.args }}
