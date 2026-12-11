@@ -1,0 +1,20 @@
+name: Windows built-in backup verifier
+on:
+  pull_request:
+    paths:
+      - 'tools/verify_device_backup_windows.ps1'
+      - 'tests/device_backup_windows_verifier.py'
+      - '.github/workflows/backup-windows-verifier.yml'
+permissions:
+  contents: read
+jobs:
+  windows-verifier:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test read-only SHA-256 verifier using Windows PowerShell 5.1
+        run: python tests/device_backup_windows_verifier.py
