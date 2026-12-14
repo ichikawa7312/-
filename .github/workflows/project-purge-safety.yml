@@ -91,20 +91,24 @@ jobs:
           import re,subprocess
           workflow=Path('.github/workflows/pages.yml').read_text()
           stages=re.findall(r'^          python3 (scripts/build_[A-Za-z0-9_]+\.py)\s*$', workflow, re.M)
-          # The deletion fence remains the last data-affecting build stage.
-          # Only the UI-only label cache/version release is allowed afterward.
-          assert len(stages)>=2 and stages[-2:]==[
+          # Purge remains the last data-affecting build stage. Later stages
+          # only change label presentation and the offline cache version.
+          assert len(stages)>=3 and stages[-3:]==[
               'scripts/build_device_project_purge.py',
-              'scripts/build_precise_label_hit_release.py'
-          ], stages[-3:]
-          for path in stages[:-1]:
+              'scripts/build_precise_label_hit_release.py',
+              'scripts/build_dxf_label_zoom.py'
+          ], stages[-4:]
+          for path in stages[:-2]:
               subprocess.run(['python3',path],check=True)
-          print('PASS',len(stages)-1,'production stages through device-purge fence')
+          print('PASS',len(stages)-2,'production stages through device-purge fence')
           PY
-          # Validate the exact deletion gate and its v289 cache before the
-          # subsequent presentation-only label update increments the cache.
+          # Preserve the original deletion fence and v289 verification point.
           node tests/device_project_purge_build.test.cjs
           python3 scripts/build_precise_label_hit_release.py
+          node tests/precise_label_hit.test.cjs
+          python3 tests/test_dxf_label_zoom_release.py
+          python3 scripts/build_dxf_label_zoom.py
+          node tests/dxf_label_zoom.test.cjs
           node tests/precise_label_hit.test.cjs
       - name: Verify deletion screen in Chromium and WebKit
         timeout-minutes: 5
