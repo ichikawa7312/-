@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import os
+import re
 
 ROOT=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='sentrace-dxf-label-zoom-') as temp:
@@ -13,6 +14,10 @@ with tempfile.TemporaryDirectory(prefix='sentrace-dxf-label-zoom-') as temp:
         target.write_bytes((ROOT/name).read_bytes())
     editor=copy/'sentlog/part09.txt'
     worker=copy/'sentlog/sw.js'
+    # Source files are unassembled; emulate the existing final PWA v290 cache
+    # without invoking any of the actual production builders in this test.
+    worker.write_text(re.sub(r'sentlog-pwa-v\d+', 'sentlog-pwa-v290',
+                             worker.read_text(encoding='utf-8')),encoding='utf-8')
     before_editor=editor.read_text(encoding='utf-8')
     before_worker=worker.read_text(encoding='utf-8')
     run=lambda:subprocess.run(['python3',str(copy/'scripts/build_dxf_label_zoom.py')],cwd=copy,text=True,capture_output=True)
