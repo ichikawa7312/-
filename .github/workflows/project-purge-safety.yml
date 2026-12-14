@@ -97,11 +97,15 @@ jobs:
               'scripts/build_device_project_purge.py',
               'scripts/build_precise_label_hit_release.py'
           ], stages[-3:]
-          for path in stages:
+          for path in stages[:-1]:
               subprocess.run(['python3',path],check=True)
-          print('PASS',len(stages),'production build stages')
+          print('PASS',len(stages)-1,'production stages through device-purge fence')
           PY
+          # Validate the exact deletion gate and its v289 cache before the
+          # subsequent presentation-only label update increments the cache.
           node tests/device_project_purge_build.test.cjs
+          python3 scripts/build_precise_label_hit_release.py
+          node tests/precise_label_hit.test.cjs
       - name: Verify deletion screen in Chromium and WebKit
         timeout-minutes: 5
         env:
