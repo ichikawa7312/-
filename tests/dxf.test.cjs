@@ -18,6 +18,25 @@ for(const [index,bytes] of inputs.entries()){
  // AutoCAD requires complete new layer records. ezdxf previously accepted the
  // incomplete export silently, although AutoCAD LT could not open that DXF.
  const field=(record,code)=>record?.tags.find(t=>t.code===code)?.value;
+ // CAD geometry must not inherit browser SVG stroke width as a filled band.
+ const originalHandles=new Set(before.records.map(r=>field(r,5)).filter(Boolean));
+ const exported=after.records.filter(r=>r.section==='ENTITIES'&&field(r,5)&&!originalHandles.has(field(r,5)));
+ const polylines=exported.filter(r=>r.type==='LWPOLYLINE');
+ assert.equal(polylines.length,3);
+ for(const poly of polylines){
+  assert.equal(field(poly,43),undefined,'annotation polyline must have no constant width');
+  assert.equal(field(poly,40),undefined,'annotation polyline must have no start width');
+  assert.equal(field(poly,41),undefined,'annotation polyline must have no end width');
+  assert(Number(field(poly,90))>=2,'annotation centerline must remain editable');
+ }
+ // The TTC filename alone cannot distinguish MS Gothic from MS P Gothic.
+ const style=after.records.find(r=>r.type==='STYLE'&&!originalHandles.has(field(r,5)));
+ assert(style,'a dedicated annotation text style must be created');
+ assert.equal(field(style,3),'msgothic.ttc');
+ assert.equal(field(style,1001),'ACAD');
+ const fontFamily=String(field(style,1000)||'').replace(/\\U\\+([0-9a-f]{4})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)));
+ assert.equal(fontFamily,'ＭＳ Ｐゴシック');
+ assert.equal(Number(field(style,1071)),34);
  const baseLayer=before.records.find(r=>r.type==='LAYER'&&field(r,2)==='0');
  const oldLayers=new Set(before.records.filter(r=>r.type==='LAYER').map(r=>field(r,5)));
  const newLayers=after.records.filter(r=>r.type==='LAYER'&&!oldLayers.has(field(r,5)));
