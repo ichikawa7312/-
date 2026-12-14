@@ -50,7 +50,9 @@
   function nearestVisibleDamageLabel(event,preferredId=''){
     const x=Number(event.clientX),y=Number(event.clientY);
     if(!Number.isFinite(x)||!Number.isFinite(y)||!svg?.querySelectorAll)return null;
-    const tolerance=event.pointerType==='touch'?9:event.pointerType==='pen'?7:4;
+    // Retain finger tolerance, but do not use the 44px transparent pad as a
+    // selection vote (including on touch-capable Windows with a mouse).
+    const tolerance=event.pointerType==='touch'?8:event.pointerType==='pen'?5:3;
     const visible=new Set(state.shapes.filter(s=>(s.page||1)===state.currentPage && s.recordKind!=='field-record').map(s=>s.id));
     let best=null;
     for(const text of svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')){
@@ -63,11 +65,14 @@
       const outside=Math.hypot(dx,dy);
       if(outside>tolerance)continue;
       const cx=(rect.left+rect.right)/2,cy=(rect.top+rect.bottom)/2;
-      // Give actual text occupancy priority. Centers only break close ties
-      // when visible text boxes themselves overlap.
-      const score=outside*16+Math.abs(cy-y)*.85+Math.abs(cx-x)*.10;
-      if(!best||score<best.score-.25||
-         (Math.abs(score-best.score)<=.25 && id===preferredId && best.id!==preferredId))
+      // A press *inside* A's text must outrank B's nearby padding, even if
+      // B's center happens to be closer. Center distance only breaks ties.
+      const inside=dx===0&&dy===0;
+      const score=(inside?0:1000)+outside*32+
+        Math.hypot((cx-x)/Math.max(8,(rect.right-rect.left)/2),
+                   (cy-y)/Math.max(8,(rect.bottom-rect.top)/2));
+      if(!best||score<best.score-0.001||
+         (Math.abs(score-best.score)<=0.001 && id===preferredId && best.id!==preferredId))
         best={id,score};
     }
     return best?.id||null;
@@ -82,7 +87,16 @@
     const hit=target?.closest?.('[data-label-target]');
     const originalId=hit?.dataset?.id||'';
     const intended=nearestVisibleDamageLabel(event,originalId);
-    if(!intended||intended===originalId)return; // existing selection and drag path
+    if(!intended&&hit){
+      // The old code fell back to the topmost *invisible* padded rectangle.
+      // Treat this region as canvas panning instead of selecting a wrong
+      // neighbouring damage name. No records are changed or saved.
+      event.preventDefault();event.stopImmediatePropagation();
+      panStart={x:event.clientX,y:event.clientY,tx,ty,moved:false};
+      try{labelStage.setPointerCapture(event.pointerId)}catch{}
+      return;
+    }
+    if(!intended||intended===originalId)return; // original text drag path
     const shape=state.shapes.find(s=>s.id===intended&&(s.page||1)===state.currentPage);
     if(!shape)return;
     const start=point(event),displayPos=getLabelPos(shape);
