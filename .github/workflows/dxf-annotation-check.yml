@@ -30,13 +30,14 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           import ezdxf
+          from ezdxf.lldxf.encoding import decode_dxf_unicode
           for p in Path('test-results/dxf').glob('core-*.dxf'):
               d = ezdxf.readfile(p)
               audit = d.audit()
               assert not audit.errors and not audit.fixes, (p, audit.errors, audit.fixes)
-              styles = [s for s in d.styles if s.dxf.font.lower() == 'msgothic.ttc' and s.get_extended_font_data()[0] == 'ＭＳ Ｐゴシック']
+              styles = [s for s in d.styles if s.dxf.font.lower() == 'msgothic.ttc' and decode_dxf_unicode(s.get_extended_font_data()[0]) == 'ＭＳ Ｐゴシック']
               assert len(styles) == 1, (p, [s.dxf.name for s in d.styles])
-              lines = [e for e in d.modelspace().query('LWPOLYLINE') if e.dxf.layer in ('腐食_図形', 'メモ_四角', '寸法_線')]
+              lines = [e for e in d.modelspace().query('LWPOLYLINE') if decode_dxf_unicode(e.dxf.layer) in ('腐食_図形', 'メモ_四角', '寸法_線')]
               assert len(lines) == 3, (p, len(lines))
               assert all(e.dxf.get('const_width', 0) == 0 for e in lines)
               print('PASS CAD audit:', p)
