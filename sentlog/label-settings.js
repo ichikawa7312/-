@@ -35,8 +35,12 @@
     // The old base hit width includes 32 unscaled world units; at 800% that
     // expands an invisible grab box to >=256 screen pixels. Never inherit it.
     // Measure the displayed SVG text in world units, then add pixel padding.
-    const text=[...svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')]
-      .find(t=>t.dataset.damageLabelId===id);
+    // Normal renderer appends its name text directly before binding the hit.
+    // Prefer that O(1) reference on crowded sheets; retain lookup fallback.
+    const last=svg.lastElementChild;
+    const text=last?.localName==='text'&&last.dataset?.damageLabelId===id
+      ?last:[...svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')]
+        .find(t=>t.dataset.damageLabelId===id);
     let measured=0;try{measured=Number(text?.getComputedTextLength?.())||0;}catch{}
     const glyphWidth=measured>0?measured:label.length*fs*0.72;
     const w=Number(hit.getAttribute('width')),h=Number(hit.getAttribute('height'));
