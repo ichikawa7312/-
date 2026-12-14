@@ -140,4 +140,16 @@ function setup(){
   assert(Number(t.hits.A.getAttribute('width'))>=44);
   assert(Number(t.hits.A.getAttribute('height'))>=44);
 }
+{
+  const t=setup();
+  // When a transparent B hit overlaps visible A at high zoom, the routed
+  // drag must use A's saved baseline, not the screen-adjusted A position.
+  t.c.scale=8;
+  t.c.getLabelPos=s=>({x:s.labelPos.x/8,y:s.labelPos.y/8});
+  const e=t.press('B',140,52);
+  assert(e.immediateStopped);
+  assert.equal(t.c.labelDrag.id,'A');
+  assert.equal(t.c.labelDrag.origin.x,130);
+  assert.equal(t.c.labelDrag.origin.y,50);
+}
 console.log('PASS precise damage label selection: A/B overlap, pen/touch/mouse, zoom, same hit, off-page, tool/pinch guards, memo isolation, unchanged records and >=44px grabs');

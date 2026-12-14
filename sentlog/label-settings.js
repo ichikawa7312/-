@@ -85,7 +85,11 @@
     if(!intended||intended===originalId)return; // existing selection and drag path
     const shape=state.shapes.find(s=>s.id===intended&&(s.page||1)===state.currentPage);
     if(!shape)return;
-    const start=point(event),origin=getLabelPos(shape);
+    const start=point(event),displayPos=getLabelPos(shape);
+    // The normal label handler stores a 100%-equivalent drag baseline. Route
+    // overlapping hits through the same coordinates, not the zoomed preview.
+    const origin=shape.labelPos&&Number.isFinite(shape.labelPos.x)&&Number.isFinite(shape.labelPos.y)
+      ?{x:shape.labelPos.x,y:shape.labelPos.y}:displayPos;
     // This intercept happens on the stage in the capture phase, after the
     // existing pinch guard, before a different overlapping hit can act.
     event.preventDefault();event.stopImmediatePropagation();

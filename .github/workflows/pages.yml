@@ -376,6 +376,12 @@ jobs:
           node --check sentlog/label-settings.js
           node tests/precise_label_hit.test.cjs
           node tests/compact_labels.test.cjs
+          # Confirm the zoom correction in a throwaway build first, then apply
+          # it to the deployment artifact without changing any saved records.
+          python3 tests/test_dxf_label_zoom_release.py
+          python3 scripts/build_dxf_label_zoom.py
+          node tests/dxf_label_zoom.test.cjs
+          node tests/precise_label_hit.test.cjs
           node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
