@@ -34,7 +34,8 @@ for(const [index,bytes] of inputs.entries()){
  assert(style,'a dedicated annotation text style must be created');
  assert.equal(field(style,3),'msgothic.ttc');
  assert.equal(field(style,1001),'ACAD');
- const fontFamily=String(field(style,1000)||'').replace(/\\U\\+([0-9a-f]{4})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)));
+ const rawFontFamily=String(field(style,1000)||'');
+ const fontFamily=new TextDecoder(C.encoding(after)).decode(Uint8Array.from(rawFontFamily,c=>c.charCodeAt(0))).replace(/\\U\\+([0-9a-f]{4})/gi,(_,hex)=>String.fromCharCode(parseInt(hex,16)));
  assert.equal(fontFamily,'ＭＳ Ｐゴシック');
  assert.equal(Number(field(style,1071)),34);
  const baseLayer=before.records.find(r=>r.type==='LAYER'&&field(r,2)==='0');
