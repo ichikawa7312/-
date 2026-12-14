@@ -43,6 +43,7 @@ function setup(){
     state:{shapes,labelSize:'normal',currentPage:1},
     selected:null,labelDrag:null,tool:'pan',currentView:'editor',activeDrawingId:'drawing-1',scale:1,gestureLock:false,activeTouches:new Map(),
     svg,
+    autoLabelFor:s=>s.autoLabel||s.no||'',
     labelFontSize:()=>18,
     bindLabelTarget:(hit,id)=>{hit.dataset.id=id;hit.addEventListener('pointerdown',event=>{
       if(c.tool!=='pan')return;
