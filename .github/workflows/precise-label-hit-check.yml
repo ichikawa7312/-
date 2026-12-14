@@ -23,3 +23,4 @@ jobs:
           node tests/precise_label_hit.test.cjs
           node tests/compact_labels.test.cjs
           node tests/shape_move.test.cjs
+          python3 tests/test_precise_label_release.py
