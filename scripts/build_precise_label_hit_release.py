@@ -14,7 +14,7 @@ if 'nearestVisibleDamageLabel' not in source or 'stopImmediatePropagation()' not
 
 index = ROOT / 'sentlog/index.html'
 html = index.read_text(encoding='utf-8')
-old = re.findall(r'label-settings\\.js\\?v=([0-9A-Za-z._-]+)', html)
+old = re.findall(r'label-settings\.js\?v=([0-9A-Za-z._-]+)', html)
 if len(old) != 2 or len(set(old)) != 1:
     raise RuntimeError('Unexpected label-settings.js loader and script URLs: ' + repr(old))
 new = '20261214-precise-label-hit'
@@ -28,7 +28,7 @@ sw_path = ROOT / 'sentlog/sw.js'
 sw = sw_path.read_text(encoding='utf-8')
 if "'label-settings.js'" not in sw:
     raise RuntimeError('Label settings must remain in offline precache')
-versions = re.findall(r'sentlog-pwa-v(\\d+)', sw)
+versions = re.findall(r'sentlog-pwa-v(\d+)', sw)
 if len(versions) != 1:
     raise RuntimeError('Expected one PWA cache version')
 old_cache = 'sentlog-pwa-v' + versions[0]
