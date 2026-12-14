@@ -51,12 +51,11 @@
     const x=Number(event.clientX),y=Number(event.clientY);
     if(!Number.isFinite(x)||!Number.isFinite(y)||!svg?.querySelectorAll)return null;
     const tolerance=event.pointerType==='touch'?9:event.pointerType==='pen'?7:4;
+    const visible=new Set(state.shapes.filter(s=>(s.page||1)===state.currentPage && s.recordKind!=='field-record').map(s=>s.id));
     let best=null;
     for(const text of svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')){
       const id=text.dataset?.damageLabelId;
-      if(!id)continue;
-      const shape=state.shapes.find(s=>s.id===id && (s.page||1)===state.currentPage && s.recordKind!=='field-record');
-      if(!shape)continue;
+      if(!id||!visible.has(id))continue;
       let rect;try{rect=text.getBoundingClientRect?.();}catch{continue;}
       if(!rect||![rect.left,rect.top,rect.right,rect.bottom].every(Number.isFinite)||
          rect.right<=rect.left||rect.bottom<=rect.top)continue;
