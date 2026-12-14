@@ -14,9 +14,9 @@ with tempfile.TemporaryDirectory(prefix='sentrace-dxf-label-zoom-') as temp:
         target.write_bytes((ROOT/name).read_bytes())
     editor=copy/'sentlog/part09.txt'
     worker=copy/'sentlog/sw.js'
-    # Source files are unassembled; emulate the existing final PWA v290 cache
+    # Source files are unassembled; emulate the existing final PWA v291 cache
     # without invoking any of the actual production builders in this test.
-    worker.write_text(re.sub(r'sentlog-pwa-v\d+', 'sentlog-pwa-v290',
+    worker.write_text(re.sub(r'sentlog-pwa-v\d+', 'sentlog-pwa-v291',
                              worker.read_text(encoding='utf-8')),encoding='utf-8')
     before_editor=editor.read_text(encoding='utf-8')
     before_worker=worker.read_text(encoding='utf-8')
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='sentrace-dxf-label-zoom-') as temp:
     assert after_editor != before_editor and after_worker != before_worker
     assert "labelZoom=state.sourceType==='dxf'" in after_editor
     assert "s.labelPos={x:labelDrag.origin.x+dx*labelZoom,y:labelDrag.origin.y+dy*labelZoom};" in after_editor
-    assert "const CACHE='sentlog-pwa-v291'" in after_worker,after_worker[:85]
+    assert "const CACHE='sentlog-pwa-v292'" in after_worker,after_worker[:85]
     # Do not mutate disk on second build attempt.
     second=run()
     assert second.returncode!=0
