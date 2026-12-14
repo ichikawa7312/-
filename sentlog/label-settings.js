@@ -43,6 +43,57 @@
     return originalBind.call(this,hit,id);
   };
 
+  // SVG label hits deliberately remain >=44px for fingers, but on a crowded
+  // drawing a later transparent rectangle may cover an earlier visible name.
+  // Resolve close presses against the *rendered glyph bounds* (CSS pixels),
+  // not DOM paint order, old approximate font metrics, or the padded hit area.
+  function nearestVisibleDamageLabel(event,preferredId=''){
+    const x=Number(event.clientX),y=Number(event.clientY);
+    if(!Number.isFinite(x)||!Number.isFinite(y)||!svg?.querySelectorAll)return null;
+    const tolerance=event.pointerType==='touch'?9:event.pointerType==='pen'?7:4;
+    const visible=new Set(state.shapes.filter(s=>(s.page||1)===state.currentPage && s.recordKind!=='field-record').map(s=>s.id));
+    let best=null;
+    for(const text of svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')){
+      const id=text.dataset?.damageLabelId;
+      if(!id||!visible.has(id))continue;
+      let rect;try{rect=text.getBoundingClientRect?.();}catch{continue;}
+      if(!rect||![rect.left,rect.top,rect.right,rect.bottom].every(Number.isFinite)||
+         rect.right<=rect.left||rect.bottom<=rect.top)continue;
+      const dx=Math.max(rect.left-x,0,x-rect.right),dy=Math.max(rect.top-y,0,y-rect.bottom);
+      const outside=Math.hypot(dx,dy);
+      if(outside>tolerance)continue;
+      const cx=(rect.left+rect.right)/2,cy=(rect.top+rect.bottom)/2;
+      // Give actual text occupancy priority. Centers only break close ties
+      // when visible text boxes themselves overlap.
+      const score=outside*16+Math.abs(cy-y)*.85+Math.abs(cx-x)*.10;
+      if(!best||score<best.score-.25||
+         (Math.abs(score-best.score)<=.25 && id===preferredId && best.id!==preferredId))
+        best={id,score};
+    }
+    return best?.id||null;
+  }
+  const labelStage=document.getElementById('stageWrap');
+  labelStage?.addEventListener('pointerdown',event=>{
+    if(currentView!=='editor'||tool!=='pan'||gestureLock||activeTouches.size>1||
+       (event.pointerType==='mouse'&&event.button!==0))return;
+    // Other editing tools have their own independent pointer contracts.
+    const target=event.target;
+    if(target?.closest?.('[data-field-record-label-id],[data-memo-id],[data-shape-dimension-id],[data-shape-summary-id],[data-crack-width-id]'))return;
+    const hit=target?.closest?.('[data-label-target]');
+    const originalId=hit?.dataset?.id||'';
+    const intended=nearestVisibleDamageLabel(event,originalId);
+    if(!intended||intended===originalId)return; // existing selection and drag path
+    const shape=state.shapes.find(s=>s.id===intended&&(s.page||1)===state.currentPage);
+    if(!shape)return;
+    const start=point(event),origin=getLabelPos(shape);
+    // This intercept happens on the stage in the capture phase, after the
+    // existing pinch guard, before a different overlapping hit can act.
+    event.preventDefault();event.stopImmediatePropagation();
+    selectShape(intended);
+    labelDrag={id:intended,pointerId:event.pointerId,start,origin,moved:false,historyPushed:false};
+    try{labelStage.setPointerCapture(event.pointerId)}catch{}
+  },{capture:true,passive:false});
+
   const box=document.createElement('section');box.id='sentlogLabelSize';
   box.style.cssText='margin:8px 0;padding:12px 0;border-top:1px solid var(--line);';
   const title=document.createElement('div');title.id='sentlogLabelSizeTitle';
