@@ -1,0 +1,32 @@
+name: DXF label zoom display regression
+on:
+  push:
+    branches: ['fix/sentrace-dxf-label-zoom-20261214']
+  pull_request:
+    paths:
+      - 'scripts/build_dxf_label_zoom.py'
+      - 'sentlog/label-settings.js'
+      - 'tests/dxf_label_zoom.test.cjs'
+      - 'tests/test_dxf_label_zoom_release.py'
+      - 'tests/precise_label_hit.test.cjs'
+      - '.github/workflows/dxf-label-zoom-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Safe zoom-label build and editor regression
+        run: |
+          python3 tests/test_dxf_label_zoom_release.py
+          node --check sentlog/label-settings.js
+          node tests/precise_label_hit.test.cjs
+          node tests/compact_labels.test.cjs
+          node tests/shape_move.test.cjs
