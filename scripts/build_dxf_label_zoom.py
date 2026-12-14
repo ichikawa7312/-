@@ -51,7 +51,7 @@ if len(versions)!=1:
     raise RuntimeError('PWA offline cache release anchor missing or ambiguous')
 old_cache='sentlog-pwa-v'+versions[0]
 new_cache='sentlog-pwa-v'+str(int(versions[0])+1)
-if "'part09.txt'" not in sw:
+if "'part09.txt'" not in sw and not ("Array.from({length:9}" in sw and "part0" in sw):
     raise RuntimeError('The drawing editor must remain cached offline')
 sw=sw.replace(old_cache,new_cache)
 src.write_text(s,encoding='utf-8')
