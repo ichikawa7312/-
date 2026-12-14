@@ -85,12 +85,16 @@ function appendPrimitives(bytes,primitives,frame){
  const zeroLayer=d.records.find(r=>r.type==='LAYER'&&readName(val(r,2))==='0');
  const standardLayerTags=[370,390,347].flatMap(code=>{const value=zeroLayer&&val(zeroLayer,code);return value==null||value===''?[]:[[code,value]];});
  for(const p of primitives){const name=requested(p);if(Object.hasOwn(layers,name))continue;layers[name]=allocate('LAYER',name);resource('LAYER','LAYER',[[100,'AcDbLayerTableRecord'],[2,symbol(layers[name])],[70,0],[62,p.layer==='damage'?1:p.layer==='dimension'?3:5],[6,'Continuous'],...standardLayerTags]);}
- const style=symbol(allocate('STYLE','記録文字'));resource('STYLE','STYLE',[[100,'AcDbTextStyleTableRecord'],[2,style],[70,0],[40,0],[41,1],[50,0],[71,0],[42,1],[3,'msgothic.ttc'],[4,'']]);
+ // msgothic.ttc contains multiple faces. Identify the actual MS P Gothic family
+ // so AutoCAD applies one face consistently to Japanese text and Latin numerals.
+ const style=symbol(allocate('STYLE','記録文字'));resource('STYLE','STYLE',[[100,'AcDbTextStyleTableRecord'],[2,style],[70,0],[40,0],[41,1],[50,0],[71,0],[42,1],[3,'msgothic.ttc'],[4,''],[1001,'ACAD'],[1000,symbol('ＭＳ Ｐゴシック')],[1071,34]]);
  const dashNames=new Map();
  function dashName(dash){const key=dash.join(',');if(dashNames.has(key))return dashNames.get(key);const name=symbol(allocate('LTYPE','記録破線_'+(dashNames.size+1)));dashNames.set(key,name);const values=dash.length%2?[...dash,...dash]:dash;resource('LTYPE','LTYPE',[[100,'AcDbLinetypeTableRecord'],[2,name],[70,0],[3,'Annotation dash'],[72,65],[73,values.length],[40,values.reduce((a,b)=>a+b,0)*k],...values.flatMap((n,i)=>[[49,n*k*(i%2?-1:1)],[74,0]])]);return name;}
  function aci(rgb){const colors=[0xff0000,0xffff00,0x00ff00,0x00ffff,0x0000ff,0xff00ff,0,0x808080,0xc0c0c0];let best=0,dist=Infinity;colors.forEach((c,i)=>{const d=[16,8,0].reduce((n,b)=>n+(((c>>b)&255)-((rgb>>b)&255))**2,0);if(d<dist){best=i;dist=d;}});return rgb===0xffffff?255:best+1;}
  function entity(type,subclass,p,body){added.push(groups([[0,type],[5,handle()],[330,val(model,5)],[100,'AcDbEntity'],[8,symbol(layers[requested(p)])],[62,aci(p.color??0)],[420,p.color??0],...(p.opacity<.999?[[440,0x02000000|Math.round((1-p.opacity)*255)]]:[]),...(p.dash?.length?[[6,dashName(p.dash)]]:[]),[100,subclass],...body]));}
- function poly(p){entity('LWPOLYLINE','AcDbPolyline',p,[[90,p.points.length],[70,p.closed?1:0],...(p.width>0?[[43,p.width*k]]:[]),...p.points.flatMap(q=>{const r=P(q);return [[10,r.x],[20,r.y]];})]);}
+ // SVG stroke-width is a screen-space presentation setting, not a CAD polyline width.
+ // Export editable, zero-width centerlines; CAD lineweights remain controlled by layers.
+ function poly(p){entity('LWPOLYLINE','AcDbPolyline',p,[[90,p.points.length],[70,p.closed?1:0],...p.points.flatMap(q=>{const r=P(q);return [[10,r.x],[20,r.y]];})]);}
  function hatch(p){
   if(p.points.length<3)return;const pts=p.points.map(P),pattern=p.pattern||'solid',angles=pattern==='cross'?[45,135]:pattern==='vertical'?[90]:pattern==='horizontal'?[0]:pattern==='fall'?[135]:[45];
   const solid=pattern==='solid',space=(p.spacing||12)*k;
