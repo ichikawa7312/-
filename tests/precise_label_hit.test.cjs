@@ -41,7 +41,7 @@ function setup(){
     },
     navigator:{maxTouchPoints:1},matchMedia:()=>({matches:false}),
     state:{shapes,labelSize:'normal',currentPage:1},
-    selected:null,labelDrag:null,tool:'pan',currentView:'editor',activeDrawingId:'drawing-1',scale:1,gestureLock:false,activeTouches:new Map(),
+    selected:null,labelDrag:null,panStart:null,tx:0,ty:0,tool:'pan',currentView:'editor',activeDrawingId:'drawing-1',scale:1,gestureLock:false,activeTouches:new Map(),
     svg,
     autoLabelFor:s=>s.autoLabel||s.no||'',
     labelFontSize:()=>18,
@@ -151,5 +151,37 @@ function setup(){
   assert.equal(t.c.labelDrag.id,'A');
   assert.equal(t.c.labelDrag.origin.x,130);
   assert.equal(t.c.labelDrag.origin.y,50);
+}
+{
+  const t=setup();
+  // The invisible edge of B's 44px touch rectangle is not B's name.
+  // A press in that region must pan rather than select B (or save anything).
+  const before=JSON.stringify(t.c.state.shapes);
+  const e=t.press('B',180,52,'mouse');
+  assert.equal(e.immediateStopped,true,'padded edge is swallowed before B can select');
+  assert.equal(t.c.selected,null,'not selecting a neighbour outside visible text');
+  assert.equal(t.c.labelDrag,null,'no false label drag');
+  assert.equal(t.c.panStart.x,180,'normal canvas panning starts instead');
+  assert.equal(t.c.panStart.y,52);
+  assert.equal(JSON.stringify(t.c.state.shapes),before,'no modification of stored annotations');
+  assert.equal(t.saved,0,'padding press must not persist');
+}
+{
+  const t=setup();
+  // On a touch-capable Windows PC, mouse input must still have a narrow glyph
+  // tolerance, independently of maxTouchPoints and the 44px touch rectangle.
+  const e=t.press('B',180,52,'touch');
+  assert.equal(e.immediateStopped,true);
+  assert.equal(t.c.selected,null);
+  assert.equal(t.c.panStart.x,180);
+}
+{
+  const t=setup();
+  // A visible label inside its own glyph bounds wins even when the other
+  // label has an enlarged transparent drag area above it.
+  t.rects.set('A',{left:130,top:43,right:160,bottom:60});
+  t.rects.set('B',{left:135,top:59,right:190,bottom:81});
+  t.press('B',145,51,'touch');
+  assert.equal(t.c.selected,'A');
 }
 console.log('PASS precise damage label selection: A/B overlap, pen/touch/mouse, zoom, same hit, off-page, tool/pinch guards, memo isolation, unchanged records and >=44px grabs');
