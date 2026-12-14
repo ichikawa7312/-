@@ -1,0 +1,43 @@
+name: DXF annotation export regression
+on:
+  pull_request:
+    paths:
+      - 'sentlog/dxf-core.js'
+      - 'tests/dxf.test.cjs'
+      - '.github/workflows/dxf-annotation-check.yml'
+  push:
+    branches: ['fix/dxf-annotation-line-font-20261214']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: DXF core regression
+        run: |
+          node --check sentlog/dxf-core.js
+          node tests/dxf.test.cjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Independent CAD file audit
+        run: |
+          python -m pip install ezdxf==1.4.4
+          python - <<'PY'
+          from pathlib import Path
+          import ezdxf
+          for p in Path('test-results/dxf').glob('core-*.dxf'):
+              d = ezdxf.readfile(p)
+              audit = d.audit()
+              assert not audit.errors and not audit.fixes, (p, audit.errors, audit.fixes)
+              styles = [s for s in d.styles if s.dxf.font.lower() == 'msgothic.ttc' and s.get_extended_font_data()[0] == 'ＭＳ Ｐゴシック']
+              assert len(styles) == 1, (p, [s.dxf.name for s in d.styles])
+              lines = [e for e in d.modelspace().query('LWPOLYLINE') if e.dxf.layer in ('腐食_図形', 'メモ_四角', '寸法_線')]
+              assert len(lines) == 3, (p, len(lines))
+              assert all(e.dxf.get('const_width', 0) == 0 for e in lines)
+              print('PASS CAD audit:', p)
+          PY
