@@ -1,0 +1,25 @@
+name: Precise annotation label hit verification
+on:
+  push:
+    branches: ['fix/sentrace-precise-label-hit-20261214']
+  pull_request:
+    paths:
+      - 'sentlog/label-settings.js'
+      - 'tests/precise_label_hit.test.cjs'
+      - '.github/workflows/precise-label-hit-check.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Label selection regression
+        run: |
+          node --check sentlog/label-settings.js
+          node tests/precise_label_hit.test.cjs
+          node tests/compact_labels.test.cjs
+          node tests/shape_move.test.cjs
