@@ -111,7 +111,8 @@ function setup(){
 }
 {
   const t=setup();
-  t.press('B',250,200);assert.equal(t.c.selected,'B','outside visible text original broad hit behavior remains');
+  t.press('B',250,200);assert.equal(t.c.selected,null,'outside visible text must not select hidden padding');
+  assert.equal(t.c.panStart.x,250,'blank padded area starts regular canvas pan');
   t.c.tool='rect';t.c.labelDrag=null;t.c.selected=null;t.press('A',145,50);
   assert.equal(t.c.selected,null,'drawing tool does not activate label movement');
   t.c.tool='pan';
