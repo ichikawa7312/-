@@ -8,7 +8,6 @@
   const valid=value=>Object.prototype.hasOwnProperty.call(factors,value);
   const choice=()=>valid(state.labelSize)?state.labelSize:'normal';
   const factor=()=>factors[choice()];
-  const legacyFontSize=labelFontSize;
   const originalBind=bindLabelTarget;
   const originalRender=render;
 
@@ -30,13 +29,20 @@
   bindLabelTarget=function(hit,id){
     const shape=state.shapes.find(s=>s.id===id);
     const label=shape?(shape.autoLabel || shape.no || ''):'';
-    const fs=legacyFontSize(),zoom=Math.max(0.001,scale);
+    const zoom=Math.max(0.001,scale),fs=labelFontSize();
     const coarse=matchMedia('(any-pointer:coarse)').matches || navigator.maxTouchPoints>0;
-    const minimum=(coarse?44:24)/zoom;
-    const oldWidth=Math.max(32,label.length*fs*0.72+16),oldHeight=fs+10;
+    const minimumPx=coarse?44:24,paddingPx=coarse?6:4;
+    // The old base hit width includes 32 unscaled world units; at 800% that
+    // expands an invisible grab box to >=256 screen pixels. Never inherit it.
+    // Measure the displayed SVG text in world units, then add pixel padding.
+    const text=[...svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')]
+      .find(t=>t.dataset.damageLabelId===id);
+    let measured=0;try{measured=Number(text?.getComputedTextLength?.())||0;}catch{}
+    const glyphWidth=measured>0?measured:label.length*fs*0.72;
     const w=Number(hit.getAttribute('width')),h=Number(hit.getAttribute('height'));
     const cx=Number(hit.getAttribute('x'))+w/2,cy=Number(hit.getAttribute('y'))+h/2;
-    const targetWidth=Math.max(w,oldWidth,minimum),targetHeight=Math.max(h,oldHeight,minimum);
+    const targetWidth=Math.max(minimumPx/zoom,glyphWidth+2*paddingPx/zoom);
+    const targetHeight=Math.max(minimumPx/zoom,fs+2*paddingPx/zoom);
     hit.setAttribute('x',String(cx-targetWidth/2));hit.setAttribute('y',String(cy-targetHeight/2));
     hit.setAttribute('width',String(targetWidth));hit.setAttribute('height',String(targetHeight));
     hit.dataset.labelTarget='true';
