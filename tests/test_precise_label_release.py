@@ -28,9 +28,9 @@ with tempfile.TemporaryDirectory(prefix="sentrace-label-hit-") as temp:
     assert result.returncode == 0, result.stderr
     html = (root / "sentlog/index.html").read_text(encoding="utf-8")
     worker = (root / "sentlog/sw.js").read_text(encoding="utf-8")
-    assert html.count("label-settings.js?v=20261214-precise-label-hit") == 2, html
+    assert html.count("label-settings.js?v=20261214-precise-label-hit-padding") == 2, html
     assert "label-settings.js?v=207" not in html
-    assert "sentlog-pwa-v288" in worker and "sentlog-pwa-v287" not in worker
+    assert "sentlog-pwa-v289" in worker and "sentlog-pwa-v287" not in worker
     # Applying twice must fail before any write. Repeated builds must start clean.
     repeat = subprocess.run(["python3", str(path)], cwd=root, capture_output=True, text=True)
     assert repeat.returncode != 0

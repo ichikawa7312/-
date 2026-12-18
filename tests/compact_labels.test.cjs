@@ -66,8 +66,23 @@ for(const z of levels){
   assert.equal(hit.dataset.labelTarget,'true','damage name remains draggable');
   assert(Number(attrs.width)*z>=44-1e-7,'touch hit width must stay >=44px');
   assert(Number(attrs.height)*z>=44-1e-7,'touch hit height must stay >=44px');
+  assert(Number(attrs.width)*z<150,'transparent label hit must not inflate with CAD zoom');
+  assert(Number(attrs.height)*z<65,'transparent label hit height must remain screen-sized');
  }
 }
+// Text metrics from the rendered SVG, when available, take priority over
+// approximate character widths, without resurrecting the old zoom inflation.
+ctx.scale=8;ctx.state.labelSize='normal';
+svg.querySelectorAll=selector=>selector.startsWith('text[data-damage-label-id]')
+ ? [{dataset:{damageLabelId:'damage-1'},getComputedTextLength:()=>30}]:[];
+{
+ const attrs={x:'90',y:'110',width:'8',height:'7'};
+ const hit={dataset:{},getAttribute:k=>attrs[k],setAttribute:(k,v)=>{attrs[k]=String(v)}};
+ ctx.bindLabelTarget(hit,'damage-1');
+ assert(Number(attrs.width)>=30,'SVG-measured glyph width must remain inside the hit');
+ assert(Number(attrs.height)*ctx.scale<65,'measured label hit must not grow vertically at 800%');
+}
+svg.querySelectorAll=()=>[];
 ctx.state.labelSize='not-yet-set';ctx.scale=1;
 approx(ctx.labelFontSize()*ctx.scale,12,'old drawings without a valid label setting default to standard');
 assert(editor.includes("'font-size':m.fontSize*0.85"),'camera size remains proportional to the name');

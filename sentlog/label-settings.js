@@ -8,7 +8,6 @@
   const valid=value=>Object.prototype.hasOwnProperty.call(factors,value);
   const choice=()=>valid(state.labelSize)?state.labelSize:'normal';
   const factor=()=>factors[choice()];
-  const legacyFontSize=labelFontSize;
   const originalBind=bindLabelTarget;
   const originalRender=render;
 
@@ -30,13 +29,24 @@
   bindLabelTarget=function(hit,id){
     const shape=state.shapes.find(s=>s.id===id);
     const label=shape?(shape.autoLabel || shape.no || ''):'';
-    const fs=legacyFontSize(),zoom=Math.max(0.001,scale);
+    const zoom=Math.max(0.001,scale),fs=labelFontSize();
     const coarse=matchMedia('(any-pointer:coarse)').matches || navigator.maxTouchPoints>0;
-    const minimum=(coarse?44:24)/zoom;
-    const oldWidth=Math.max(32,label.length*fs*0.72+16),oldHeight=fs+10;
+    const minimumPx=coarse?44:24,paddingPx=coarse?6:4;
+    // The old base hit width includes 32 unscaled world units; at 800% that
+    // expands an invisible grab box to >=256 screen pixels. Never inherit it.
+    // Measure the displayed SVG text in world units, then add pixel padding.
+    // Normal renderer appends its name text directly before binding the hit.
+    // Prefer that O(1) reference on crowded sheets; retain lookup fallback.
+    const last=svg.lastElementChild;
+    const text=last?.localName==='text'&&last.dataset?.damageLabelId===id
+      ?last:[...svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')]
+        .find(t=>t.dataset.damageLabelId===id);
+    let measured=0;try{measured=Number(text?.getComputedTextLength?.())||0;}catch{}
+    const glyphWidth=measured>0?measured:label.length*fs*0.72;
     const w=Number(hit.getAttribute('width')),h=Number(hit.getAttribute('height'));
     const cx=Number(hit.getAttribute('x'))+w/2,cy=Number(hit.getAttribute('y'))+h/2;
-    const targetWidth=Math.max(w,oldWidth,minimum),targetHeight=Math.max(h,oldHeight,minimum);
+    const targetWidth=Math.max(minimumPx/zoom,glyphWidth+2*paddingPx/zoom);
+    const targetHeight=Math.max(minimumPx/zoom,fs+2*paddingPx/zoom);
     hit.setAttribute('x',String(cx-targetWidth/2));hit.setAttribute('y',String(cy-targetHeight/2));
     hit.setAttribute('width',String(targetWidth));hit.setAttribute('height',String(targetHeight));
     hit.dataset.labelTarget='true';
@@ -50,7 +60,9 @@
   function nearestVisibleDamageLabel(event,preferredId=''){
     const x=Number(event.clientX),y=Number(event.clientY);
     if(!Number.isFinite(x)||!Number.isFinite(y)||!svg?.querySelectorAll)return null;
-    const tolerance=event.pointerType==='touch'?9:event.pointerType==='pen'?7:4;
+    // Retain finger tolerance, but do not use the 44px transparent pad as a
+    // selection vote (including on touch-capable Windows with a mouse).
+    const tolerance=event.pointerType==='touch'?8:event.pointerType==='pen'?5:3;
     const visible=new Set(state.shapes.filter(s=>(s.page||1)===state.currentPage && s.recordKind!=='field-record').map(s=>s.id));
     let best=null;
     for(const text of svg.querySelectorAll('text[data-damage-label-id][data-damage-label-role="name"]')){
@@ -63,11 +75,14 @@
       const outside=Math.hypot(dx,dy);
       if(outside>tolerance)continue;
       const cx=(rect.left+rect.right)/2,cy=(rect.top+rect.bottom)/2;
-      // Give actual text occupancy priority. Centers only break close ties
-      // when visible text boxes themselves overlap.
-      const score=outside*16+Math.abs(cy-y)*.85+Math.abs(cx-x)*.10;
-      if(!best||score<best.score-.25||
-         (Math.abs(score-best.score)<=.25 && id===preferredId && best.id!==preferredId))
+      // A press *inside* A's text must outrank B's nearby padding, even if
+      // B's center happens to be closer. Center distance only breaks ties.
+      const inside=dx===0&&dy===0;
+      const score=(inside?0:1000)+outside*32+
+        Math.hypot((cx-x)/Math.max(8,(rect.right-rect.left)/2),
+                   (cy-y)/Math.max(8,(rect.bottom-rect.top)/2));
+      if(!best||score<best.score-0.001||
+         (Math.abs(score-best.score)<=0.001 && id===preferredId && best.id!==preferredId))
         best={id,score};
     }
     return best?.id||null;
@@ -82,7 +97,16 @@
     const hit=target?.closest?.('[data-label-target]');
     const originalId=hit?.dataset?.id||'';
     const intended=nearestVisibleDamageLabel(event,originalId);
-    if(!intended||intended===originalId)return; // existing selection and drag path
+    if(!intended&&hit){
+      // The old code fell back to the topmost *invisible* padded rectangle.
+      // Treat this region as canvas panning instead of selecting a wrong
+      // neighbouring damage name. No records are changed or saved.
+      event.preventDefault();event.stopImmediatePropagation();
+      panStart={x:event.clientX,y:event.clientY,tx,ty,moved:false};
+      try{labelStage.setPointerCapture(event.pointerId)}catch{}
+      return;
+    }
+    if(!intended||intended===originalId)return; // original text drag path
     const shape=state.shapes.find(s=>s.id===intended&&(s.page||1)===state.currentPage);
     if(!shape)return;
     const start=point(event),displayPos=getLabelPos(shape);

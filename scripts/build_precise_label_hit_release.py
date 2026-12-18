@@ -17,7 +17,7 @@ html = index.read_text(encoding='utf-8')
 old = re.findall(r'label-settings\.js\?v=([0-9A-Za-z._-]+)', html)
 if len(old) != 2 or len(set(old)) != 1:
     raise RuntimeError('Unexpected label-settings.js loader and script URLs: ' + repr(old))
-new = '20261214-precise-label-hit'
+new = '20261214-precise-label-hit-padding'
 if old[0] == new:
     raise RuntimeError('The precise-label patch was already integrated')
 html = html.replace('label-settings.js?v=' + old[0], 'label-settings.js?v=' + new)
@@ -32,7 +32,7 @@ versions = re.findall(r'sentlog-pwa-v(\d+)', sw)
 if len(versions) != 1:
     raise RuntimeError('Expected one PWA cache version')
 old_cache = 'sentlog-pwa-v' + versions[0]
-new_cache = 'sentlog-pwa-v' + str(int(versions[0]) + 1)
+new_cache = 'sentlog-pwa-v' + str(int(versions[0]) + 2)
 sw = sw.replace(old_cache, new_cache)
 
 index.write_text(html, encoding='utf-8')
