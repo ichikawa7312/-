@@ -382,6 +382,9 @@ jobs:
           python3 scripts/build_dxf_label_zoom.py
           node tests/dxf_label_zoom.test.cjs
           node tests/precise_label_hit.test.cjs
+          python3 scripts/build_ios_drawing_picker.py
+          node --check sentlog/dxf.js
+          node tests/ios_drawing_picker.test.cjs
           node --check sentlog/sw.js
       - name: Setup Pages
         uses: actions/configure-pages@v5
@@ -427,7 +430,7 @@ jobs:
           import os,time
           names=['index.html','sw.js','shape-dimensions.js','toolbar-icons.js','record-collaboration.js','collaboration-editor.js',
                  'collaboration-channel.js','collaboration-photos.js','continuous-camera.js','cloud-sync.js',
-                 'photo-display-order.js','photo-thumbnails.js','camera-return.js','phone-runtime.js','label-settings.js',
+                 'photo-display-order.js','photo-thumbnails.js','camera-return.js','phone-runtime.js','label-settings.js','dxf.js',
                  'sync-merge.js','sync-view.js','original-photo-store.js',
                  'original-photo-export.js','original-photo-export-worker.js','original-photo-zip.js','record-transfer.js',
                  'photo-ledger.js','photo-ledger-visual3.js','photo-viewer.js',
