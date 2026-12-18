@@ -355,7 +355,8 @@
       priorFocus=document.activeElement;priorOverflow=document.body.style.overflow;document.body.style.overflow='hidden';
       exportConfirmed=false;session=createSession({target,photos:photos(),takePhoto,onChange:render});
       ui.target.textContent=target.recordLabel||'選択中の記録';ui.target.title=[target.drawingName,target.recordLabel].filter(Boolean).join(' / ');
-      ui.modal.hidden=false;ui.review.hidden=true;ui.large.hidden=true;ui.done.focus();render();
+      if(!ui.modal.isConnected)document.body.append(ui.modal);
+      ui.modal.hidden=false;ui.review.hidden=true;ui.large.hidden=true;ui.done.focus({preventScroll:true});render();
       root.dispatchEvent(new CustomEvent('sentlog-camera-visibility',{detail:{open:true}}));
       unsubscribe=root.SentlogRecords?.subscribe?.(()=>{
         if(!isOpen()||!session)return;
@@ -369,12 +370,45 @@
       await startCamera();
     }catch(e){const target=document.getElementById('photoStatus');if(target)target.textContent=message(e);if(isOpen())showError(e);}
   }
+  const iphoneCamera=/iPhone|iPod/i.test(root.navigator?.userAgent||'');
+  function cleanupStep(fn){
+    try{fn();}catch(error){console.warn('SENTRACE camera cleanup',error);}
+  }
+  function resumePhoneDrawing(target){
+    if(!target || typeof currentView==='undefined'||currentView!=='editor'||
+       typeof activeDrawingId==='undefined'||activeDrawingId!==target.drawingId||
+       typeof activeProjectId==='undefined'||activeProjectId!==target.projectId)return;
+    const wrap=document.getElementById('stageWrap'),stage=document.getElementById('stage');
+    if(!wrap||!stage)return;
+    // Release captures left over from an interrupted gesture only.
+    if(typeof activeTouches!=='undefined' && (activeTouches.size ||
+       (typeof gestureLock!=='undefined' && gestureLock)) && typeof resetTouchGesture==='function')
+      cleanupStep(()=>resetTouchGesture());
+    // Rebuild the transformed layer synchronously without resizing the canvas,
+    // navigating, or replacing the user's zoom, selection or draft.
+    const transform=stage.style.transform;
+    try{stage.style.transform='none';void stage.offsetWidth;}
+    finally{stage.style.transform=transform;}
+    wrap.scrollLeft=wrap.scrollTop=0;
+    const box=wrap.getBoundingClientRect(),page=stage.getBoundingClientRect();
+    if(box.width>20&&box.height>20&&page.width&&page.height&&
+      (page.right<=box.left||page.left>=box.right||page.bottom<=box.top||page.top>=box.bottom)&&
+      typeof fit==='function')fit();
+  }
   function finishClose(reuse=true){
     const refresh=deferredEditorRefresh;deferredEditorRefresh=null;
-    releaseStream(reuse);clearReview();unsubscribe?.();unsubscribe=null;
+    const target=session?.snapshot().target;
+    cleanupStep(()=>releaseStream(reuse&&!iphoneCamera));
+    cleanupStep(clearReview);cleanupStep(()=>unsubscribe?.());unsubscribe=null;
     if(ui){ui.modal.hidden=true;ui.review.hidden=true;}document.body.style.overflow=priorOverflow;
     root.dispatchEvent(new CustomEvent('sentlog-camera-visibility',{detail:{open:false}}));
-    priorFocus?.focus?.();
+    if(iphoneCamera){
+      // Remove the full-screen hit target and its video layer until next use.
+      ui?.modal.remove();
+      cleanupStep(()=>resumePhoneDrawing(target));
+    }
+    cleanupStep(()=>priorFocus?.focus?.({preventScroll:true}));
+    priorFocus=null;
     if(refresh){
       const failed=e=>{console.warn('Sentlog camera editor refresh',e);
         const target=document.getElementById('photoStatus');if(target)target.textContent='写真一覧を更新できません：'+message(e);};
