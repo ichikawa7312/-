@@ -43,6 +43,11 @@ versions=re.findall(r'dxf\.js\?v=[\w.-]+',html)
 if len(versions)!=2 or len(set(versions))!=1:
     raise RuntimeError('DXF loader version anchors missing or inconsistent')
 html=html.replace(versions[0],'dxf.js?v=ios-picker-20261218')
+# Version the camera in both loader locations in this same final cache rotation.
+camera_versions=re.findall(r'continuous-camera\.js\?v=[\w.-]+',html)
+if len(camera_versions)!=2 or len(set(camera_versions))!=1 or "'continuous-camera.js'" not in worker:
+    raise RuntimeError('Continuous camera loader or offline cache anchor missing')
+html=html.replace(camera_versions[0],'continuous-camera.js?v=iphone-resume-20261218')
 caches=re.findall(r'sentlog-pwa-v(\d+)',worker)
 if len(caches)!=1 or "'dxf.js'" not in worker:
     raise RuntimeError('DXF offline cache anchor missing or ambiguous')
